@@ -69,6 +69,12 @@
 
 ### `GET /checkins?days=7`
 
+**查询参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `days` | int | ❌ | 往前推的天数，默认 `7`，范围 `1~365`；越界返回 `400 INVALID_INPUT` |
+
 **响应 `200`**
 
 ```json
@@ -272,6 +278,20 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | `content` | text | |
 | `created_at` | timestamptz | 索引 `(conversation_id, id)` |
 
+### `df_trace`（v3.1，⭐ 评估体系留口子）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | bigserial PK | |
+| `user_id` | bigint | 索引 `(user_id, created_at)` |
+| `kind` | varchar(20) | `rag`（检索）/ `tool`（工具调用）/ `chat`（整轮对话） |
+| `query` | text | 可空，检索词或用户输入 |
+| `payload` | jsonb | 结构化明细：召回的 chunk id + 分数 / 工具名+参数+返回 / token 数 |
+| `latency_ms` | int | 可空，这一段的耗时 |
+| `created_at` | timestamptz | 默认 `now()` |
+
+**⭐ 这张表第一阶段只写不读**——先攒数据，等核心闭环跑通后做 RAG 召回率 / Agent 工具调用准确率的评估，数据就从这儿出。
+
 ### LangGraph 侧
 
 - **检查点**：`PostgresSaver`，表由它自建（`checkpoints` 等），不手改
@@ -365,3 +385,4 @@ RAG 资料挂载。**v3 只建表不实现检索**，形状先定：请求 `{"fi
 | v1 | 2026-11-03 | 初版 |
 | v2 | 2026-11-03 | ⭐ **`generate` / `confirm` 改 SSE**；加 `request_id`；加 `ping` / `end` 事件；表名加 `df_` 前缀 |
 | v3 | 2026-11-04 | ⭐ **新增 §5 学习空间与对话**（空间 CRUD / 对话 / 消息 SSE / 资料占位）；§6 实现顺序；checkins 的 `mood` 前端已砍状态选择，改为可空不必传 |
+| v3.1 | 2026-11-10 | 补 `df_trace` 表（评估口子）；补 `GET /checkins` 的 `days` 参数类型/默认值/范围 |

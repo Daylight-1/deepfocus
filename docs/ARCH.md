@@ -37,23 +37,33 @@ E:\DeepFocus\
 │   │   ├── router.py                 汇总子路由挂到 /api/v1
 │   │   └── v1\
 │   │       ├── checkins.py
+│   │       ├── spaces.py             ⭐ v3：空间 CRUD + 对话列表
+│   │       ├── conversations.py      ⭐ v3：消息存取 + 聊天 SSE
 │   │       ├── plans.py              ⭐ SSE 端点在这
 │   │       └── profile.py
 │   ├── schemas\                      API 契约模型（Pydantic）
 │   │   ├── checkin.py
+│   │   ├── space.py                  ⭐ v3
+│   │   ├── conversation.py           ⭐ v3（含消息）
 │   │   ├── plan.py
 │   │   └── common.py                 错误响应
 │   ├── services\                     ⭐ 业务编排 + 事务边界
 │   │   ├── checkin_service.py
+│   │   ├── space_service.py          ⭐ v3
 │   │   └── plan_service.py
 │   ├── repositories\                 数据访问
 │   │   ├── base.py
 │   │   ├── checkin_repo.py
+│   │   ├── space_repo.py             ⭐ v3
 │   │   └── plan_repo.py
 │   ├── models\                       ORM
-│   │   ├── base.py
-│   │   ├── checkin.py
-│   │   └── plan.py
+│   │   ├── base.py                   ⭐ DeclarativeBase + 约束命名约定
+│   │   ├── space.py                  df_space（v3 新增）
+│   │   ├── conversation.py           df_conversation（v3 新增）
+│   │   ├── message.py                df_message（v3 新增）
+│   │   ├── study_record.py           df_study_record（打卡）
+│   │   ├── trace.py                  df_trace（⭐ 评估留口子：RAG 召回 / 工具调用）
+│   │   └── plan.py                   df_study_plan（第二阶段再加）
 │   ├── agent\                        ⭐ 图，不懂 HTTP / DB
 │   │   ├── state.py                  TypedDict
 │   │   ├── nodes.py                  analyze / draft / save

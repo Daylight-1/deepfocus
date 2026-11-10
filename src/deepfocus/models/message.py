@@ -1,0 +1,26 @@
+from datetime import datetime
+from sqlalchemy import Index
+
+from sqlalchemy import BigInteger, ForeignKey, String, Text, DateTime, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from deepfocus.models.base import Base
+
+
+class Message(Base):
+    """对话里的一条消息。"""
+
+    __tablename__ = "df_message"
+    __table_args__ = (
+        Index("ix_df_message_conversation_created", "conversation_id", "id"),
+        {"comment": "消息：用户提问与 AI 回复，按 id 递增即时间顺序"},
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
+    conversation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("df_conversation.id", ondelete="CASCADE"), comment="所属对话；对话删除时级联删除"
+    )
+    role: Mapped[str] = mapped_column(String(10), comment="角色：user（用户）/ assistant（AI）")
+    content: Mapped[str] = mapped_column(Text, comment="消息正文")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), comment="创建时间"
+    )
