@@ -16,3 +16,7 @@ class SpaceNotFound(DomainError):
 class ConversationNotFound(DomainError):
     code = "CONVERSATION_NOT_FOUND"
     http_status = 404
+
+class InvalidInput(DomainError):
+    code = "INVALID_INPUT"
+    http_status = 422

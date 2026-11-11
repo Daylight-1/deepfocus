@@ -1,0 +1,48 @@
+from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime,date as Date
+from typing import Literal
+from pydantic import field_validator
+
+class CheckinCreate(BaseModel):
+    date:Date=Field()
+    subject:str=Field(min_length=1,max_length=50)
+    duration_minutes:int=Field(ge=1,le=1440,description="时长（分钟）")
+    mood:Literal["great","good","normal","tired"]|None=Field(default=None,description="心情")
+    note:str|None=Field(default=None,max_length=200,description="备注")
+
+    @field_validator("date")
+    @classmethod
+    def not_future(cls, v: Date) -> Date:
+        if v > Date.today():
+            raise ValueError("打卡日期不能是未来")
+        return v
+
+class CheckinOut(BaseModel):
+    id:int
+    date:Date
+    subject:str
+    duration_minutes:int
+    mood:Literal["great","good","normal","tired"]|None
+    note:str|None
+    created_at:datetime
+    model_config = ConfigDict(from_attributes=True)
+
+class SubjectMinutes(BaseModel):
+    subject: str
+    minutes: int
+
+class DateMinutes(BaseModel):
+    date: Date
+    minutes: int
+
+class CheckinSummary(BaseModel):
+    total_minutes: int
+    days_active: int
+    streak: int
+    by_subject: list[SubjectMinutes]
+    by_date: list[DateMinutes]
+
+class CheckinListOut(BaseModel):
+    records: list[CheckinOut]
+    summary: CheckinSummary
+

@@ -77,8 +77,8 @@
 | `date` | string | ✅ | `YYYY-MM-DD` |
 | `subject` | string | ✅ | 1~50 字 |
 | `duration_minutes` | int | ✅ | 1~1440 |
-| `mood` | string | ❌ | `great` / `good` / `normal` / `tired`，默认 `normal` |
-| `note` | string | ❌ | ≤200 字 |
+| `mood` | string | ❌ | `great` / `good` / `normal` / `tired`；**前端暂无输入入口，不传则存 `null`**（不代填 `normal`） |
+| `note` | string | ❌ | ≤200 字；同上，不传存 `null` |
 
 **响应 `201 application/json`**
 
@@ -581,3 +581,4 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | v3.2 | 2026-11-11 | `INVALID_INPUT` 400 → 422；错误码表补 `SPACE_EXISTS` / `SPACE_NOT_FOUND` / `CONFLICT` / `INTERNAL`；`DELETE /spaces/{id}` 补 404 与归属规则 |
 | v3.3 | 2026-11-11 | 补 `CONVERSATION_NOT_FOUND`；对话/消息接口写明二级归属校验与"第一阶段不分页"；**全文重排为统一编号 + 每接口「请求/字段表/响应/注意」格式** |
 | v3.4 | 2026-11-11 | `POST /spaces/{id}/conversations` 的 `title` 改为**可选**（默认「新对话」）；新增自动改名规则 + `title` SSE 事件（B 方案：取前 14 字；C 方案 LLM 起名留后） |
+| v3.5 | 2026-11-11 | `POST /checkins` 的 `mood` / `note` 明确为**前端暂无输入入口，不传存 `null`**（原写"默认 normal"与数据模型可空、前端已砍选择器的事实矛盾） |
