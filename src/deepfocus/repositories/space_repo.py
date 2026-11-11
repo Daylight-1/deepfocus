@@ -23,4 +23,18 @@ async def create(db: AsyncSession, user_id: int, name: str) -> Space:
     await db.refresh(space)
     return space
 
+async def get_by_id(db: AsyncSession, user_id: int, space_id: int) -> Space | None:
+    """获取用户id指定空间"""
+    stmt = select(Space).where(Space.id == space_id, Space.user_id == user_id)
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
+
+async def delete(db: AsyncSession, space: Space) -> None:
+    """删除空间"""
+    await db.delete(space)
+    await db.flush()
+    return None
+
+
+
 

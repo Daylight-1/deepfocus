@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepfocus.core.exceptions import SpaceExists
+from deepfocus.core.exceptions import SpaceExists, SpaceNotFound
 from deepfocus.models import Space
 from deepfocus.repositories import space_repo
 
@@ -15,3 +15,12 @@ async def create_space(db:AsyncSession,user_id:int,name:str) ->Space:
     space = await space_repo.create(db, user_id, name)
     await db.commit()
     return space
+
+async def delete_space(db:AsyncSession,user_id:int,space_id:int) -> None:
+    space=await space_repo.get_by_id(db, user_id, space_id)
+    if not space:
+        raise SpaceNotFound(f"空间 「{space_id}」 不存在")
+    await space_repo.delete(db, space)
+    await db.commit()
+    return None
+

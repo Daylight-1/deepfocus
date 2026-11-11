@@ -8,3 +8,11 @@ class DomainError(Exception):
 class SpaceExists(DomainError):
     code = "SPACE_EXISTS"
     http_status = 409
+
+class SpaceNotFound(DomainError):
+    code = "SPACE_NOT_FOUND"
+    http_status = 404
+
+class ConversationNotFound(DomainError):
+    code = "CONVERSATION_NOT_FOUND"
+    http_status = 404

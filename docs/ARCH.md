@@ -50,11 +50,14 @@ E:\DeepFocus\
 │   ├── services\                     ⭐ 业务编排 + 事务边界
 │   │   ├── checkin_service.py
 │   │   ├── space_service.py          ⭐ v3
+│   │   ├── conversation_service.py   ⭐ v3（对话 + 消息，含二级归属校验）
 │   │   └── plan_service.py
 │   ├── repositories\                 数据访问
 │   │   ├── base.py
 │   │   ├── checkin_repo.py
 │   │   ├── space_repo.py             ⭐ v3
+│   │   ├── conversation_repo.py      ⭐ v3（含 get_with_owner：JOIN space 校验归属）
+│   │   ├── message_repo.py           ⭐ v3（一表一 repo）
 │   │   └── plan_repo.py
 │   ├── models\                       ORM
 │   │   ├── base.py                   ⭐ DeclarativeBase + 约束命名约定
