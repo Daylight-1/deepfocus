@@ -1,8 +1,22 @@
+import asyncio
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import SpaceNotFound, ConversationNotFound
-from deepfocus.repositories import conversation_repo, space_repo
+from deepfocus.repositories import conversation_repo, space_repo, message_repo
 
+async def _fake_stream():
+    """假的：以后换成 LangGraph 的输出"""
+    for piece in ["检查点", "是 LangGraph", "用来保存对话状态的。"]:
+        yield piece
+        await asyncio.sleep(0.4)
+
+async def ensure_owner(db: AsyncSession, user_id: int, conversation_id: int):
+    conversation = await conversation_repo.get_with_owner(db, user_id, conversation_id)
+    if conversation is None:
+        raise ConversationNotFound(f"对话「{conversation_id}」不存在")
+    return conversation
 
 async def list_conversations(db:AsyncSession,user_id: int, space_id: int):
     space = await space_repo.get_by_id(db, user_id, space_id)  # ← 关键
@@ -21,8 +35,36 @@ async def create_conversation(db:AsyncSession,user_id:int,space_id:int,title:str
     return conversation
 
 async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
-    conversation = await conversation_repo.get_with_owner(db, user_id, conversation_id)
-    if conversation is None:
-        raise ConversationNotFound(f"对话「{conversation_id}」不存在")
-    return await conversation_repo.list_messages_by_conversation(db,conversation_id)
+    await ensure_owner(db, user_id, conversation_id)
+    return await message_repo.list_messages_by_conversation(db,conversation_id)
+
+async def chat_stream(conversation_id: int, content: str):
+    # 以后这里换成 LangGraph 的 astream
+    async for piece in _fake_stream():
+        yield piece
+
+async def save_user_message(db, conversation_id, content) -> None:
+    """用请求级 session，在流开始前调用"""
+    await message_repo.create(db, conversation_id, "user", content)
+    await db.commit()
+
+
+async def save_assistant_message(conversation_id, content) -> None:
+    """流结束后调用，必须自己开 session"""
+    async with SessionLocal() as db:      # ← 新 session
+        await message_repo.create(db, conversation_id, "assistant", content)
+        await db.commit()
+
+async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:
+    conversation = await ensure_owner(db, user_id, conversation_id)   # 记得让它 return 对象
+    new_title = None
+    if conversation.title in (None, "", "新对话"):
+        new_title = content[:14]
+        conversation.title = new_title
+    await save_user_message(db, conversation_id, content)   # 内部 commit
+    return new_title
+
+
+
+
 

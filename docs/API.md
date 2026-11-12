@@ -446,12 +446,29 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 **响应 `200 text/event-stream`**
 
-| 事件 | 说明 |
-|---|---|
-| `title` | ⭐ 对话被自动改名时推一次：`{"type":"title","conversation_id":93,"title":"检查点和 thread_id 什么..."}` |
-| `stage` | `检索` / `重排` / `生成`，进度提示 |
-| `delta` | 增量文本，可多次 |
-| `end` | 流结束 |
+⭐ 流式响应**没有单一 JSON 响应体**：body 是一串事件，每条形如 `data: {...}\n\n`（空行结尾）。下表是 `type` 的全部取值：
+
+| `type` | 载荷示例 | 说明 |
+|---|---|---|
+| `title` | `{"type":"title","conversation_id":93,"title":"检查点是什么"}` | ⭐ 对话被自动改名时推一次 |
+| `stage` | `{"type":"stage","stage":"检索","message":"正在检索空间资料…"}` | 进度提示（检索 / 重排 / 生成），可多次 |
+| `delta` | `{"type":"delta","text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换 |
+| `ping` | `{"type":"ping"}` | 心跳，每 15 秒 |
+| `error` | `{"type":"error","code":"AGENT_FAILED","message":"生成失败"}` | 出错时推一次，随后 `end` |
+| `end` | `{"type":"end"}` | 流结束，前端收到后关闭连接 |
+
+**完整报文示例**
+
+```
+data: {"type":"title","conversation_id":93,"title":"检查点是什么"}
+
+data: {"type":"stage","stage":"检索","message":"正在检索空间资料…"}
+
+data: {"type":"delta","text":"检查点"}
+data: {"type":"delta","text":"是 LangGraph 用来保存对话状态的。"}
+
+data: {"type":"end"}
+```
 
 ⭐ **自动改名规则（B 方案）**：处理本请求时，若对话当前 `title` 为空或等于「新对话」，则把它改成**本条消息的前 14 字**，并在流开头推一个 `title` 事件，让前端立刻刷新侧栏。已有自定义标题的对话不会被覆盖。
 
@@ -582,3 +599,4 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | v3.3 | 2026-11-11 | 补 `CONVERSATION_NOT_FOUND`；对话/消息接口写明二级归属校验与"第一阶段不分页"；**全文重排为统一编号 + 每接口「请求/字段表/响应/注意」格式** |
 | v3.4 | 2026-11-11 | `POST /spaces/{id}/conversations` 的 `title` 改为**可选**（默认「新对话」）；新增自动改名规则 + `title` SSE 事件（B 方案：取前 14 字；C 方案 LLM 起名留后） |
 | v3.5 | 2026-11-11 | `POST /checkins` 的 `mood` / `note` 明确为**前端暂无输入入口，不传存 `null`**（原写"默认 normal"与数据模型可空、前端已砍选择器的事实矛盾） |
+| v3.6 | 2026-11-12 | §4.7 补 SSE 事件表的**载荷示例**列 + 完整报文示例 + `ping` / `error` 两行（原来只有 4 个事件且没有载荷，看不出发什么） |

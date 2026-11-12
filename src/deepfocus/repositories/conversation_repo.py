@@ -24,9 +24,3 @@ async def get_with_owner(db:AsyncSession,user_id: int,conversation_id: int):
         .where(Conversation.id == conversation_id, Space.user_id == user_id)
     )
     return (await db.execute(stmt)).scalar_one_or_none()
-
-async def list_messages_by_conversation(db:AsyncSession,conversation_id):
-    """获取会话历史消息"""
-    stmt=select(Message).where(Message.conversation_id==conversation_id).order_by(Message.id.asc())
-    result=await db.execute(stmt)
-    return result.scalars().all()
