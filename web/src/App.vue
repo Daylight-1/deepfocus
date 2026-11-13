@@ -3,6 +3,10 @@ import { computed, onMounted } from 'vue';
 import { app, setScene } from './store/app';
 import ChatView from './views/ChatView.vue';
 import TodayView from './views/TodayView.vue';
+import PlanView from './views/PlanView.vue';
+import BankView from './views/BankView.vue';
+import DocsView from './views/DocsView.vue';
+import StatsView from './views/StatsView.vue';
 
 const NAV = [
   { key: 'today', label: '今天' },
@@ -13,10 +17,16 @@ const NAV = [
   { key: 'stats', label: '统计' },
 ];
 
-const currentView = computed(() => {
-  if (app.page === 'chat') return ChatView;
-  return TodayView;
-});
+const VIEWS = {
+  today: TodayView,
+  chat: ChatView,
+  plan: PlanView,
+  bank: BankView,
+  docs: DocsView,
+  stats: StatsView,
+};
+
+const currentView = computed(() => VIEWS[app.page] || TodayView);
 
 function go(page) {
   app.page = page;

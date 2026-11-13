@@ -52,7 +52,8 @@ function send() {
   const conv = convsOf(app.openSpace).find((c) => c.id === app.activeConv);
   if (!conv) return;
 
-  conv.msgs.push({ who: 'me', text });
+  const hhmm = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+  conv.msgs.push({ who: 'me', text, when: hhmm });
   if (conv.title === '新对话') conv.title = text.slice(0, 14);
   input.value = '';
   saveConvs();
@@ -60,6 +61,7 @@ function send() {
   // 占位回答：下一步替换为 fetch + SSE 流式
   conv.msgs.push({
     who: 'ai',
+    when: hhmm,
     text: '（这里即将接入真实模型 —— 现在还是本地占位回复。接上之后，这段文字会逐字流出来。）',
   });
   saveConvs();
@@ -164,8 +166,12 @@ function onKeydown(e) {
             <template v-else>
               <div ref="scrollEl" class="chat-scroll" style="display: block">
                 <div>
-                  <div v-for="(m, i) in activeConv.msgs" :key="i" class="msg" :class="m.who === 'me' ? 'me' : 'ai'">
-                    <div class="bubble">{{ m.text }}</div>
+                  <div v-for="(m, i) in activeConv.msgs" :key="i" class="turn" :class="{ me: m.who === 'me' }">
+                    <div class="turn-hd">
+                      <span class="who" :class="{ me: m.who === 'me' }">{{ m.who === 'me' ? '你' : 'DeepFocus' }}</span>
+                      <span class="when">{{ m.when || '' }}</span>
+                    </div>
+                    <div class="tbody">{{ m.text }}</div>
                   </div>
                 </div>
               </div>
