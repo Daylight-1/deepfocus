@@ -1815,6 +1815,7 @@ body.app-in .dock{ animation:app-enter 640ms cubic-bezier(.22,1,.36,1) 250ms bot
   </div>
 </div>
 
+<script src="js/store.js"></script>
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 
@@ -1845,7 +1846,7 @@ const SCENES=[
 ];
 function setScene(k){
   document.documentElement.setAttribute('data-scene',k);
-  try{ localStorage.setItem('df.scene',k); }catch(e){}
+  try{ DFStore.setScene(k); }catch(e){}
   $$('.topt').forEach(b=>b.classList.toggle('on', b.dataset.s===k));
 }
 function renderScenes(){
@@ -1880,15 +1881,15 @@ function go(name){
 $$('.nlink').forEach(b=>{ b.onclick=()=>go(b.dataset.p); });
 
 /* ═══ 今天 ═══ */
-/* ⭐ 学习空间：在「对话」页新建/选择，主页「学什么」读同一份数据（localStorage） */
+/* ⭐ 学习空间：在「对话」页新建/选择，主页「学什么」读同一份数据（经 js/store.js 读写 localStorage） */
 let SPACES=[];
-try{ SPACES=JSON.parse(localStorage.getItem('df.spaces')||'null')||[]; }catch(e){}
+try{ SPACES=DFStore.getSpaces()||[]; }catch(e){}
 if(!Array.isArray(SPACES)||!SPACES.length) SPACES=['LangGraph','MySQL','FastAPI','项目','复盘'];
-const saveSpaces=()=>{ try{ localStorage.setItem('df.spaces',JSON.stringify(SPACES)); }catch(e){} };
-const saveSpaceSel=()=>{ try{ localStorage.setItem('df.space',st.sub); }catch(e){} };
+const saveSpaces=()=>{ try{ DFStore.setSpaces(SPACES); }catch(e){} };
+const saveSpaceSel=()=>{ try{ DFStore.setSelectedSpace(st.sub); }catch(e){} };
 
 const st={sub:'LangGraph',min:90};
-try{ const _s=localStorage.getItem('df.space'); if(_s&&SPACES.includes(_s)) st.sub=_s; }catch(e){}
+try{ const _s=DFStore.getSelectedSpace(); if(_s&&SPACES.includes(_s)) st.sub=_s; }catch(e){}
 
 function renderPicker(){
   $('#rowSub').innerHTML=SPACES.map(s=>
@@ -1907,7 +1908,7 @@ $('#pickBtn').onclick=()=>$('#picker').classList.toggle('open');
 
 /* ═══ 学习空间（左侧文件夹）+ 每个空间里的多个对话 ═══ */
 let CONVS=null;
-try{ CONVS=JSON.parse(localStorage.getItem('df.convs')||'null'); }catch(e){}
+try{ CONVS=DFStore.getConvs(); }catch(e){}
 if(!CONVS||typeof CONVS!=='object'){
   /* 首次进入：LangGraph 放一条示例对话演示出题能力，其余空间为空 */
   CONVS={ 'LangGraph':[ {id:'demo',title:'子图与检查点（示例）',when:'20:12',msgs:[
@@ -1915,7 +1916,7 @@ if(!CONVS||typeof CONVS!=='object'){
     {who:'ai',text:'__DEMO__'}
   ]} ] };
 }
-const saveConvs=()=>{ try{ localStorage.setItem('df.convs',JSON.stringify(CONVS)); }catch(e){} };
+const saveConvs=()=>{ try{ DFStore.setConvs(CONVS); }catch(e){} };
 const convsOf=sp=>CONVS[sp]||(CONVS[sp]=[]);
 let openSpace=st.sub, activeConv=null;
 
@@ -2621,7 +2622,7 @@ function renderSounds(){
   $('#soundList').onclick=e=>{
     const el=e.target.closest('[data-k]'); if(!el) return;
     Audio2.set(el.dataset.k);
-    try{ localStorage.setItem('df.sound', el.dataset.k); }catch(err){}
+    try{ DFStore.setSound(el.dataset.k); }catch(err){}
   };
 }
 renderSounds();
@@ -2633,7 +2634,7 @@ $('#soundBtn').onclick=e=>{
 $('#volRange').oninput=e=>{
   $('#volNum').textContent=e.target.value;
   Audio2.setVol(+e.target.value);
-  try{ localStorage.setItem('df.vol', e.target.value); }catch(err){}
+  try{ DFStore.setVol(e.target.value); }catch(err){}
 };
 
 /* ═══ 通知 ═══ */
@@ -2699,11 +2700,11 @@ const _origSetScene=setScene;
 /* ═══ 启动 ═══ */
 (function boot(){
   let saved='white';
-  try{ saved=localStorage.getItem('df.scene')||'white'; }catch(e){}
+  try{ saved=DFStore.getScene()||'white'; }catch(e){}
   if(saved!=='white' && saved!=='dark') saved='white';   /* 旧的雨林/雪景值一律回退白色 */
   document.documentElement.setAttribute('data-scene',saved);
   renderScenes();
-  try{ const v=localStorage.getItem('df.vol'); if(v){ Audio2.vol=+v; $('#volRange').value=v; $('#volNum').textContent=v; } }catch(e){}
+  try{ const v=DFStore.getVol(); if(v){ Audio2.vol=+v; $('#volRange').value=v; $('#volNum').textContent=v; } }catch(e){}
 
   const h=(location.hash||'').replace('#','');
   const valid=['today','chat','plan','bank','docs','stats'];
