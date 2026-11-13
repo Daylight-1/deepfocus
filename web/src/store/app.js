@@ -1,25 +1,14 @@
-/* 应用状态（先用本地数据，接后端后只改这里）
+/* 应用状态：真实数据来自后端，界面偏好仍存本地
  *
- * 和 legacy 的 js/store.js 对应，但换成了响应式对象：
- * 页面直接读 app.spaces / app.convs，改动会触发视图更新。
+ * 约定：
+ *   - spaces / conversations 都带 id，一切按 id 走（name 可改，id 不变）
+ *   - convsBySpace 是缓存：切换空间时按需拉取
+ *   - 界面偏好（主题）永远留 localStorage
  */
 import { reactive } from 'vue';
+import { spacesApi, convApi, checkinsApi } from '../api';
 
-const LS = {
-  spaces: 'df.spaces',
-  convs: 'df.convs',
-  space: 'df.space',
-  scene: 'df.scene',
-};
-
-function readJSON(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw == null ? fallback : JSON.parse(raw);
-  } catch (e) {
-    return fallback;
-  }
-}
+const LS = { scene: 'df.scene' };
 
 function readText(key, fallback) {
   try {
@@ -29,64 +18,44 @@ function readText(key, fallback) {
   }
 }
 
-const DEFAULT_SPACES = ['LangGraph', 'MySQL', 'FastAPI', '项目', '复盘'];
-
-const DEFAULT_CONVS = {
-  LangGraph: [
-    {
-      id: 'demo',
-      title: '子图与检查点（示例）',
-      when: '20:12',
-      msgs: [
-        { who: 'me', text: '子图的检查点为什么是隔离的？父图的 thread_id 不是同一个吗？' },
-        {
-          who: 'ai',
-          text: 'thread_id 是同一个，隔离的是命名空间，不是线程。\n\n子图有自己的 checkpoint_ns，父图和子图各写各的键，所以看起来像两份存档。',
-        },
-      ],
-    },
-  ],
-};
-
-const spaces = readJSON(LS.spaces, null) || DEFAULT_SPACES;
-const convs = readJSON(LS.convs, null) || DEFAULT_CONVS;
-
 export const app = reactive({
   /* 视图 */
   entered: false,
-  page: 'chat', // today | chat | plan | bank | docs | stats
+  page: 'chat',
 
   /* 主题 */
   scene: readText(LS.scene, 'white'),
 
   /* 数据 */
-  spaces: Array.isArray(spaces) && spaces.length ? spaces : DEFAULT_SPACES,
-  convs,
-
-  /* 聊天页选中态 */
-  openSpace: readText(LS.space, null) || (spaces[0] ?? 'LangGraph'),
-  activeConv: null,
+  spaces: [],
+  convsBySpace: {}, // { [spaceId]: Conversation[] }
+  openSpaceId: null,
+  activeConvId: null,
+  messages: [], // 当前对话的消息
   expanded: {},
+
+  /* 打卡 */
+  checkinSummary: null,
+  checkinByDate: [], // [{date, minutes}] 按日期升序
+
+  /* 状态 */
+  loading: false,
+  sending: false,
+  error: '',
 });
 
-/* ── 数据改动（暂时写本地；接后端时把这些方法改成 fetch） ── */
-
-export function saveSpaces() {
-  try { localStorage.setItem(LS.spaces, JSON.stringify(app.spaces)); } catch (e) {}
+export function spaceName(id) {
+  const s = app.spaces.find((x) => x.id === id);
+  return s ? s.name : '';
 }
 
-export function saveConvs() {
-  try { localStorage.setItem(LS.convs, JSON.stringify(app.convs)); } catch (e) {}
+export function conversationsOf(spaceId) {
+  return app.convsBySpace[spaceId] || [];
 }
 
-export function selectSpace(name) {
-  app.openSpace = name;
-  try { localStorage.setItem(LS.space, name); } catch (e) {}
-}
-
-export function convsOf(space) {
-  if (!app.convs[space]) app.convs[space] = [];
-  return app.convs[space];
+export function activeConversation() {
+  const list = conversationsOf(app.openSpaceId);
+  return list.find((c) => c.id === app.activeConvId) || null;
 }
 
 export function setScene(k) {
@@ -94,3 +63,134 @@ export function setScene(k) {
   document.documentElement.setAttribute('data-scene', k);
   try { localStorage.setItem(LS.scene, k); } catch (e) {}
 }
+
+function setError(e) {
+  app.error = e && e.message ? e.message : String(e);
+  setTimeout(() => (app.error = ''), 3000);
+}
+
+/* ── 空间 ── */
+
+export async function loadSpaces() {
+  try {
+    app.loading = true;
+    app.spaces = await spacesApi.list();
+    if (!app.openSpaceId || !app.spaces.some((s) => s.id === app.openSpaceId)) {
+      app.openSpaceId = app.spaces.length ? app.spaces[0].id : null;
+    }
+    if (app.openSpaceId) {
+      app.expanded[app.openSpaceId] = true;
+      await loadConversations(app.openSpaceId);
+    }
+  } catch (e) {
+    setError(e);
+  } finally {
+    app.loading = false;
+  }
+}
+
+export async function createSpace(name) {
+  try {
+    const space = await spacesApi.create(name);
+    app.spaces.unshift(space);
+    return space;
+  } catch (e) {
+    setError(e);
+    return null;
+  }
+}
+
+export async function removeSpace(id) {
+  try {
+    await spacesApi.remove(id);
+    app.spaces = app.spaces.filter((s) => s.id !== id);
+    delete app.convsBySpace[id];
+    if (app.openSpaceId === id) {
+      app.openSpaceId = app.spaces.length ? app.spaces[0].id : null;
+      app.activeConvId = null;
+      app.messages = [];
+    }
+  } catch (e) {
+    setError(e);
+  }
+}
+
+/* ── 对话 ── */
+
+export async function loadConversations(spaceId) {
+  try {
+    const list = await convApi.list(spaceId);
+    app.convsBySpace[spaceId] = list;
+  } catch (e) {
+    setError(e);
+  }
+}
+
+export async function openSpace(spaceId) {
+  app.openSpaceId = spaceId;
+  app.expanded[spaceId] = true;
+  app.activeConvId = null;
+  app.messages = [];
+  await loadConversations(spaceId);
+}
+
+export async function createConversation(spaceId) {
+  try {
+    const conv = await convApi.create(spaceId);
+    const list = app.convsBySpace[spaceId] || (app.convsBySpace[spaceId] = []);
+    list.unshift(conv);
+    app.expanded[spaceId] = true;
+    app.openSpaceId = spaceId;
+    app.activeConvId = conv.id;
+    app.messages = [];
+    return conv;
+  } catch (e) {
+    setError(e);
+    return null;
+  }
+}
+
+export async function openConversation(convId) {
+  app.activeConvId = convId;
+  app.messages = [];
+  try {
+    const list = await convApi.messages(convId);
+    app.messages = list.map((m) => ({ role: m.role, content: m.content, when: timeOf(m.created_at) }));
+  } catch (e) {
+    setError(e);
+  }
+}
+
+/* ── 打卡 ── */
+
+export async function loadCheckins(days = 364) {
+  try {
+    const data = await checkinsApi.list(days);
+    app.checkinSummary = data.summary;
+    app.checkinByDate = data.summary.by_date;
+  } catch (e) {
+    setError(e);
+  }
+}
+
+export async function addCheckin({ subject, durationMinutes }) {
+  const d = new Date();
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  try {
+    await checkinsApi.create({ date, subject, duration_minutes: durationMinutes });
+    await loadCheckins(364);
+    return true;
+  } catch (e) {
+    setError(e);
+    return false;
+  }
+}
+
+export function timeOf(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/* 开发期把 store 挂到 window，方便 e2e / 手查（生产构建会被 tree-shake 掉） */
+if (import.meta.env.DEV) window.__app = app;

@@ -3,7 +3,7 @@
  * 计时逻辑沿用 legacy：点开始 → 长按 1.4 秒结束（松手取消）→ 满 30 分钟才计入
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { app } from '../store/app';
+import { app, addCheckin, loadCheckins, spaceName } from '../store/app';
 
 const MIN_SAVE = 30 * 60; // 满 30 分钟才计入
 
@@ -82,8 +82,9 @@ function stopFocus(cancelled) {
     toast(`已取消 · ${clock.value} 不计入`);
   } else if (sec.value >= MIN_SAVE) {
     todayMin.value += mins;
-    toast(`计入 ${mins} 分钟 · ${app.openSpace}`);
-    // TODO 接后端：POST /api/v1/checkins {date, subject, duration_minutes}
+    const subject = spaceName(app.openSpaceId) || '未分类';
+    toast(`计入 ${mins} 分钟 · ${subject}`);
+    addCheckin({ subject, durationMinutes: mins });   // 写库 + 刷新统计
   } else {
     toast(`不足 30 分钟（${mins} 分钟）· 不计入`);
   }
@@ -115,32 +116,54 @@ function onUp() {
   }
 }
 
-/* 学习轨迹：52 周 × 7 天（当前是装饰数据，接 /checkins 后换成真实记录） */
+/* 学习轨迹：用 /checkins?days=364 的 by_date 生成 52 周 × 7 天 */
 const heat = ref([]);
+
+function levelOf(min) {
+  if (!min) return '';
+  if (min >= 120) return 'l4';
+  if (min >= 60) return 'l3';
+  if (min >= 30) return 'l2';
+  return 'l1';
+}
+
 function buildHeat() {
+  const days = app.checkinByDate || [];
+  if (!days.length) {
+    heat.value = [];
+    return;
+  }
   const cols = [];
-  for (let c = 0; c < 52; c++) {
-    const rows = [];
-    for (let r = 0; r < 7; r++) {
-      const v = Math.random();
-      let lv = '';
-      if (c > 49 && r > 4) lv = '';
-      else if (v > 0.86) lv = 'l4';
-      else if (v > 0.66) lv = 'l3';
-      else if (v > 0.44) lv = 'l2';
-      else if (v > 0.22) lv = 'l1';
-      rows.push(lv);
+  let col = new Array(new Date(days[0].date).getDay()).fill(null); // 首列按星期对齐
+  for (const d of days) {
+    col.push(levelOf(d.minutes));
+    if (col.length === 7) {
+      cols.push(col);
+      col = [];
     }
-    cols.push(rows);
+  }
+  if (col.length) {
+    while (col.length < 7) col.push(null);
+    cols.push(col);
   }
   heat.value = cols;
 }
+
+/** 今天已计入的分钟数（by_date 最后一条就是今天） */
+const todayFromApi = computed(() => {
+  const days = app.checkinByDate || [];
+  return days.length ? days[days.length - 1].minutes : 0;
+});
+
+const streakDays = computed(() => (app.checkinSummary ? app.checkinSummary.streak : 0));
 
 function onVisibility() {
   if (document.visibilityState === 'visible' && running.value) acquireWake();
 }
 
-onMounted(() => {
+onMounted(async () => {
+  await loadCheckins(364);
+  todayMin.value = todayFromApi.value;
   buildHeat();
   document.addEventListener('visibilitychange', onVisibility);
 });
@@ -169,7 +192,7 @@ onBeforeUnmount(() => {
       <div class="unit" :class="{ warn: !running && sec > 0 && sec < MIN_SAVE }">{{ hint }}</div>
 
       <button class="pick">
-        <span>{{ app.openSpace }}</span>
+        <span>{{ spaceName(app.openSpaceId) }}</span>
         <span class="ar">▾</span>
       </button>
 
@@ -198,7 +221,7 @@ onBeforeUnmount(() => {
         <div class="k">今天</div>
       </div>
       <div class="metric">
-        <div class="v">0<small>天</small></div>
+        <div class="v">{{ streakDays }}<small>天</small></div>
         <div class="k">连续打卡</div>
       </div>
       <div class="metric">
@@ -214,7 +237,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="heat">
         <div v-for="(col, ci) in heat" :key="ci" class="hcol">
-          <div v-for="(lv, ri) in col" :key="ri" class="hc" :class="lv"></div>
+          <div v-for="(lv, ri) in col" :key="ri" class="hc" :class="lv || ''"></div>
         </div>
       </div>
     </div>

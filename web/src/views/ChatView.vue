@@ -1,15 +1,26 @@
 <script setup>
-import { computed, nextTick, ref } from 'vue';
-import { app, convsOf, saveConvs, selectSpace } from '../store/app';
+import { computed, nextTick, onMounted, ref } from 'vue';
+import {
+  app,
+  activeConversation,
+  conversationsOf,
+  createConversation,
+  createSpace,
+  loadConversations,
+  loadSpaces,
+  openConversation,
+  openSpace,
+  spaceName,
+} from '../store/app';
+import { convApi } from '../api';
 
 const input = ref('');
 const scrollEl = ref(null);
+let abortCtl = null;
 
-const currentSpace = computed(() => app.openSpace);
-const convList = computed(() => convsOf(app.openSpace));
-const activeConv = computed(() =>
-  app.activeConv ? convList.value.find((c) => c.id === app.activeConv) : null
-);
+const currentSpaceName = computed(() => spaceName(app.openSpaceId));
+const convList = computed(() => conversationsOf(app.openSpaceId));
+const activeConv = computed(() => activeConversation());
 
 const quickQuestions = [
   '子图和父图的检查点为什么是隔离的？',
@@ -17,57 +28,94 @@ const quickQuestions = [
   '把今天的笔记整理成复习清单',
 ];
 
-function toggleSpace(name) {
-  app.expanded[name] = !app.expanded[name];
-  selectSpace(name);
+onMounted(async () => {
+  await loadSpaces();
+});
+
+function toggleSpace(space) {
+  if (app.openSpaceId === space.id) {
+    app.expanded[space.id] = !app.expanded[space.id];
+    return;
+  }
+  openSpace(space.id);
 }
 
-function newConversation(space) {
-  const name = space || app.openSpace;
-  const list = convsOf(name);
-  const now = new Date();
-  const conv = {
-    id: 'c' + Date.now(),
-    title: '新对话',
-    when: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
-    msgs: [],
-  };
-  list.unshift(conv);
-  app.expanded[name] = true;
-  selectSpace(name);
-  app.activeConv = conv.id;
-  saveConvs();
+async function onNewConversation(spaceId) {
+  await createConversation(spaceId || app.openSpaceId);
 }
 
-function openConversation(space, id) {
-  selectSpace(space);
-  app.activeConv = id;
+function onOpenConversation(conv) {
+  openConversation(conv.id);
 }
 
-function send() {
+async function onNewSpace() {
+  const name = window.prompt('新空间的名字（1~12 字）');
+  if (!name) return;
+  const space = await createSpace(name.trim());
+  if (space) await openSpace(space.id);
+}
+
+async function scrollToBottom() {
+  await nextTick();
+  if (scrollEl.value) scrollEl.value.scrollTop = scrollEl.value.scrollHeight;
+}
+
+function nowHHMM() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+async function send() {
   const text = input.value.trim();
-  if (!text) return;
-  if (!activeConv.value) newConversation();
+  if (!text || app.sending) return;
 
-  const conv = convsOf(app.openSpace).find((c) => c.id === app.activeConv);
-  if (!conv) return;
+  let conv = activeConv.value;
+  if (!conv) {
+    conv = await createConversation(app.openSpaceId);
+    if (!conv) return;
+  }
 
-  const hhmm = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
-  conv.msgs.push({ who: 'me', text, when: hhmm });
-  if (conv.title === '新对话') conv.title = text.slice(0, 14);
   input.value = '';
-  saveConvs();
+  app.sending = true;
 
-  // 占位回答：下一步替换为 fetch + SSE 流式
-  conv.msgs.push({
-    who: 'ai',
-    when: hhmm,
-    text: '（这里即将接入真实模型 —— 现在还是本地占位回复。接上之后，这段文字会逐字流出来。）',
-  });
-  saveConvs();
-  nextTick(() => {
-    if (scrollEl.value) scrollEl.value.scrollTop = scrollEl.value.scrollHeight;
-  });
+  // 本地先显示用户消息（服务端也会存一份）
+  app.messages.push({ role: 'user', content: text, when: nowHHMM() });
+  // 占位的助手消息：逐段填充
+  app.messages.push({ role: 'assistant', content: '', when: nowHHMM(), streaming: true });
+  const aiIndex = app.messages.length - 1;
+  await scrollToBottom();
+
+  let full = '';
+  abortCtl = new AbortController();
+
+  try {
+    await convApi.send(conv.id, text, {
+      signal: abortCtl.signal,
+      onEvent(ev) {
+        if (ev.type === 'delta') {
+          full += ev.text;
+          app.messages[aiIndex].content = full;
+          scrollToBottom();
+        } else if (ev.type === 'title') {
+          const c = convList.value.find((x) => x.id === ev.conversation_id);
+          if (c) c.title = ev.title;
+        } else if (ev.type === 'end') {
+          app.messages[aiIndex].streaming = false;
+        } else if (ev.type === 'error') {
+          app.messages[aiIndex].content = `生成失败：${ev.message || ev.code}`;
+          app.messages[aiIndex].streaming = false;
+        }
+      },
+    });
+  } catch (e) {
+    app.messages[aiIndex].content = `请求失败：${e.message}`;
+  } finally {
+    app.messages[aiIndex].streaming = false;
+    app.sending = false;
+    abortCtl = null;
+    // 标题可能变了，顺手刷新列表
+    loadConversations(app.openSpaceId);
+  }
 }
 
 function onKeydown(e) {
@@ -82,37 +130,37 @@ function onKeydown(e) {
   <div class="chat-grid" style="margin: 0 auto">
     <!-- 左侧：空间文件夹 -->
     <aside class="space-side">
-      <button class="ss-newtask" @click="newConversation()">✦ 新对话</button>
+      <button class="ss-newtask" @click="onNewConversation()">✦ 新对话</button>
       <div class="ss-hd">空间 ({{ app.spaces.length }})</div>
       <div class="ss-list">
         <div
           v-for="s in app.spaces"
-          :key="s"
+          :key="s.id"
           class="sf"
-          :class="{ cur: s === currentSpace, open: app.expanded[s] }"
+          :class="{ cur: s.id === app.openSpaceId, open: app.expanded[s.id] }"
         >
           <button class="sf-hd" @click="toggleSpace(s)">
             <span class="sf-ar">▶</span>
-            <span class="sf-nm">{{ s }}</span>
-            <span class="sf-cnt">{{ convsOf(s).length || '' }}</span>
-            <span class="sf-add" @click.stop="newConversation(s)">＋</span>
+            <span class="sf-nm">{{ s.name }}</span>
+            <span class="sf-cnt">{{ s.id === app.openSpaceId ? convList.length || '' : '' }}</span>
+            <span class="sf-add" @click.stop="onNewConversation(s.id)">＋</span>
           </button>
-          <div v-if="app.expanded[s]" class="sf-convs">
+          <div v-if="app.expanded[s.id]" class="sf-convs">
             <button
-              v-for="c in convsOf(s)"
+              v-for="c in conversationsOf(s.id)"
               :key="c.id"
               class="sf-conv"
-              :class="{ on: c.id === app.activeConv }"
-              @click="openConversation(s, c.id)"
+              :class="{ on: c.id === app.activeConvId }"
+              @click="onOpenConversation(c)"
             >
-              <span>{{ c.title }}</span><small>{{ c.when }}</small>
+              <span>{{ c.title }}</span>
             </button>
-            <div v-if="!convsOf(s).length" class="sf-none">还没有对话</div>
+            <div v-if="!conversationsOf(s.id).length" class="sf-none">还没有对话</div>
           </div>
         </div>
       </div>
       <div class="ss-new">
-        <button class="chip chip-add">＋ 新建空间</button>
+        <button class="chip chip-add" @click="onNewSpace">＋ 新建空间</button>
       </div>
     </aside>
 
@@ -120,17 +168,16 @@ function onKeydown(e) {
     <div class="chat-main">
       <div class="chat-flex" :class="{ rail: !!activeConv }">
         <div class="chat-col">
-          <!-- 对话标题条 -->
           <div v-if="activeConv" class="chat-hd">
             <div class="chat-hd-l">
               <div class="product-eyebrow">Chat · 学习空间</div>
-              <div class="chat-hd-t">{{ currentSpace }}</div>
+              <div class="chat-hd-t">{{ currentSpaceName }}</div>
             </div>
-            <button class="chip" @click="newConversation()">＋ 新对话</button>
+            <button class="chip" @click="onNewConversation()">＋ 新对话</button>
           </div>
 
           <div class="chat-shell">
-            <!-- 空状态首页 -->
+            <!-- 首页状态 -->
             <div v-if="!activeConv" class="chat-home on">
               <div class="ch-inner">
                 <h2 class="ce-greet">DeepFocus，今天要学习的任务是什么？</h2>
@@ -151,27 +198,36 @@ function onKeydown(e) {
                       placeholder="今天学点什么？问吧，或让它出题…"
                       @keydown="onKeydown"
                     ></textarea>
-                    <button class="send" :disabled="!input.trim()" @click="send">↑</button>
+                    <button class="send" :disabled="!input.trim() || app.sending" @click="send">↑</button>
                   </div>
                 </div>
                 <div class="space-sel-row">
                   <button class="space-sel">
-                    📁 学习空间：<b>{{ currentSpace }}</b><span class="ar">∨</span>
+                    📁 学习空间：<b>{{ currentSpaceName }}</b><span class="ar">∨</span>
                   </button>
                 </div>
               </div>
             </div>
 
-            <!-- 消息列表 -->
+            <!-- 消息流 -->
             <template v-else>
               <div ref="scrollEl" class="chat-scroll" style="display: block">
                 <div>
-                  <div v-for="(m, i) in activeConv.msgs" :key="i" class="turn" :class="{ me: m.who === 'me' }">
+                  <div
+                    v-for="(m, i) in app.messages"
+                    :key="i"
+                    class="turn"
+                    :class="{ me: m.role === 'user' }"
+                  >
                     <div class="turn-hd">
-                      <span class="who" :class="{ me: m.who === 'me' }">{{ m.who === 'me' ? '你' : 'DeepFocus' }}</span>
+                      <span class="who" :class="{ me: m.role === 'user' }">
+                        {{ m.role === 'user' ? '你' : 'DeepFocus' }}
+                      </span>
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
-                    <div class="tbody">{{ m.text }}</div>
+                    <div class="tbody">
+                      {{ m.content }}<span v-if="m.streaming" class="df-caret">▍</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -180,28 +236,28 @@ function onKeydown(e) {
                   id="input"
                   v-model="input"
                   rows="1"
+                  :disabled="app.sending"
                   placeholder="继续问…"
                   @keydown="onKeydown"
                 ></textarea>
-                <button class="send" :disabled="!input.trim()" @click="send">↑</button>
+                <button class="send" :disabled="!input.trim() || app.sending" @click="send">↑</button>
               </div>
               <div class="space-sel-row">
                 <button class="space-sel">
-                  📁 学习空间：<b>{{ currentSpace }}</b><span class="ar">∨</span>
+                  📁 学习空间：<b>{{ currentSpaceName }}</b><span class="ar">∨</span>
                 </button>
               </div>
             </template>
           </div>
         </div>
 
-        <!-- 右侧上下文栏（对话态才显示） -->
         <aside v-if="activeConv" class="ctx-rail">
           <div class="cx-card">
             <div class="cx-hd">空间资料</div>
             <button class="cx-file on"><span class="ic">📄</span>检查点与持久化.pdf</button>
             <button class="cx-file on"><span class="ic">📄</span>12.子图.md</button>
             <button class="cx-file"><span class="ic">📄</span>错题本.md</button>
-            <div class="cx-note">勾选的资料会作为回答依据</div>
+            <div class="cx-note">勾选的资料会作为回答依据（RAG 待接入）</div>
           </div>
           <div class="cx-card">
             <div class="cx-hd">快捷操作</div>
@@ -219,3 +275,17 @@ function onKeydown(e) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.df-caret {
+  display: inline-block;
+  margin-left: 2px;
+  animation: blink 1s step-end infinite;
+  opacity: 0.6;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+</style>

@@ -1,0 +1,23 @@
+/* 接口定义：一张表一个模块，形状对齐 docs/API.md v3.6 */
+import { request, streamSSE } from './http';
+
+export const spacesApi = {
+  list: () => request('/spaces'),
+  create: (name) => request('/spaces', { method: 'POST', body: { name } }),
+  remove: (spaceId) => request(`/spaces/${spaceId}`, { method: 'DELETE' }),
+};
+
+export const convApi = {
+  list: (spaceId) => request(`/spaces/${spaceId}/conversations`),
+  create: (spaceId, title) =>
+    request(`/spaces/${spaceId}/conversations`, { method: 'POST', body: title ? { title } : {} }),
+  messages: (convId) => request(`/conversations/${convId}/messages`),
+  /* 发消息走 SSE：onEvent 收到 title / delta / ping / error / end */
+  send: (convId, content, { onEvent, signal } = {}) =>
+    streamSSE(`/conversations/${convId}/messages`, { content }, { onEvent, signal }),
+};
+
+export const checkinsApi = {
+  create: (payload) => request('/checkins', { method: 'POST', body: payload }),
+  list: (days = 7) => request(`/checkins?days=${days}`),
+};
