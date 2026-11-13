@@ -8,3 +8,12 @@ __pycache__/
 
 # IDE
 .idea/
+
+# 本地数据库数据（如果以后挂 volume 到项目目录）
+*.db
+*.sqlite3
+
+# 测试/覆盖率产物
+.pytest_cache/
+.coverage
+htmlcov/

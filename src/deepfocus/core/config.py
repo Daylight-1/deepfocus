@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     llm_base_url: str
     llm_model: str
     log_level: str="INFO"
+    llm_temperature: float
 
 @lru_cache
 def get_settings() -> Settings:

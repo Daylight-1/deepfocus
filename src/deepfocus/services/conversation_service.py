@@ -1,16 +1,10 @@
-import asyncio
-
+from langchain_core.messages import HumanMessage, AIMessageChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deepfocus.agent.runtime import runtime
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import SpaceNotFound, ConversationNotFound
 from deepfocus.repositories import conversation_repo, space_repo, message_repo
-
-async def _fake_stream():
-    """假的：以后换成 LangGraph 的输出"""
-    for piece in ["检查点", "是 LangGraph", "用来保存对话状态的。"]:
-        yield piece
-        await asyncio.sleep(0.4)
 
 async def ensure_owner(db: AsyncSession, user_id: int, conversation_id: int):
     conversation = await conversation_repo.get_with_owner(db, user_id, conversation_id)
@@ -40,8 +34,11 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
 
 async def chat_stream(conversation_id: int, content: str):
     # 以后这里换成 LangGraph 的 astream
-    async for piece in _fake_stream():
-        yield piece
+    state = {"messages": [HumanMessage(content=content)]}
+    config={"configurable":{"thread_id": str(conversation_id)}}
+    async for chunk,metadate in runtime.graph.astream(state, config,stream_mode="messages"):
+        if isinstance(chunk, AIMessageChunk) and chunk.content:
+            yield chunk.content
 
 async def save_user_message(db, conversation_id, content) -> None:
     """用请求级 session，在流开始前调用"""
