@@ -17,3 +17,8 @@ __pycache__/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# 前端（web/ 是 Vite 工程）
+web/node_modules/
+web/dist/
+web/.vite/
