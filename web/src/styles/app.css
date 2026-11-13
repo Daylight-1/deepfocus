@@ -1084,10 +1084,16 @@ body.fs .product-page{max-width:none;padding-left:clamp(1.5rem,4vw,4rem);padding
   background:var(--card);
   padding:.9rem .7rem;
   height:calc(100dvh - 12.5rem);
-  overflow-y:auto;scrollbar-width:thin;
+  /* 整个侧栏不滚动：只有中间的会话列表滚，"新对话 / 新建空间"固定 */
+  overflow:hidden;
 }
 .ss-hd{font-size:.68rem;font-weight:600;letter-spacing:.08em;color:var(--dim);padding:0 .5rem .5rem}
-.ss-list{display:flex;flex-direction:column;gap:.15rem;flex:1}
+.ss-list{
+  display:flex;flex-direction:column;gap:.15rem;flex:1;
+  /* min-height:0 是 flex 子项能滚起来的前提；不写的话会被内容撑开、把底部按钮顶出视口 */
+  min-height:0;overflow-y:auto;scrollbar-width:thin;
+  padding-right:.15rem;
+}
 .sf-hd{
   display:flex;align-items:center;gap:.45rem;width:100%;
   padding:.45rem .55rem;border-radius:.55rem;border:none;background:transparent;
