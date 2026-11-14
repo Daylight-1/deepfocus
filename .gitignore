@@ -22,3 +22,5 @@ htmlcov/
 web/node_modules/
 web/dist/
 web/.vite/
+backups/
+volumes/

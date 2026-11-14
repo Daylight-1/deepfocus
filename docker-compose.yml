@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: docker.m.daocloud.io/pgvector/pgvector:pg16
+    container_name: pg-langgraph
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lguser
+      POSTGRES_PASSWORD: lgpass123
+      POSTGRES_DB: langgraph
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lguser -d langgraph"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .                # 用当前目录的 Dockerfile 构建
+    container_name: deepfocus-app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # ⭐ 关键：把 localhost 换成服务名 postgres
+      DATABASE_URL: postgresql+asyncpg://lguser:lgpass123@postgres:5432/deepfocus
+    volumes:
+      # 密钥不进镜像，运行时挂载进去
+      - ./.env:/app/.env:ro
+    depends_on:
+      postgres:
+        condition: service_healthy   # 等数据库"活着"再起自己
+
+volumes:
+  pgdata:
