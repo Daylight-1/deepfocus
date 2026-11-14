@@ -33,6 +33,7 @@ export const app = reactive({
   activeConvId: null,
   messages: [], // 当前对话的消息
   expanded: {},
+  visitedSpaces: [],   // 进过对话的空间 id：文件夹常亮
 
   /* 打卡 */
   checkinSummary: null,
@@ -40,6 +41,8 @@ export const app = reactive({
 
   /* 状态 */
   loading: false,
+  loadingSpaces: false,
+  loadingConvs: false,
   sending: false,
   error: '',
 });
@@ -74,6 +77,7 @@ function setError(e) {
 export async function loadSpaces() {
   try {
     app.loading = true;
+    if (!app.spaces.length) app.loadingSpaces = true;
     app.spaces = await spacesApi.list();
     if (!app.openSpaceId || !app.spaces.some((s) => s.id === app.openSpaceId)) {
       app.openSpaceId = app.spaces.length ? app.spaces[0].id : null;
@@ -86,6 +90,7 @@ export async function loadSpaces() {
     setError(e);
   } finally {
     app.loading = false;
+    app.loadingSpaces = false;
   }
 }
 
@@ -119,10 +124,13 @@ export async function removeSpace(id) {
 
 export async function loadConversations(spaceId) {
   try {
+    app.loadingConvs = true;
     const list = await convApi.list(spaceId);
     app.convsBySpace[spaceId] = list;
   } catch (e) {
     setError(e);
+  } finally {
+    app.loadingConvs = false;
   }
 }
 
@@ -136,6 +144,7 @@ export async function openSpace(spaceId) {
 
 export async function createConversation(spaceId) {
   try {
+    markVisited(spaceId);
     const conv = await convApi.create(spaceId);
     const list = app.convsBySpace[spaceId] || (app.convsBySpace[spaceId] = []);
     list.unshift(conv);
@@ -150,7 +159,12 @@ export async function createConversation(spaceId) {
   }
 }
 
-export async function openConversation(convId) {
+export function markVisited(spaceId) {
+  if (spaceId && !app.visitedSpaces.includes(spaceId)) app.visitedSpaces.push(spaceId);
+}
+
+export async function openConversation(spaceId, convId) {
+  markVisited(spaceId);
   app.activeConvId = convId;
   app.messages = [];
   try {

@@ -15,7 +15,7 @@ html{scrollbar-gutter:stable}   /* 悬浮球等 50% 定位不随滚动条出现/
 
 /* ── 场景 0：纯白（默认） ── */
 [data-scene="white"]{
-  --background:#fbfcfa;
+  --background:#ffffff;
   --foreground:#16201a;
   --card:rgba(16,32,24,.05);
   --primary:#17191b;
@@ -54,10 +54,7 @@ html{scrollbar-gutter:stable}   /* 悬浮球等 50% 定位不随滚动条出现/
 }
 [data-scene="white"] .bg-video{
   background-image:none !important;
-  background:
-    radial-gradient(70% 55% at 16% 4%, rgba(63,122,82,.07), transparent 70%),
-    radial-gradient(58% 48% at 86% 10%, rgba(150,175,155,.09), transparent 72%),
-    #fbfcfa !important;
+  background:#ffffff !important;   /* 原来这里叠了两层绿色 radial 渐变，就是"偏绿"的来源 */
   filter:none;
 }
 [data-scene="white"] .bg-video-overlay{display:none}
@@ -1409,3 +1406,647 @@ body.app-in .dock{ animation:app-enter 640ms cubic-bezier(.22,1,.36,1) 250ms bot
   --surface-row-hover-bg:rgba(16,32,24,.05);
   --surface-row-hover-border:rgba(16,32,24,.12);
 }
+
+/* ══════════════════════════════════════════════════════════
+   2026-11-13 交互改造：对话页布局 / 抽屉 / 菜单 / 工具条
+   ══════════════════════════════════════════════════════════ */
+
+/* ① 对话页占满宽度，侧栏贴左（其它页仍走 1320px 居中） */
+.product-page.p-chat{max-width:none;padding-left:1rem;padding-right:1rem}
+.product-page.p-chat .chat-grid{width:100%}
+
+/* ② 悬浮导航：只在 hover 时展开（去掉 focus-within，点完按钮就自动收起） */
+.atomic-nav:focus-within .atomic-nav__links{
+  width:0;margin-left:0;opacity:0;transform:translateX(-10px);pointer-events:none;
+}
+.atomic-nav:hover .atomic-nav__links,
+.atomic-nav:hover:focus-within .atomic-nav__links{
+  width:340px;margin-left:8px;opacity:1;transform:translateX(0);pointer-events:auto;
+}
+
+/* ③ 右侧上下文栏：可收起（抽屉） */
+.chat-flex.rail.rail-closed{grid-template-columns:minmax(0,1fr) 0}
+.chat-flex.rail.rail-closed .ctx-rail{display:none}
+
+.rail-toggle{
+  position:absolute;top:.1rem;right:.2rem;z-index:5;
+  width:26px;height:26px;border-radius:50%;
+  display:grid;place-items:center;
+  border:1px solid var(--surface-card-border);background:var(--surface-nav-bg);
+  color:var(--text-heading-muted);cursor:pointer;font-size:.7rem;transition:.18s;
+  backdrop-filter:blur(12px);
+}
+.rail-toggle:hover{color:var(--foreground);border-color:var(--surface-nav-hover-border)}
+
+/* ④ 侧栏底部：设置按钮（hover 向上展开） */
+.ss-set{position:relative;margin-top:.5rem;padding-top:.5rem;border-top:1px solid var(--surface-card-border)}
+.ss-set-btn{
+  display:flex;align-items:center;gap:.5rem;width:100%;
+  padding:.5rem .6rem;border-radius:.6rem;border:none;background:transparent;
+  font:inherit;font-size:.82rem;color:var(--text-heading-muted);cursor:pointer;transition:.18s;
+}
+.ss-set-btn:hover{background:var(--muted);color:var(--foreground)}
+.ss-set-menu{
+  position:absolute;left:0;right:0;bottom:calc(100% + 6px);
+  display:none;flex-direction:column;gap:2px;padding:.35rem;
+  border-radius:.7rem;border:1px solid var(--surface-card-border);
+  background:var(--surface-nav-bg);backdrop-filter:blur(20px);
+  box-shadow:0 16px 42px rgba(0,0,0,.16);z-index:20;
+}
+.ss-set:hover .ss-set-menu,.ss-set:focus-within .ss-set-menu{display:flex}
+.ss-set-item{
+  display:flex;align-items:center;gap:.5rem;width:100%;padding:.45rem .6rem;
+  border-radius:.5rem;border:none;background:transparent;font:inherit;font-size:.8rem;
+  color:var(--text-heading);cursor:pointer;text-align:left;transition:.15s;
+}
+.ss-set-item:hover{background:color-mix(in srgb,var(--primary) 9%,transparent)}
+.ss-set-item.mini{color:var(--dim);font-size:.74rem;cursor:default}
+
+/* ⑤ 右上角工具条的下拉面板 */
+.tool-pop{
+  position:absolute;top:calc(100% + 8px);
+  min-width:190px;padding:.45rem;
+  border-radius:.85rem;border:1px solid var(--surface-card-border);
+  background:var(--surface-nav-bg);backdrop-filter:blur(24px);
+  box-shadow:0 16px 42px rgba(0,0,0,.18);z-index:80;
+}
+.tools{position:fixed}
+.tool-pop .tp-hd{font-size:.66rem;font-weight:600;letter-spacing:.08em;color:var(--dim);padding:.25rem .5rem .45rem}
+.tool-pop .tp-empty{font-size:.78rem;color:var(--text-heading-muted);padding:.5rem}
+.tool-pop .topt{
+  display:flex;align-items:center;gap:.5rem;width:100%;
+  padding:.45rem .55rem;border-radius:.5rem;border:none;background:transparent;
+  font:inherit;font-size:.8rem;color:var(--text-heading);cursor:pointer;text-align:left;
+}
+.tool-pop .topt:hover{background:color-mix(in srgb,var(--primary) 9%,transparent)}
+.tool-pop .topt.on{background:color-mix(in srgb,var(--primary) 13%,transparent);font-weight:600}
+.tool-pop .topt i{width:14px;height:14px;border-radius:50%;border:1px solid var(--surface-card-border);display:block}
+.tool-pop .topt b{margin-left:auto;color:var(--primary)}
+.tool-pop .tp-vol{display:flex;align-items:center;gap:.5rem;padding:.6rem .5rem .2rem;margin-top:.35rem;border-top:1px solid var(--surface-card-border);font-size:.74rem;color:var(--text-heading-muted)}
+.tool-pop .tp-vol input{flex:1}
+
+/* 音乐按钮播放中的柱状动画 */
+.bars{display:inline-flex;align-items:flex-end;gap:2px;height:11px}
+.bars i{display:block;width:2px;height:4px;border-radius:1px;background:currentColor}
+.tool.playing .bars i{animation:barbeat .9s ease-in-out infinite}
+.tool.playing .bars i:nth-child(2){animation-delay:.15s}
+.tool.playing .bars i:nth-child(3){animation-delay:.3s}
+@keyframes barbeat{0%,100%{height:4px}50%{height:11px}}
+
+/* 学习空间下拉菜单：居中改成靠左，避免被输入框裁掉 */
+.space-sel-row .space-menu{left:0;transform:none}
+
+.chat-col{position:relative}
+
+/* 工具按钮各自的定位容器：弹层贴住自己的按钮，不靠硬编码 right 偏移 */
+.tool-wrap{position:relative;display:inline-flex}
+.tool-wrap .tool-pop{top:calc(100% + 8px);right:0}
+
+/* ── 对话列对齐（参考 Codex 的居中单列布局）──
+   之前消息区占满宽度、输入框却居中，看着"歪"。
+   统一：标题 / 消息 / 输入框 / 空间选择器 同宽同边。 */
+.chat-scroll > div{max-width:46rem;width:100%;margin-inline:auto}
+.space-sel-row{max-width:46rem;width:100%;margin-inline:auto}
+
+/* 空对话提示 */
+.df-empty{
+  max-width:46rem;margin:2.4rem auto 0;width:100%;
+  color:var(--text-heading-muted);font-size:.86rem;line-height:1.9;
+}
+.df-empty b{color:var(--text-title);font-weight:600}
+
+/* flex 列里 margin:auto 会让元素按内容收缩 → 输入框变窄；显式给满宽 */
+.chat-col .inbox{width:100%}
+
+/* 深色主题同样补齐（否则输入框在深色下是"隐形"的） */
+[data-scene="dark"]{
+  --surface-input-bg:rgba(255,255,255,.06);
+  --surface-input-border:rgba(255,255,255,.14);
+  --surface-panel-bg:rgba(12,31,25,.55);
+  --surface-row-hover-bg:rgba(255,255,255,.07);
+  --surface-row-hover-border:rgba(255,255,255,.16);
+}
+
+/* ── 2026-11-13 二次微调 ──
+   ① 侧栏再往右一点（页面对话页左边距加大）
+   ② 右栏收起后，对话列"拉伸"填满，而不是整体左移 */
+.product-page.p-chat{padding-left:4rem;padding-right:1.6rem}
+
+
+/* 右栏动态收起：动画 grid 轨道宽度 + 内容淡出（不能 display:none，否则没有过渡） */
+.chat-flex{transition:grid-template-columns .3s cubic-bezier(.22,1,.36,1)}
+.chat-flex.rail.rail-closed{grid-template-columns:minmax(0,1fr) 0px}
+.chat-flex.rail.rail-closed .ctx-rail{
+  display:flex;opacity:0;overflow:hidden;pointer-events:none;
+  transition:opacity .18s ease;
+}
+.chat-flex.rail .ctx-rail{transition:opacity .25s ease .05s}
+
+/* ── 修：右栏收起时输入框被顶到屏幕外 ──
+   原因：轨宽收到 0 时，右栏卡片仍按「可用宽度≈0」重排 → 文字一字一行 → 高度暴涨，
+         .chat-col 被 grid 行高拉伸，.chat-shell 又是 height:auto，跟着长高，输入框被顶下去。
+   修法：① 右栏卡片固定宽度（不随轨宽重排）② chat-shell 用确定高度，不参与行高竞争 */
+.ctx-rail .cx-card{flex:none;width:248px}
+.chat-col .chat-shell{height:calc(100dvh - 13.5rem);flex:none}
+
+/* 收起右栏时内容"原地不动"：列变宽只往右边长，不重新居中
+   （原来 margin-inline:auto 会让内容随可用宽度重新居中 → 看着像被"收回"了一下） */
+/* 用父级内边距留白，避免"内容宽 + 外边距 > 列宽"撑出横向滚动条 */
+.chat-col{padding-left:clamp(.8rem,2.2vw,2rem);padding-right:.4rem}
+.chat-hd,
+.chat-scroll > div,
+.chat-col .inbox,
+.space-sel-row{margin-left:0;margin-right:auto;max-width:min(46rem,100%)}
+
+/* ── 整页铺满视口、不出现页面级滚动条 ──
+   页面高度锁死 100dvh，滚动只发生在各自内部（消息区 / 其它页内容区） */
+html,body,#app{height:100%;margin:0;overflow:hidden}
+body{background:var(--background)}
+
+.product-page{
+  height:100dvh;min-height:0;
+  overflow-y:auto;overflow-x:hidden;
+  padding-top:4.6rem;padding-bottom:1.2rem;
+}
+.product-page.p-chat{overflow-y:hidden;display:flex}
+
+.product-page.p-chat .chat-grid{flex:1;min-height:0}
+.space-side{height:auto;min-height:0}
+.chat-main{min-height:0;display:flex}
+.chat-flex{min-height:0}
+.chat-col{min-height:0}
+.chat-col .chat-shell{height:auto;min-height:0;flex:1}
+
+/* 消息区不出现横向滚动条（内容已由 max-width 限制） */
+.chat-scroll{overflow-x:hidden}
+
+/* ── 右栏改成「悬浮抽屉」：占位固定，内容永不位移 ──
+   布局：chat-col 右侧常留 250px，右栏绝对定位浮在上面。
+   收起 = 右栏滑出+淡出，chat-col 的 padding 不变 → 中间内容一个像素都不动。 */
+.chat-flex.rail{display:block;position:relative}
+.chat-flex.rail .chat-col{padding-right:250px}
+.chat-flex.rail .ctx-rail{
+  position:absolute;top:0;right:0;bottom:0;width:250px;
+  transition:transform .3s cubic-bezier(.22,1,.36,1),opacity .22s ease;
+}
+.chat-flex.rail.rail-closed .ctx-rail{
+  display:flex;opacity:0;pointer-events:none;
+  transform:translateX(105%);overflow:hidden;
+}
+
+/* display:block 后 chat-col 不再被拉伸，需要显式撑满高度，输入框才会回到底部 */
+.chat-flex.rail .chat-col{height:100%;display:flex;flex-direction:column;min-height:0}
+
+/* ── 回到「内容居中」：右栏重新占位，内容在剩余空间里居中 ──
+   收起时列变宽 + grid 过渡，内容平滑右移（不再有被挤压/顶飞的问题） */
+.chat-flex.rail{
+  display:grid;position:relative;
+  grid-template-columns:minmax(0,1fr) 250px;
+  transition:grid-template-columns .3s cubic-bezier(.22,1,.36,1);
+}
+.chat-flex.rail.rail-closed{grid-template-columns:minmax(0,1fr) 0px}
+.chat-flex.rail .chat-col{padding-right:0;padding-left:0;height:auto;display:flex;flex-direction:column;min-height:0}
+.chat-flex.rail .ctx-rail{
+  position:static;width:auto;transform:none;
+  display:flex;opacity:1;overflow-y:auto;
+  transition:opacity .22s ease;
+}
+.chat-flex.rail.rail-closed .ctx-rail{
+  display:flex;opacity:0;pointer-events:none;overflow:hidden;
+}
+.chat-hd,
+.chat-scroll > div,
+.chat-col .inbox,
+.space-sel-row{margin-left:auto;margin-right:auto;max-width:min(46rem,100%)}
+
+/* ── 最终方案：右栏常驻右侧 250px 占位，内容居中在这块固定区域里 ──
+   收/放右栏只影响右栏自身的位移与透明度，消息列表坐标完全不变。
+   代价：收起时右侧留 250px 空白（用空白换"绝对不位移"）。 */
+.chat-flex.rail{display:block;position:relative;padding-right:250px}
+.chat-flex.rail .chat-col{height:100%;display:flex;flex-direction:column;min-height:0;padding:0}
+.chat-flex.rail .ctx-rail{
+  position:absolute;top:0;right:0;bottom:0;width:250px;
+  transition:transform .3s cubic-bezier(.22,1,.36,1),opacity .22s ease;
+}
+.chat-flex.rail.rail-closed .ctx-rail{
+  display:flex;opacity:0;pointer-events:none;overflow:hidden;
+  transform:translateX(105%);
+}
+
+/* 首页欢迎区整体上移（原来 margin:auto 是垂直居中，看着偏下） */
+.chat-home .ch-inner{margin-top:clamp(2rem,13vh,9rem);margin-bottom:auto}
+
+/* 今日页：空间选择器容器（用于定位下拉菜单） */
+.pick-wrap{position:relative;display:inline-block}
+
+/* ══════════════════════════════════════════════════════════
+   2026-11-13 craft 层（依据 impeccable craft-floor + taste-skill cards）
+   ① 浏览器原生表面：选区 / 光标 / 滚动条 / 焦点环 / 等宽数字
+   ② 排版与间距：正文行宽、标题上下留白、层级
+   ③ 动效：统一指数缓出 + 一个入场时刻
+   ══════════════════════════════════════════════════════════ */
+
+:root{
+  --ease-out:cubic-bezier(.16,1,.3,1);
+  --measure:42rem;        /* 正文行宽 ≈ 70ch（16px 下） */
+}
+
+/* ① 原生表面 —— 最便宜也最容易被跳过的"设计感"来源 */
+::selection{background:color-mix(in srgb,var(--primary) 20%,transparent)}
+html{caret-color:var(--primary)}
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--foreground) 22%,transparent) transparent}
+::-webkit-scrollbar{width:11px;height:11px}
+::-webkit-scrollbar-thumb{
+  background:color-mix(in srgb,var(--foreground) 20%,transparent);
+  border-radius:999px;border:3px solid transparent;background-clip:content-box;
+}
+::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--foreground) 34%,transparent);background-clip:content-box}
+::-webkit-scrollbar-track{background:transparent}
+:focus-visible{outline:2px solid color-mix(in srgb,var(--primary) 55%,transparent);outline-offset:2px}
+.tabnum,.big,.metric .v,.cx-stat b,.sf-cnt{font-variant-numeric:tabular-nums}
+
+/* ② 排版与间距 */
+.chat-scroll > div,
+.chat-col .inbox,
+.space-sel-row{max-width:min(var(--measure),100%)}
+.chat-hd{max-width:min(var(--measure),100%)}
+.product-header{margin-bottom:2.2rem}
+.product-title{letter-spacing:-.022em;line-height:1.12}
+.product-subtitle{margin-top:.5rem;max-width:52ch}
+.product-eyebrow{display:none}     /* craft-floor：标题上方的 kicker 是硬禁 */
+.product-panel + .product-panel{margin-top:1.1rem}
+.panel-head{margin-bottom:1rem}
+.panel-head h2{letter-spacing:-.01em}
+
+/* ③ 动效：一个入场时刻 */
+@keyframes riseIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.product-page > *{animation:riseIn .42s var(--ease-out) both}
+/* 说明：不再用 prefers-reduced-motion 一刀切关动效。
+   这台机器的系统设置上报 reduce=true，导致抽屉/导航/hover 全部变成瞬间完成。
+   如果以后要照顾无障碍，用页面内的"减弱动效"开关（data-motion="reduce"）来控制。 */
+
+/* ── 窄屏（<900px）：侧栏变抽屉，右栏隐藏，内容吃满 ── */
+.side-toggle{display:none}
+@media (max-width:900px){
+  .chat-grid{grid-template-columns:minmax(0,1fr)}
+  .space-rail{
+    position:fixed;top:3.6rem;bottom:.8rem;left:-320px;width:250px;z-index:60;
+    transition:left .3s var(--ease-out),box-shadow .3s ease;
+  }
+  .chat-grid.side-open .space-rail{left:.8rem}
+  .side-toggle{
+    display:grid;place-items:center;position:fixed;top:.9rem;left:.9rem;z-index:61;
+    width:34px;height:34px;border-radius:10px;
+    border:1px solid var(--surface-card-border);background:var(--surface-nav-bg);
+    color:var(--text-heading-muted);cursor:pointer;backdrop-filter:blur(16px);
+  }
+  /* 窄屏不留右栏占位 */
+  .chat-flex.rail{padding-right:0}
+  .chat-flex.rail .ctx-rail{display:none}
+  .rail-toggle{display:none}
+  .tools .tool{font-size:0;gap:0;padding:0 10px}
+  .tools .tool svg,.tools .tool .bars{width:13px;height:13px}
+  .atomic-nav{top:.6rem}
+}
+
+/* 图标与文字的对齐（emoji 换成 svg 后需要显式 flex） */
+.chip,.ss-newtask,.ss-set-btn,.ss-set-item,.cx-file,.cx-act,.sm-item,.space-sel,.pick{
+  display:flex;align-items:center;gap:.45rem;
+}
+.chip-add{justify-content:center}
+.ss-newtask{justify-content:flex-start}
+.ss-add{display:inline-flex;align-items:center;justify-content:center}
+
+/* 超窄屏：品牌名收起，工具条只留背景与音乐，避免与胶囊导航打架 */
+@media (max-width:640px){
+  .atomic-nav__brand .nm{display:none}
+  .atomic-nav{padding:5px 9px}
+  .tools .tool:nth-child(n+3){display:none}
+  .tools{right:.9rem;gap:6px}
+}
+
+/* 工具按钮被 .tool-wrap 包着，隐藏要按 wrap 计数 */
+@media (max-width:640px){ .tools .tool-wrap:nth-child(n+3){display:none} }
+
+/* 全局错误提示（craft-floor：状态要齐：hover/disabled/loading/error/empty） */
+.df-error{
+  position:fixed;left:50%;bottom:1.4rem;transform:translateX(-50%);
+  display:flex;align-items:center;gap:.5rem;z-index:120;
+  padding:.6rem 1rem;border-radius:.8rem;font-size:.82rem;
+  background:color-mix(in srgb,var(--foreground) 92%,transparent);
+  color:var(--background);
+  box-shadow:0 18px 40px rgba(0,0,0,.22);
+  max-width:min(90vw,32rem);
+}
+.toast-enter-active,.toast-leave-active{transition:opacity .2s var(--ease-out),transform .2s var(--ease-out)}
+.toast-enter-from,.toast-leave-to{opacity:0;transform:translate(-50%,8px)}
+
+/* ── 交互反馈层（craft-floor：hover 抬升 2px、菜单淡入缩放） ── */
+.cx-card,.doc,.qitem,.product-panel{
+  transition:transform .22s var(--ease-out),border-color .22s ease,box-shadow .22s ease;
+}
+.cx-card:hover,.doc:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--foreground) 18%,transparent)}
+.qitem:hover{border-color:color-mix(in srgb,var(--foreground) 16%,transparent)}
+.sf-conv,.sf-hd{transition:background-color .18s ease,color .18s ease}
+.sm-item,.ss-set-item,.topt,.srow{transition:background-color .16s ease,color .16s ease}
+
+@keyframes popIn{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+.tool-pop,.space-menu,.ss-set-menu{animation:popIn .18s var(--ease-out) both}
+@keyframes msgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.turn{animation:msgIn .28s var(--ease-out) both}
+
+/* ── 加载骨架（craft-floor：loading 也是状态） ── */
+.sk{
+  border-radius:.5rem;
+  background:linear-gradient(
+    90deg,
+    color-mix(in srgb,var(--foreground) 5%,transparent) 25%,
+    color-mix(in srgb,var(--foreground) 11%,transparent) 37%,
+    color-mix(in srgb,var(--foreground) 5%,transparent) 63%
+  );
+  background-size:400% 100%;
+  animation:skShimmer 1.35s ease-in-out infinite;
+}
+@keyframes skShimmer{from{background-position:100% 0}to{background-position:0 0}}
+.sk-list{display:flex;flex-direction:column;gap:.35rem;padding:0 .15rem .4rem}
+.sk-row{height:26px}
+.sk-conv{height:22px;margin:.15rem 0}
+
+/* ── 窄屏底部 tab bar ── */
+.mobile-tabs{display:none}
+@media (max-width:720px){
+  .atomic-nav{display:none}
+  .mobile-tabs{
+    display:grid;grid-template-columns:repeat(6,1fr);
+    position:fixed;left:0;right:0;bottom:0;z-index:70;
+    padding:.35rem .4rem calc(.35rem + env(safe-area-inset-bottom));
+    background:color-mix(in srgb,var(--background) 86%,transparent);
+    backdrop-filter:blur(20px) saturate(140%);
+    border-top:1px solid var(--surface-card-border);
+  }
+  .mtab{
+    display:flex;flex-direction:column;align-items:center;gap:.15rem;
+    padding:.35rem 0;border:none;background:transparent;cursor:pointer;
+    font:inherit;font-size:.62rem;color:var(--dim);
+    transition:color .16s ease;
+  }
+  .mtab.on{color:var(--text-title)}
+  .mtab.on svg{transform:translateY(-1px)}
+  .mtab svg{transition:transform .18s var(--ease-out)}
+  /* 页面底部留出 tab 高度，避免内容被遮住 */
+  .product-page{padding-bottom:calc(3.9rem + env(safe-area-inset-bottom))}
+  .product-page.p-chat{padding-bottom:calc(3.4rem + env(safe-area-inset-bottom))}
+  .df-error{bottom:calc(4.2rem + env(safe-area-inset-bottom))}
+}
+
+/* ── 对比度修正（WCAG AA 4.5:1，实测标定） ──
+   白色主题里 --dim / --text-heading-muted 太浅：11px 计数、导航链接、
+   次按钮文字只有 2.5–2.9:1。统一压深。 */
+[data-scene="white"]{
+  --dim: rgba(16,32,24,.62);
+  --text-heading-muted: rgba(16,32,24,.66);
+  --muted-fg: #4d5f55;
+}
+
+/* 工具栏按钮：13px 文字在 .9 白底上只有 3.83:1，压深到 AA */
+.tool{color:color-mix(in srgb,var(--foreground) 82%,transparent)}
+
+/* 白色主题里 .tool 有自己的 color 覆盖（优先级更高），要按同样选择器压深 */
+[data-scene="white"] .tool{color:rgba(16,32,24,.78)}
+
+/* ══════════════════════════════════════════════════════════
+   对比度标定：AA 4.5:1（小字）/ 3:1（大字）
+   实测把所有 <4.5 的文本 token 压深（白）/提亮（黑），
+   含 panel-head、metric 标签、副标题、题目标记等 legacy 硬编码色。
+   ══════════════════════════════════════════════════════════ */
+[data-scene="white"]{
+  --text-subtitle:rgba(16,32,24,.68);
+}
+[data-scene="white"] .metric .v small,
+[data-scene="white"] .metric .k,
+[data-scene="white"] .panel-head span{color:rgba(16,32,24,.64)}
+[data-scene="white"] .qst.ok{background:rgba(20,120,60,.14);color:#156b3a}
+[data-scene="white"] .qst.no{background:rgba(190,40,40,.12);color:#a02020}
+
+[data-scene="dark"]{
+  --dim:rgba(255,255,255,.62);
+  --text-heading-muted:rgba(255,255,255,.68);
+  --text-subtitle:rgba(255,255,255,.70);
+  --sub:rgba(255,255,255,.70);
+}
+[data-scene="dark"] .metric .v small,
+[data-scene="dark"] .metric .k,
+[data-scene="dark"] .panel-head span{color:rgba(255,255,255,.66)}
+
+/* 次要按钮文字：4.48 差一点点达 AA */
+.btn-ghost{color:color-mix(in srgb,var(--foreground) 76%,transparent)}
+
+/* 窄屏侧栏：只在展开时投影，收起时彻底移出（别让阴影在屏幕左侧露一条） */
+@media (max-width:900px){
+  .space-rail{box-shadow:none}
+  .chat-grid.side-open .space-rail{box-shadow:0 24px 60px rgba(0,0,0,.18)}
+}
+
+/* 窄屏侧栏用 left 定位更可预测（transform 的百分比基准会被祖先影响） */
+@media (max-width:900px){
+  .space-side{
+    transform:none;
+    left:-320px;
+    transition:left .3s var(--ease-out),box-shadow .3s ease;
+  }
+  .chat-grid.side-open .space-side{left:.8rem}
+}
+
+/* ── 空间项：文件夹小标志（展开时高亮 + 弹一下） ── */
+.sf-ic{
+  display:grid;place-items:center;flex:none;
+  width:20px;height:20px;border-radius:6px;
+  color:var(--dim);
+  transition:color .18s ease,background-color .18s ease,transform .22s var(--ease-out);
+}
+.sf-hd:hover .sf-ic{color:var(--text-heading);background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.sf-ic.open{
+  color:var(--primary);
+  background:color-mix(in srgb,var(--primary) 15%,transparent);
+  transform:scale(1.06);
+  animation:folderPop .36s var(--ease-out);
+}
+@keyframes folderPop{
+  0%{transform:scale(.82)}
+  55%{transform:scale(1.14)}
+  100%{transform:scale(1.06)}
+}
+.sf-hd .sf-ar{display:none}   /* 旧的三角箭头不再使用 */
+
+/* ── 会话列表展开/收起：高度用 grid-template-rows 过渡（不改 DOM 也能动画） ── */
+.sf-convs{display:grid;grid-template-rows:1fr;transition:grid-template-rows .3s var(--ease-out),opacity .2s ease}
+.sf-convs.collapsed{grid-template-rows:0fr;opacity:0}
+.sf-convs-inner{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:.15rem}
+.sf-convs.collapsed .sf-convs-inner{pointer-events:none}
+
+/* 发送键：空白时是禁用箭头，生成中是停止方块 */
+.send .df-icon{transform:translateY(-1px)}
+.send.stop{background:color-mix(in srgb,var(--foreground) 82%,transparent)}
+.stop-sq{width:9px;height:9px;border-radius:2px;background:var(--background);display:block}
+
+/* 对话项：hover 才露出删除键 */
+.sf-conv-row{position:relative;display:flex;align-items:center}
+.sf-conv-row .sf-conv{flex:1;min-width:0}
+.sf-del{
+  position:absolute;right:2px;top:50%;transform:translateY(-50%) scale(.9);
+  width:22px;height:22px;display:grid;place-items:center;
+  border:none;border-radius:6px;background:transparent;color:var(--dim);
+  opacity:0;pointer-events:none;cursor:pointer;
+  transition:opacity .15s ease,color .15s ease,background-color .15s ease;
+}
+.sf-conv-row:hover .sf-del{opacity:1;pointer-events:auto;transform:translateY(-50%) scale(1)}
+.sf-del:hover{color:#a02020;background:color-mix(in srgb,#a02020 12%,transparent)}
+.sf-conv-row:hover .sf-conv{padding-right:26px}
+
+/* ══════ 通用弹窗（替代 window.prompt / confirm） ══════ */
+.df-mask{
+  position:fixed;inset:0;z-index:200;
+  display:grid;place-items:center;
+  background:color-mix(in srgb,var(--foreground) 22%,transparent);
+  backdrop-filter:blur(6px);
+  padding:1.2rem;
+}
+.df-modal{
+  width:min(420px,100%);
+  border-radius:1rem;border:1px solid var(--surface-card-border);
+  background:var(--background);
+  box-shadow:0 28px 70px rgba(0,0,0,.24),0 2px 8px rgba(0,0,0,.08);
+  padding:1.1rem 1.15rem 1rem;
+}
+.df-modal-hd{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.df-modal-hd h3{font-size:1rem;font-weight:600;letter-spacing:-.01em;color:var(--text-title)}
+.df-modal-x{
+  width:26px;height:26px;display:grid;place-items:center;
+  border:none;border-radius:7px;background:transparent;color:var(--dim);
+  cursor:pointer;transition:background-color .15s ease,color .15s ease;
+}
+.df-modal-x:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--text-heading)}
+.df-modal-desc{margin-top:.55rem;font-size:.84rem;line-height:1.7;color:var(--text-heading-muted)}
+.df-modal-input{
+  margin-top:.85rem;width:100%;box-sizing:border-box;
+  padding:.6rem .8rem;border-radius:.6rem;
+  border:1px solid var(--surface-input-border);background:var(--surface-input-bg);
+  color:var(--foreground);font:inherit;font-size:.9rem;outline:none;
+  transition:border-color .16s ease,box-shadow .16s ease;
+}
+.df-modal-input:focus{
+  border-color:color-mix(in srgb,var(--primary) 55%,transparent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 14%,transparent);
+}
+.df-modal-ft{margin-top:1.1rem;display:flex;justify-content:flex-end;gap:.5rem}
+.df-btn-ghost{
+  padding:.5rem .95rem;border-radius:.55rem;cursor:pointer;
+  border:1px solid var(--surface-card-border);background:transparent;
+  color:var(--text-heading-muted);font:inherit;font-size:.84rem;
+  transition:background-color .15s ease,color .15s ease;
+}
+.df-btn-ghost:hover{background:color-mix(in srgb,var(--foreground) 6%,transparent);color:var(--text-heading)}
+.df-btn-primary{
+  padding:.5rem .95rem;border-radius:.55rem;cursor:pointer;border:none;
+  background:var(--primary);color:var(--primary-fg);
+  font:inherit;font-size:.84rem;font-weight:600;
+  transition:filter .15s ease,opacity .15s ease;
+}
+.df-btn-primary:hover{filter:brightness(1.08)}
+.df-btn-primary:disabled{opacity:.4;cursor:not-allowed;filter:none}
+.df-btn-primary.danger{background:#a02020;color:#fff}
+.df-btn-primary.danger:hover{filter:brightness(1.12)}
+
+.modal-enter-active,.modal-leave-active{transition:opacity .18s ease}
+.modal-enter-active .df-modal,.modal-leave-active .df-modal{transition:transform .22s var(--ease-out)}
+.modal-enter-from,.modal-leave-to{opacity:0}
+.modal-enter-from .df-modal,.modal-leave-to .df-modal{transform:translateY(8px) scale(.97)}
+
+/* ══ 侧栏外层 + 用户条 ══ */
+.space-rail{display:flex;flex-direction:column;gap:1.1rem;min-height:0}
+.space-rail .space-side{flex:1;min-height:0;height:auto}
+.user-bar{
+  display:flex;align-items:center;gap:.55rem;
+  padding:.15rem .3rem .1rem;
+  background:transparent;border:none;
+}
+.ub-av{
+  width:26px;height:26px;border-radius:50%;flex:none;
+  display:grid;place-items:center;
+  font-size:.72rem;font-weight:600;color:#fff;
+  background:linear-gradient(135deg,#7d5cff,#3f7a52);
+}
+.ub-nm{font-size:.82rem;color:var(--text-heading);font-weight:500;flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ub-acts{display:flex;align-items:center;gap:.15rem}
+.ub-btn{
+  width:26px;height:26px;display:grid;place-items:center;
+  border:none;border-radius:7px;background:transparent;color:var(--dim);cursor:pointer;
+  transition:background-color .15s ease,color .15s ease;
+}
+.ub-btn:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--text-heading)}
+.ub-set{position:relative}
+.ub-set .ss-set-menu{left:auto;right:0;bottom:calc(100% + 8px);min-width:150px}
+.ub-set:hover .ss-set-menu,.ub-set:focus-within .ss-set-menu{display:flex}
+
+/* 文件夹三态：收起=淡灰；展开=灰+浅底；当前空间=主色 */
+.sf-ic.cur{color:var(--primary);background:color-mix(in srgb,var(--primary) 16%,transparent)}
+.sf-ic.cur .df-icon{stroke-width:1.9}
+
+/* 文件夹三态加强：当前空间=主色描边+浅色填充；展开=深灰；收起=淡灰 */
+.sf-ic{width:22px;height:22px;border-radius:7px}
+.sf-ic .df-icon{transition:fill .2s ease,stroke-width .2s ease}
+.sf-ic.open{color:var(--text-heading);background:transparent;transform:none;animation:none}
+.sf-ic.cur{
+  color:var(--primary);
+  background:color-mix(in srgb,var(--primary) 14%,transparent);
+  animation:folderPop .36s var(--ease-out);
+}
+.sf-ic.cur .df-icon{fill:color-mix(in srgb,var(--primary) 14%,transparent);stroke-width:1.9}
+
+/* 用户条：左右留白与卡片内边距一致 */
+.user-bar{padding:.25rem .7rem .15rem}
+.ub-av{width:24px;height:24px;font-size:.66rem}
+.user-bar .ub-nm{margin-left:.1rem}
+
+/* 当前空间的文件夹：实心主色块 + 反白图标（单色体系里最醒目的选中态） */
+.sf-ic.cur{
+  color:var(--primary-fg);
+  background:var(--primary);
+}
+.sf-ic.cur .df-icon{fill:none;stroke-width:1.7}
+.sf-hd:hover .sf-ic.cur{color:var(--primary-fg);background:var(--primary)}
+
+/* ── 选中空间的强调方式：去掉整行/方形高亮，只让文件夹图标"说话" ──
+   ① 当前行不再有背景色和主色文字
+   ② 文件夹图标：当前空间=深墨描边(2px)+放大 1.12；其它=1.8 淡灰
+   ③ 用户条与列表框的上下间距再加大 */
+.sf.cur>.sf-hd{
+  background:transparent;color:var(--text-title);font-weight:600;
+}
+.sf-ic.cur{
+  color:var(--text-title);
+  background:transparent;
+  transform:scale(1.12);
+  animation:folderPop .36s var(--ease-out);
+}
+.sf-ic.cur .df-icon{fill:none;stroke-width:2}
+.sf-rail{gap:1.9rem}
+
+/* ── 选中空间的强调 = 文件夹颜色常亮（去掉黑色实心块） ──
+   进过该空间的对话 → 文件夹变深色（描边 2px）并保持；行本身无高亮。 */
+.sf-ic.cur{color:var(--text-title);background:transparent}
+.sf-ic.cur .df-icon{fill:none}
+.sf-ic.visited{color:var(--text-title)}
+.sf-ic.visited .df-icon{stroke-width:2}
+.sf-ic.visited{animation:folderPop .36s var(--ease-out)}
+
+/* 用户条与列表框的间距再加大 */
+.space-rail{gap:2.6rem}
+
+
+/* 用户条要有 position，菜单才能以它为锚点（否则会跑到整页底部） */
+.user-bar{position:relative}
+
+/* 用户条要有 position，菜单才能以它为锚点（否则会跑到整页底部） */
+.user-bar{position:relative}

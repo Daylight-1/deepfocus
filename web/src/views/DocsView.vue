@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import Icon from '../components/Icon.vue';
 
 // 资料数据：接后端后来自 POST/GET /spaces/{id}/documents
 const docs = ref([
@@ -23,7 +24,6 @@ function remove(i) {
   <div class="product-page--narrow" style="margin: 0 auto">
     <header class="product-header">
       <div>
-        <div class="product-eyebrow">Library</div>
         <h1 class="product-title">资料库</h1>
         <p class="product-subtitle">
           {{ docs.length }} 份文档，{{ totalChunks.toLocaleString() }} 个分块，{{ indexed }} 份参与当前问答。
@@ -32,7 +32,7 @@ function remove(i) {
     </header>
 
     <div class="upload">
-      <div class="ico">↑</div>
+      <div class="ico"><Icon name="upload" :size="18" /></div>
       <div class="t">拖入资料，或点击上传</div>
       <div class="s">PDF · Markdown · TXT · DOCX，上传后自动分块建索引</div>
     </div>
@@ -45,7 +45,7 @@ function remove(i) {
           <span class="sub">{{ d.c }} 个分块</span>
         </span>
         <span class="st" :class="{ run: !d.ok }">{{ d.ok ? '已索引' : '索引中' }}</span>
-        <button class="x" @click="remove(i)">×</button>
+        <button class="x" @click="remove(i)"><Icon name="x" :size="13" /></button>
       </div>
     </div>
   </div>

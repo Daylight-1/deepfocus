@@ -1,6 +1,8 @@
 <script setup>
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { app, setScene } from './store/app';
+import { audio, SOUNDS } from './lib/audio';
+import Icon from './components/Icon.vue';
 import ChatView from './views/ChatView.vue';
 import TodayView from './views/TodayView.vue';
 import PlanView from './views/PlanView.vue';
@@ -9,12 +11,12 @@ import DocsView from './views/DocsView.vue';
 import StatsView from './views/StatsView.vue';
 
 const NAV = [
-  { key: 'today', label: '今天' },
-  { key: 'chat', label: '对话' },
-  { key: 'plan', label: '计划' },
-  { key: 'bank', label: '题库' },
-  { key: 'docs', label: '资料' },
-  { key: 'stats', label: '统计' },
+  { key: 'today', label: '今天', icon: 'clock' },
+  { key: 'chat', label: '对话', icon: 'chat' },
+  { key: 'plan', label: '计划', icon: 'check' },
+  { key: 'bank', label: '题库', icon: 'book' },
+  { key: 'docs', label: '资料', icon: 'folder' },
+  { key: 'stats', label: '统计', icon: 'insight' },
 ];
 
 const VIEWS = {
@@ -28,17 +30,79 @@ const VIEWS = {
 
 const currentView = computed(() => VIEWS[app.page] || TodayView);
 
+/* 右上角工具 */
+const sceneMenu = ref(false);
+const soundMenu = ref(false);
+const noticeMenu = ref(false);
+const vol = ref(audio.vol);
+const playing = ref(false);
+
+const SCENES = [
+  { k: 'white', n: '亮色', c: '#ffffff' },
+  { k: 'dark', n: '暗色', c: '#0d0f0e' },
+];
+
 function go(page) {
   app.page = page;
   location.hash = page;
+  closeMenus();
+}
+
+function closeMenus() {
+  sceneMenu.value = false;
+  soundMenu.value = false;
+  noticeMenu.value = false;
+}
+
+function toggleSceneMenu() {
+  const v = !sceneMenu.value;
+  closeMenus();
+  sceneMenu.value = v;
+}
+
+function pickScene(k) {
+  setScene(k);
+  sceneMenu.value = false;
+}
+
+function toggleSoundMenu() {
+  const v = !soundMenu.value;
+  closeMenus();
+  soundMenu.value = v;
+}
+
+function pickSound(k) {
+  audio.set(k);
+  playing.value = k !== 'none';
+  soundMenu.value = false;
+}
+
+function onVol(e) {
+  vol.value = Number(e.target.value);
+  audio.setVol(vol.value);
+}
+
+async function toggleFullscreen() {
+  try {
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+    else await document.exitFullscreen();
+  } catch (e) {}
+}
+
+function toggleNotice() {
+  const v = !noticeMenu.value;
+  closeMenus();
+  noticeMenu.value = v;
 }
 
 onMounted(() => {
   document.documentElement.setAttribute('data-scene', app.scene);
   const h = (location.hash || '').replace('#', '');
   if (NAV.some((n) => n.key === h)) app.page = h;
-  // 开发期：默认直接进工作台（省一次点击）
   app.entered = true;
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.tools') && !e.target.closest('.atomic-nav')) closeMenus();
+  });
 });
 </script>
 
@@ -65,6 +129,7 @@ onMounted(() => {
     <div class="bg-grid"></div>
     <div class="bg-video-overlay"></div>
 
+    <!-- 悬浮胶囊导航：默认收起，鼠标悬停才展开 -->
     <nav class="atomic-nav">
       <div class="atomic-nav__brand">
         <span class="dot"></span>
@@ -84,15 +149,108 @@ onMounted(() => {
       <span class="nav-sep"></span>
       <button
         class="nav-theme"
-        :title="app.scene === 'dark' ? '切换到浅色' : '切换到深色'"
-        @click="setScene(app.scene === 'dark' ? 'white' : 'dark')"
+        :title="app.scene === 'dark' ? '切换到亮色' : '切换到暗色'"
+        @click="pickScene(app.scene === 'dark' ? 'white' : 'dark')"
       >
         <i></i>
       </button>
     </nav>
 
-    <section class="product-page on">
+    <!-- 右上角：背景 / 音乐 / 全屏 / 通知 -->
+    <div class="tools">
+      <div class="tool-wrap">
+      <button class="tool" :title="'背景：' + (app.scene === 'dark' ? '暗色' : '亮色')" @click.stop="toggleSceneMenu">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="M21 15l-5-5L5 21" />
+        </svg>
+        背景
+      </button>
+      <div v-if="sceneMenu" class="tool-pop">
+        <div class="tp-hd">背景</div>
+        <button
+          v-for="s in SCENES"
+          :key="s.k"
+          class="topt"
+          :class="{ on: app.scene === s.k }"
+          @click.stop="pickScene(s.k)"
+        >
+          <i :style="{ background: s.c }"></i>{{ s.n }}<b v-if="app.scene === s.k">✓</b>
+        </button>
+      </div>
+      </div>
+
+      <div class="tool-wrap">
+      <button class="tool" :class="{ playing }" title="背景音" @click.stop="toggleSoundMenu">
+        <span class="bars"><i></i><i></i><i></i></span>
+        音乐
+      </button>
+      <div v-if="soundMenu" class="tool-pop" style="min-width: 240px">
+        <div class="tp-hd">背景音</div>
+        <button
+          v-for="s in SOUNDS"
+          :key="s.k"
+          class="srow"
+          :class="{ on: audio.current === s.k }"
+          @click.stop="pickSound(s.k)"
+        >
+          <span class="n">{{ s.n }}</span><span class="tag">{{ s.tag }}</span>
+        </button>
+        <div class="tp-vol">
+          <span>音量</span>
+          <input type="range" min="0" max="100" :value="vol" @input="onVol" />
+          <b>{{ vol }}</b>
+        </div>
+      </div>
+      </div>
+
+      <div class="tool-wrap">
+      <button class="tool" title="全屏" style="padding: 0 12px" @click.stop="toggleFullscreen">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M8 3H5a2 2 0 0 0-2 2v3" /><path d="M16 3h3a2 2 0 0 1 2 2v3" />
+          <path d="M8 21H5a2 2 0 0 1-2-2v-3" /><path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+        </svg>
+      </button>
+      </div>
+
+      <div class="tool-wrap">
+      <button class="tool" title="通知" style="padding: 0 12px" @click.stop="toggleNotice">
+        <span class="notify-dot"></span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" />
+        </svg>
+      </button>
+
+      <div v-if="noticeMenu" class="tool-pop" style="min-width: 220px">
+        <div class="tp-hd">通知</div>
+        <div class="tp-empty">暂无新通知</div>
+      </div>
+      </div>
+    </div>
+
+    <!-- 窄屏底部 tab bar（替代压缩后的胶囊导航） -->
+    <nav class="mobile-tabs" aria-label="主导航">
+      <button
+        v-for="n in NAV"
+        :key="n.key"
+        class="mtab"
+        :class="{ on: app.page === n.key }"
+        @click="go(n.key)"
+      >
+        <Icon :name="n.icon" :size="18" />
+        <span>{{ n.label }}</span>
+      </button>
+    </nav>
+
+    <section class="product-page on" :class="'p-' + app.page">
       <component :is="currentView" />
     </section>
+
+    <!-- 全局错误提示：接口失败时说清"发生了什么"，而不是静默 -->
+    <transition name="toast">
+      <div v-if="app.error" class="df-error" role="alert">
+        <Icon name="bell" :size="14" />
+        <span>{{ app.error }}</span>
+      </div>
+    </transition>
   </template>
 </template>

@@ -25,7 +25,6 @@ function toggle(i) {
   <div class="product-page--narrow" style="margin: 0 auto">
     <header class="product-header">
       <div>
-        <div class="product-eyebrow">Plan</div>
         <h1 class="product-title">本周任务</h1>
         <p class="product-subtitle">AI 按你的进度拆的任务，完成情况会回流到下周计划。</p>
       </div>

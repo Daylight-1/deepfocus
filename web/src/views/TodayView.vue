@@ -3,7 +3,8 @@
  * 计时逻辑沿用 legacy：点开始 → 长按 1.4 秒结束（松手取消）→ 满 30 分钟才计入
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { app, addCheckin, loadCheckins, spaceName } from '../store/app';
+import { app, addCheckin, loadCheckins, loadSpaces, openSpace, spaceName } from '../store/app';
+import Icon from '../components/Icon.vue';
 
 const MIN_SAVE = 30 * 60; // 满 30 分钟才计入
 
@@ -12,6 +13,12 @@ const running = ref(false);
 const holding = ref(false);
 const todayMin = ref(0);
 const justStopped = ref(false);
+const pickerOpen = ref(false);
+
+async function pickSpace(space) {
+  pickerOpen.value = false;
+  await openSpace(space.id);
+}
 
 const toastText = ref('');
 let toastTimer = null;
@@ -161,7 +168,13 @@ function onVisibility() {
   if (document.visibilityState === 'visible' && running.value) acquireWake();
 }
 
+function onDocClick(e) {
+  if (!e.target.closest('.pick-wrap')) pickerOpen.value = false;
+}
+
 onMounted(async () => {
+  document.addEventListener('click', onDocClick);
+  if (!app.spaces.length) await loadSpaces();
   await loadCheckins(364);
   todayMin.value = todayFromApi.value;
   buildHeat();
@@ -174,6 +187,7 @@ onBeforeUnmount(() => {
   clearTimeout(toastTimer);
   releaseWake();
   document.removeEventListener('visibilitychange', onVisibility);
+  document.removeEventListener('click', onDocClick);
 });
 </script>
 
@@ -181,7 +195,6 @@ onBeforeUnmount(() => {
   <div class="product-page--narrow" style="margin: 0 auto">
     <header class="product-header">
       <div>
-        <div class="product-eyebrow">{{ todayLabel }}</div>
         <h1 class="product-title">今天学了多久？</h1>
         <p class="product-subtitle">记下来，轨迹会自己长出来。</p>
       </div>
@@ -191,10 +204,23 @@ onBeforeUnmount(() => {
       <div class="big" :class="{ running }">{{ clock }}</div>
       <div class="unit" :class="{ warn: !running && sec > 0 && sec < MIN_SAVE }">{{ hint }}</div>
 
-      <button class="pick">
-        <span>{{ spaceName(app.openSpaceId) }}</span>
-        <span class="ar">▾</span>
-      </button>
+      <div class="pick-wrap">
+        <button class="pick" @click.stop="pickerOpen = !pickerOpen">
+          <span>{{ spaceName(app.openSpaceId) }}</span>
+          <Icon name="chevronDown" :size="13" />
+        </button>
+        <div v-if="pickerOpen" class="space-menu on" style="left: 50%; transform: translateX(-50%); bottom: calc(100% + 8px)">
+          <button
+            v-for="s in app.spaces"
+            :key="s.id"
+            class="sm-item"
+            :class="{ on: s.id === app.openSpaceId }"
+            @click.stop="pickSpace(s)"
+          >
+            <span>{{ s.name }}</span><span>{{ s.id === app.openSpaceId ? '✓' : '' }}</span>
+          </button>
+        </div>
+      </div>
 
       <div style="display: flex; justify-content: center; margin-top: 1.6rem">
         <button

@@ -49,7 +49,6 @@ function masteryColor(v) {
   <div class="product-page--narrow" style="margin: 0 auto">
     <header class="product-header">
       <div>
-        <div class="product-eyebrow">Insights</div>
         <h1 class="product-title">学习统计</h1>
         <p class="product-subtitle">近 14 天的节奏、科目分布与知识点掌握。</p>
       </div>

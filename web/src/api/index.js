@@ -12,6 +12,7 @@ export const convApi = {
   create: (spaceId, title) =>
     request(`/spaces/${spaceId}/conversations`, { method: 'POST', body: title ? { title } : {} }),
   messages: (convId) => request(`/conversations/${convId}/messages`),
+  remove: (convId) => request(`/conversations/${convId}`, { method: 'DELETE' }),
   /* 发消息走 SSE：onEvent 收到 title / delta / ping / error / end */
   send: (convId, content, { onEvent, signal } = {}) =>
     streamSSE(`/conversations/${convId}/messages`, { content }, { onEvent, signal }),

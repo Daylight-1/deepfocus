@@ -42,7 +42,6 @@ function toggle(i) {
   <div class="product-page--narrow" style="margin: 0 auto">
     <header class="product-header">
       <div>
-        <div class="product-eyebrow">Bank</div>
         <h1 class="product-title">{{ questions.length }} 道题</h1>
         <p class="product-subtitle">正确率 81%，9 道错题待订正，4 道今天该复习。</p>
       </div>
