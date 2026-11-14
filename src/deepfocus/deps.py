@@ -1,6 +1,7 @@
 from fastapi import Header, Depends, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.schemas import conversation
+from deepfocus.models import Conversation
 
 from deepfocus.core.db import get_db
 from deepfocus.services import conversation_service
@@ -12,8 +13,9 @@ async def ensure_conversation_owner(
     conversation_id: int=Path(),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
-) -> None:
-    await conversation_service.ensure_owner(db, user_id, conversation_id)
+) -> Conversation:
+    conversation=await conversation_service.ensure_owner(db, user_id, conversation_id)
+    return conversation
 
 async def prepare_chat(
     conversation_id: int,

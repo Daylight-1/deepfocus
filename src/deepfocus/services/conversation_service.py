@@ -61,6 +61,12 @@ async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:
     await save_user_message(db, conversation_id, content)   # 内部 commit
     return new_title
 
+async def delete_conversation(db, conversation) -> None:
+    await conversation_repo.delete(db, conversation)
+    await db.commit()
+    return None
+
+
 
 
 

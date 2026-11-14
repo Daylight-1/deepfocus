@@ -3,7 +3,7 @@ from fastapi import APIRouter
 from fastapi import Depends
 from deepfocus.core.db import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
-from deepfocus.deps import get_current_user_id, prepare_chat
+from deepfocus.deps import get_current_user_id, prepare_chat, ensure_conversation_owner
 from deepfocus.schemas.conversation import MessageOut, MessageCreate
 from deepfocus.services import conversation_service
 from fastapi.sse import EventSourceResponse
@@ -25,6 +25,12 @@ async def chat(conversation_id:int,payload:MessageCreate,new_title:str|None=Depe
         yield {"type": "delta", "conversation_id": conversation_id, "text": message}
     await conversation_service.save_assistant_message(conversation_id, full)
     yield {"type": "end"}
+
+@router.delete("/{conversation_id}",status_code=204)
+async def delete_conversation(conversation_id:int,conversation=Depends(ensure_conversation_owner),db: AsyncSession = Depends(get_db)):
+    await conversation_service.delete_conversation(db,conversation)
+    return None
+
 
 
 

@@ -428,7 +428,25 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 ⚠️ `404 CONVERSATION_NOT_FOUND`：对话不存在、不是你的，或所属空间不是你的（**连查两级：conversation → space → user**）。
 ⭐ 第一阶段不分页（单个对话消息量可控）；消息过千时加 `?before_id=` 游标分页，届时契约升级。
 
-### 4.7 POST /conversations/{conversation_id}/messages（SSE）
+### 4.7 DELETE /conversations/{conversation_id}
+
+**路径参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `conversation_id` | int | ✅ | 要删除的对话 id |
+
+**响应**
+
+| 情况 | 返回 |
+|---|---|
+| 删除成功 | `204`，无响应体 |
+| 对话不存在 / 不属于当前用户 | `404`，`CONVERSATION_NOT_FOUND` |
+
+⭐ 级联删除该对话下的消息（`df_message.conversation_id` 外键 `ON DELETE CASCADE`）。
+⚠️ **只删自己的**：`WHERE id = ? AND user_id = ?`（用户 id 经 `df_space` 关联），删别人的和删不存在的都返回 404。
+
+### 4.8 POST /conversations/{conversation_id}/messages（SSE）
 
 **聊天主接口，整个项目的 LangGraph 主战场。**
 
@@ -476,7 +494,7 @@ data: {"type":"end"}
 
 ⚠️ 中途出错沿用 §0 统一错误格式推 `error` 事件；出题等结构化输出以后加 `quiz` 事件，v3 不做。
 
-### 4.8 POST /spaces/{space_id}/documents（占位）
+### 4.9 POST /spaces/{space_id}/documents（占位）
 
 **请求 `application/json`**
 
@@ -599,4 +617,5 @@ data: {"type":"end"}
 | v3.3 | 2026-11-11 | 补 `CONVERSATION_NOT_FOUND`；对话/消息接口写明二级归属校验与"第一阶段不分页"；**全文重排为统一编号 + 每接口「请求/字段表/响应/注意」格式** |
 | v3.4 | 2026-11-11 | `POST /spaces/{id}/conversations` 的 `title` 改为**可选**（默认「新对话」）；新增自动改名规则 + `title` SSE 事件（B 方案：取前 14 字；C 方案 LLM 起名留后） |
 | v3.5 | 2026-11-11 | `POST /checkins` 的 `mood` / `note` 明确为**前端暂无输入入口，不传存 `null`**（原写"默认 normal"与数据模型可空、前端已砍选择器的事实矛盾） |
+| v3.7 | 2026-11-13 | 新增 §4.7 `DELETE /conversations/{id}`（级联删消息、404 语义同空间删除） |
 | v3.6 | 2026-11-12 | §4.7 补 SSE 事件表的**载荷示例**列 + 完整报文示例 + `ping` / `error` 两行（原来只有 4 个事件且没有载荷，看不出发什么） |

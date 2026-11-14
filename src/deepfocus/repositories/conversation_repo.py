@@ -24,3 +24,9 @@ async def get_with_owner(db:AsyncSession,user_id: int,conversation_id: int):
         .where(Conversation.id == conversation_id, Space.user_id == user_id)
     )
     return (await db.execute(stmt)).scalar_one_or_none()
+
+async def delete(db:AsyncSession,conversation:Conversation):
+    """根据用户id删除对话"""
+    await db.delete(conversation)
+    await db.flush()
+    return None
