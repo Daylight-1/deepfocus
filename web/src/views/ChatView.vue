@@ -8,6 +8,7 @@ import {
   createSpace,
   loadConversations,
   loadSpaces,
+  removeSpace,
   openConversation,
   openSpace,
   spaceName,
@@ -23,6 +24,7 @@ const spaceMenuOpen = ref(false);  // 输入框下方的空间下拉
 const sideOpen = ref(false);       // 窄屏时侧栏抽屉
 const spaceModal = ref(false);     // 新建空间弹窗
 const pendingDelete = ref(null);   // 待确认删除的对话 { spaceId, conv }
+const pendingSpaceDelete = ref(null); // 待确认删除的空间
 let abortCtl = null;
 
 const currentSpaceName = computed(() => spaceName(app.openSpaceId));
@@ -66,6 +68,16 @@ async function onNewConversation(spaceId) {
   app.messages = [];
   await nextTick();
   document.querySelector('#input')?.focus();
+}
+
+function askDeleteSpace(space) {
+  pendingSpaceDelete.value = space;
+}
+
+async function confirmDeleteSpace() {
+  const space = pendingSpaceDelete.value;
+  pendingSpaceDelete.value = null;
+  if (space) await removeSpace(space.id);
 }
 
 function deleteConversation(spaceId, conv) {
@@ -235,7 +247,10 @@ function onKeydown(e) {
             </span>
             <span class="sf-nm">{{ s.name }}</span>
             <span class="sf-cnt">{{ s.id === app.openSpaceId ? convList.length || '' : '' }}</span>
-            <span class="sf-add" @click.stop="onNewConversation(s.id)"><Icon name="plus" :size="12" /></span>
+            <span class="sf-ops">
+              <button class="sf-op" title="删除空间" @click.stop="askDeleteSpace(s)"><Icon name="trash" :size="12" /></button>
+              <button class="sf-op" title="在这个空间新建对话" @click.stop="onNewConversation(s.id)"><Icon name="plus" :size="12" /></button>
+            </span>
           </button>
           <div class="sf-convs" :class="{ collapsed: !app.expanded[s.id] }">
             <div class="sf-convs-inner">
@@ -447,6 +462,16 @@ function onKeydown(e) {
       :input-max="12"
       @confirm="confirmNewSpace"
       @cancel="spaceModal = false"
+    />
+
+    <Modal
+      :open="!!pendingSpaceDelete"
+      title="删除这个空间？"
+      :description="pendingSpaceDelete ? `「${pendingSpaceDelete.name}」和它下面的所有对话、消息会一起删掉，且不能恢复。` : ''"
+      confirm-text="删除空间"
+      danger
+      @confirm="confirmDeleteSpace"
+      @cancel="pendingSpaceDelete = null"
     />
 
     <Modal

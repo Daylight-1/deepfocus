@@ -2050,3 +2050,25 @@ html{caret-color:var(--primary)}
 
 /* 用户条要有 position，菜单才能以它为锚点（否则会跑到整页底部） */
 .user-bar{position:relative}
+
+/* 空间行操作按钮：hover 才露出（删除/新对话） */
+.sf-ops{display:flex;align-items:center;gap:2px;margin-left:2px;opacity:0;transition:opacity .15s ease}
+.sf-hd:hover .sf-ops{opacity:1}
+.sf-op{
+  width:18px;height:18px;display:grid;place-items:center;flex:none;
+  border:none;border-radius:5px;background:transparent;color:var(--dim);cursor:pointer;
+  transition:color .15s ease,background-color .15s ease;
+}
+.sf-op:hover{color:var(--text-heading);background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.sf-op[title="删除空间"]:hover{color:#a02020;background:color-mix(in srgb,#a02020 12%,transparent)}
+
+/* 空间行操作按钮：hover 才露出（删除/新对话） */
+.sf-ops{display:flex;align-items:center;gap:2px;margin-left:2px;opacity:0;transition:opacity .15s ease}
+.sf-hd:hover .sf-ops{opacity:1}
+.sf-op{
+  width:18px;height:18px;display:grid;place-items:center;flex:none;
+  border:none;border-radius:5px;background:transparent;color:var(--dim);cursor:pointer;
+  transition:color .15s ease,background-color .15s ease;
+}
+.sf-op:hover{color:var(--text-heading);background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.sf-op[title="删除空间"]:hover{color:#a02020;background:color-mix(in srgb,#a02020 12%,transparent)}
