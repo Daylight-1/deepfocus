@@ -1,10 +1,11 @@
 from langchain_core.messages import HumanMessage, AIMessageChunk
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from deepfocus.agent.runtime import runtime
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import SpaceNotFound, ConversationNotFound
 from deepfocus.repositories import conversation_repo, space_repo, message_repo
+import logging
+logger = logging.getLogger(__name__)
 
 async def ensure_owner(db: AsyncSession, user_id: int, conversation_id: int):
     conversation = await conversation_repo.get_with_owner(db, user_id, conversation_id)
@@ -36,7 +37,7 @@ async def chat_stream(conversation_id: int, content: str):
     # 以后这里换成 LangGraph 的 astream
     state = {"messages": [HumanMessage(content=content)]}
     config={"configurable":{"thread_id": str(conversation_id)}}
-    async for chunk,metadate in runtime.graph.astream(state, config,stream_mode="messages"):
+    async for chunk,metadata in runtime.graph.astream(state, config,stream_mode="messages"):
         if isinstance(chunk, AIMessageChunk) and chunk.content:
             yield chunk.content
 
@@ -46,10 +47,10 @@ async def save_user_message(db, conversation_id, content) -> None:
     await db.commit()
 
 
-async def save_assistant_message(conversation_id, content) -> None:
+async def save_assistant_message(conversation_id, content,interrupted) -> None:
     """流结束后调用，必须自己开 session"""
     async with SessionLocal() as db:      # ← 新 session
-        await message_repo.create(db, conversation_id, "assistant", content)
+        await message_repo.create(db, conversation_id, "assistant", content,interrupted=interrupted)
         await db.commit()
 
 async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:
@@ -62,8 +63,15 @@ async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:
     return new_title
 
 async def delete_conversation(db, conversation) -> None:
+    conv_id = conversation.id
     await conversation_repo.delete(db, conversation)
     await db.commit()
+    checkpointer = runtime.checkpointer  # ← 清 checkpoint thread
+    if checkpointer is not None:
+        try:
+            await checkpointer.adelete_thread(str(conv_id))
+        except Exception:
+            logger.warning("清理 checkpoint thread 失败 conv=%s", conv_id, exc_info=True)
     return None
 
 

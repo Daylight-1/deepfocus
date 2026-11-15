@@ -1,19 +1,19 @@
 services:
   postgres:
     image: docker.m.daocloud.io/pgvector/pgvector:pg16
-    container_name: pg-langgraph
+    container_name: deepfocus-pg
     restart: unless-stopped
     environment:
       POSTGRES_USER: lguser
       POSTGRES_PASSWORD: lgpass123
-      POSTGRES_DB: langgraph
+      POSTGRES_DB: deepfocus
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U lguser -d langgraph"]
+      test: ["CMD-SHELL", "pg_isready -U lguser -d deepfocus"]
       interval: 10s
       timeout: 5s
       retries: 5

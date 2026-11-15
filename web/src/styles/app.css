@@ -2072,3 +2072,13 @@ html{caret-color:var(--primary)}
 }
 .sf-op:hover{color:var(--text-heading);background:color-mix(in srgb,var(--foreground) 8%,transparent)}
 .sf-op[title="删除空间"]:hover{color:#a02020;background:color-mix(in srgb,#a02020 12%,transparent)}
+
+/* 中断回答的提示：小字 + 圆点，不抢正文视觉 */
+.turn-cut{
+  margin-top:.4rem;display:flex;align-items:center;gap:.35rem;
+  font-size:.76rem;color:var(--dim);letter-spacing:.01em;
+}
+.turn-cut::before{
+  content:"";width:6px;height:6px;border-radius:50%;flex:none;
+  background:currentColor;opacity:.55;
+}

@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from typing import AsyncIterable
 from fastapi import APIRouter
 from fastapi import Depends
@@ -20,11 +22,19 @@ async def chat(conversation_id:int,payload:MessageCreate,new_title:str|None=Depe
     if new_title:
         yield {"type": "title", "conversation_id": conversation_id, "title": new_title}
     full=""
-    async for message in conversation_service.chat_stream(conversation_id, payload.content):
-        full+=message
-        yield {"type": "delta", "conversation_id": conversation_id, "text": message}
-    await conversation_service.save_assistant_message(conversation_id, full)
-    yield {"type": "end"}
+    interrupted = False
+    try:
+        async for message in conversation_service.chat_stream(conversation_id, payload.content):
+            full+=message
+            yield {"type": "delta", "conversation_id": conversation_id, "text": message}
+        yield {"type": "end"}
+    except asyncio.CancelledError:
+        interrupted = True
+        raise
+    finally:
+        if full:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(conversation_service.save_assistant_message(conversation_id, full, interrupted))
 
 @router.delete("/{conversation_id}",status_code=204)
 async def delete_conversation(conversation_id:int,conversation=Depends(ensure_conversation_owner),db: AsyncSession = Depends(get_db)):

@@ -20,6 +20,8 @@ class Message(Base):
         BigInteger, ForeignKey("df_conversation.id", ondelete="CASCADE"), comment="所属对话；对话删除时级联删除"
     )
     role: Mapped[str] = mapped_column(String(10), comment="角色：user（用户）/ assistant（AI）")
+    kind: Mapped[str] = mapped_column(String(10), default="chat",comment="类型：chat（聊天）/ tool（工具）")
+    interrupted: Mapped[bool] = mapped_column(default=False, comment="是否中断")
     content: Mapped[str] = mapped_column(Text, comment="消息正文")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), comment="创建时间"

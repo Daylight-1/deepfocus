@@ -388,6 +388,7 @@ function onKeydown(e) {
                     <div class="tbody">
                       {{ m.content }}<span v-if="m.streaming" class="df-caret">▍</span>
                     </div>
+                    <div v-if="m.interrupted && !m.streaming" class="turn-cut">生成时连接中断</div>
                   </div>
                 </div>
               </div>

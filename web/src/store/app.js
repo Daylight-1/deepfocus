@@ -169,7 +169,7 @@ export async function openConversation(spaceId, convId) {
   app.messages = [];
   try {
     const list = await convApi.messages(convId);
-    app.messages = list.map((m) => ({ role: m.role, content: m.content, when: timeOf(m.created_at) }));
+    app.messages = list.map((m) => ({ role: m.role, content: m.content, when: timeOf(m.created_at), interrupted: !!m.interrupted }));
   } catch (e) {
     setError(e);
   }

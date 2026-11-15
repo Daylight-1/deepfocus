@@ -14,6 +14,8 @@ class ConversationCreate(BaseModel):
 class MessageOut(BaseModel):
     id:int
     role:Literal["user","assistant"]
+    kind: str = "chat"
+    interrupted: bool = False
     content:str
     created_at:datetime
     model_config = ConfigDict(from_attributes=True)
