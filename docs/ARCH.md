@@ -158,7 +158,11 @@ POST /plans/confirm {thread_id, action, feedback}
    → 要么 approved（保存完），要么又一次 pending_approval（又改了）
 ```
 
-**⭐ `thread_id` 是“这一次计划生成会话”的标识，前端存起来，confirm 时带回。**
+**⭐ `thread_id` 语义（2026-11-15 修正，见 ADR-007）：**
+- **一个 conversation = 一个 thread**（`thread_id = str(conversation_id)`），不是"一次计划生成一个 thread"
+- **Plan 是 mode 不是 thread**：计划走同一张 StateGraph，`state.mode = "plan"`，条件路由到 plan 链
+- confirm 时前端带回的是**同一个 conversation 的 thread_id**（它本来就属于这个对话）
+- ⚠️ **禁止**：Plan 做成第二张图却共用 conversation 的 thread_id —— 两张 state 结构不同的图写同一 thread，channel 互相覆盖，状态错乱
 
 ---
 
@@ -282,6 +286,38 @@ class Settings(BaseSettings):
 - **理由**：改表不怕丢数据；迁移脚本进 git，可回溯
 - **代价**：每次改 model 要生成 + review 迁移脚本
 
+### ADR-006 RAG 向量存储用 pgvector，不引 Milvus
+
+- **背景**：RAG 需要向量存储；学习期用过 Milvus（`E://milvus`）
+- **选择**：pgvector 扩展（PG 容器本身就是 pgvector 版），新表 `df_document_chunk`
+- **理由**：一个库搞定业务数据+向量，不加运维组件；embedding 与 LLM 同供应商（DashScope）
+- **代价**：超大规模检索有性能上限；向量列维度与模型绑定（换 embedding 模型 = 全量重算）
+
+### ADR-007 执行态与投影双轨——checkpointer 是 AI 真相，`df_message` 是展示投影
+
+> 2026-11-14 审查 → 2026-11-15 修订。第一版曾主张"chat 去 checkpointer、`df_message` 唯一真相"，**已否决**：与 agent-service-toolkit（4.5k★）、mirobody（生产）等社区实践相反，且未来上工具/推理后，纯文本重放会丢失 tool_calls 与 reasoning（mirobody 删除 424 行重放代码的原始教训）。
+
+- **背景**：AI 回复曾同时存在于三处——checkpointer、生成器内的 `full` 字符串、`df_message`。`chat_stream` 只把当前一句放进 state，**历史实际由 checkpoint 按 `thread_id = conversation_id` 恢复**。三个故障：断开丢投影（`finally` 外才写）、删除会话留孤儿 thread、投影与 AI 记忆缺乏明确边界。
+- **决策**：
+  1. **双轨分工，写成不可违的三层铁律**（这是本 ADR 的核心，任何后续改动不得违反）：
+     - **AI 上下文 → 只从 checkpoint 恢复**（`chat_stream` 只传当前一句）
+     - **前端展示 → 只读 `df_message` 投影**
+     - **`aget_state` → 只服务图执行与调试，永不进入 API 层**
+  2. **断开容忍**：投影缺一句就是缺，前端把它渲染为「生成时连接中断」，**禁止回 checkpoint 补写**（补写即双写，双真相换个地方复活）。写入用 `asyncio.shield()` 保护，详见「代价」。
+  3. **投影的消息形态**：`df_message` 增 `kind` 字段（可空，`chat` / `tool`），本期只写 `chat`；RAG 上线后按需写入 `tool` 摘要。投影**只记可读文本，不记原始 tool_calls JSON**（原始结构归 checkpoint）。
+  4. **thread 语义统一**：**一个 conversation = 一个 thread**（`thread_id = str(conversation_id)`）。**Plan 是 mode 不是 thread**——实现形态必须是**一张 StateGraph + state 内 `mode` 字段 + 条件路由**（chat 链 / plan 链）。
+     - ⚠️ **反例（禁止）**：Plan 做成第二张图却共用 conversation 的 `thread_id`——两张 state 结构不同的图往同一个 thread 写 checkpoint，channel 互相覆盖，状态直接错乱。
+- **理由**：
+  - 与社区主流一致：agent-service-toolkit 无消息表、历史全走 checkpoint；mirobody 明确注释「checkpointer for execution state, own table for the readable transcript 是标准生产形态」
+  - 投影表不是"第二真相"，而是**降级的可查询副本**：搜索、统计、分页只能靠它（checkpoint 是 blob，不能 SQL 查询）
+  - 保留 checkpointer = interrupt / 工具调用零重构；去掉 checkpointer 唯一省的是启动开销，代价是未来两次重构
+- **代价 / 实现约束**：
+  - **`finally` 里写库必须 `asyncio.shield()`**：客户端断开时 `CancelledError` 会传进 `finally`，其中新起的 `await`（新 session 写库）**可能被二次取消**，投影照样缺。`shield` = 给协程套保护罩：取消信号打在外层、内层继续执行到完成；外层 `await shield()` 处仍会收到 `CancelledError`，须吞掉且不依赖返回值。
+  - 即便 shield，进程被强杀仍可能丢最后一句 —— **投影完整性是"尽力而为"**，在 ADR 里明确容忍，不引入补偿逻辑。
+  - 删除会话时 `adelete_thread(str(conversation_id))`；checkpointer 为 None 或表不存在时视为已删（容错照 game-designer）。
+  - 投影与 AI 记忆存在瞬时差（断开那一句）：**接受，不补偿**。
+- **状态**：✅ 已决策（2026-11-15）。实施项：①`conversations.py` 的 `save_assistant_message` 进 `finally` + `asyncio.shield`；②`delete_conversation` 增 `adelete_thread`；③`df_message` 加 `kind` 列；④ARCH §4.3 thread 语义改为"一个对话一个 thread、Plan 是 mode"。
+
 ---
 
 ## 10. 第一阶段**不**做什么
@@ -291,8 +327,36 @@ class Settings(BaseSettings):
 | ❌ **多租户权限体系** | 用 `X-User-Id` 头先跑通 |
 | ❌ **Redis / 任务队列** | 没有并发压力 |
 | ❌ **限流 / 熔断 / 重试框架** | 先有需求再加 |
-| ❌ **多环境部署流水线** | 本地 Docker 起得来就够 |
-| ❌ **前端工程化（Vue/React）** | 单页 HTML 能演示 |
+| ~~❌ 本地 Docker~~ | **✅ 已完成**（2026-11-14 compose 双容器 + 命名卷，一条命令拉起） |
+| ~~❌ 前端工程化~~ | **✅ 已完成**（2026-11-13 迁 Vue3+Vite，`web/`） |
 | ❌ **`worker.py` 的实际任务** | 目录占位，周报功能时再写 |
 
 **⭐⭐ 这些不是“不重要”，是“现在做会拖慢核心闭环”。核心闭环跑通后再加，每个都有明确的触发条件。**
+
+## 11. 当前状态与路线图（2026-11-14 更新）
+
+### 已完成（核心闭环 + 容器化）
+
+| 项 | 状态 |
+|---|---|
+| 五张业务表 + 空间 CRUD + 对话/消息 + 打卡 | ✅ |
+| 删除对话 / 删除空间（级联） | ✅ |
+| 聊天 SSE（LangGraph + qwen 真回答） | ✅ |
+| 前端 Vue3 + Vite（6 页，接全部接口） | ✅ |
+| 容器化：compose 双容器 + 命名卷 pgdata + 密钥挂载 | ✅ |
+| `df_document_chunk` RAG 语料表（vector 1024） | ✅ 表已建，数据未入库 |
+
+### 下一步（按顺序）
+
+| 步 | 做什么 | 为什么 |
+|---|---|---|
+| 1 | RAG 入库管道（笔记 → chunk → embedding → 入库） | 功能缺口：界面"RAG 待接入"的欠条 |
+| 2 | 检索节点（top-k 注入 chat prompt） | 让 chat 有知识库支撑 |
+| 3 | trace 落库（rag / tool） | 评估体系的数据来源 |
+| 4 | 评估体系（召回率 / 工具调用准确率） | 学长星辰：面试必问② |
+| 5 | 阶段 2：Redis / pytest / 幂等 / 日志 | 工程能力四件套（2026-12） |
+
+### 相关文档
+
+- 接口契约：`docs/API.md` v3.8（§5.8 RAG 语料表 / §6.1 状态与路线）
+- Docker 学习笔记：`E://mjxstudy//06_Linux与部署//04_Docker实战.md`

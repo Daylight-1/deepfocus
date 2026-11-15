@@ -1,0 +1,32 @@
+from datetime import datetime
+
+from sqlalchemy import BigInteger, String, Integer, Text, DateTime, func, Index
+from sqlalchemy.orm import Mapped, mapped_column
+
+from deepfocus.models.base import Base
+from pgvector.sqlalchemy import Vector
+
+
+class DocumentChunk(Base):
+    """知识库文档 chunk：RAG 语料。"""
+
+    __tablename__ = "df_document_chunk"
+    __table_args__ = (
+        Index("ix_df_document_chunk_user_source", "user_id", "source_name"),
+        {"comment": "知识库 chunk：一条记录 = 一篇文档切出的一段文本及其向量，RAG 检索与召回率评估的语料"},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
+    user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户（资料按用户隔离）")
+    source_name: Mapped[str] = mapped_column(String(255), comment="来源文档名，如 12.子图.md")
+    chunk_index: Mapped[int] = mapped_column(Integer, comment="该 chunk 在原文档中的序号（从 1 开始）")
+    content: Mapped[str] = mapped_column(Text, comment="chunk 文本（切分后的一段，几百字）")
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(1024), comment="text-embedding-v3 生成的 1024 维向量"
+    )
+    token_count: Mapped[int | None] = mapped_column(
+        Integer, comment="本段 token 数（可空：切分工具可能未返回）"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), comment="创建时间"
+    )

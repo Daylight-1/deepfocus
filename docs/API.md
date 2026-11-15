@@ -580,6 +580,21 @@ data: {"type":"end"}
 
 ⭐ **第一阶段只写不读**——先攒数据，核心闭环跑通后做 RAG 召回率 / Agent 工具调用准确率评估，数据从这儿出。
 
+### 5.8 df_document_chunk（RAG 语料表，2026-11-14 新增）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | bigserial PK | |
+| `user_id` | bigint | 资料按用户隔离；索引 `(user_id, source_name)` |
+| `source_name` | varchar(255) | 来源文档名，如 `12.子图.md` |
+| `chunk_index` | int | 该 chunk 在原文档中的序号（从 1 开始） |
+| `content` | text | chunk 文本（切分后的一段，几百字） |
+| `embedding` | **vector(1024)** | text-embedding-v3 生成的向量（依赖 pgvector 扩展） |
+| `token_count` | int | 可空，本段 token 数 |
+| `created_at` | timestamptz | 默认 `now()` |
+
+⭐ **一行 = 一个 chunk**：文档入库前按段落切分，每段单独 embedding。检索管道（chat 时相似度召回 top-k）尚未实现——见 §6 路线图第 7 步。
+
 ### 5.7 LangGraph 侧
 
 | 项 | 说明 |
@@ -603,6 +618,21 @@ data: {"type":"end"}
 | 6 | `POST /conversations/{id}/messages` SSE 接 LangGraph | 第一个真正调模型的接口 |
 | 7 | plans SSE（§2） | 最复杂，放最后 |
 
+
+### 6.1 状态与后续路线（2026-11-14 更新）
+
+**已完成**：步骤 1~6 全部落地（含 §4.7 删除对话）；前端 Vue3 已接全部接口；容器化部署（compose 双容器 + 命名卷）；`df_document_chunk` 表已建。
+
+**后续路线**：
+
+| 步 | 做什么 | 产出 |
+|---|---|---|
+| 7 | **RAG 入库管道**：读笔记 → 切 chunk → 调 embedding → 批量写入 §5.8 | 知识库数据 |
+| 8 | **检索节点**：提问向量 → top-k chunk → 注入 chat prompt（契约不变，对前端透明） | chat 带 RAG |
+| 9 | **trace 落库**：检索 chunk+分数（`kind=rag`）/ 工具调用（`kind=tool`）写入 §5.6 | 评估数据 |
+| 10 | **评估体系**：20~30 个问答对标注 → 召回率 / 工具调用准确率 | 学长说的必问点①②闭环 |
+| 11 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力 |
+
 ---
 
 ## 7. 变更记录
@@ -617,5 +647,6 @@ data: {"type":"end"}
 | v3.3 | 2026-11-11 | 补 `CONVERSATION_NOT_FOUND`；对话/消息接口写明二级归属校验与"第一阶段不分页"；**全文重排为统一编号 + 每接口「请求/字段表/响应/注意」格式** |
 | v3.4 | 2026-11-11 | `POST /spaces/{id}/conversations` 的 `title` 改为**可选**（默认「新对话」）；新增自动改名规则 + `title` SSE 事件（B 方案：取前 14 字；C 方案 LLM 起名留后） |
 | v3.5 | 2026-11-11 | `POST /checkins` 的 `mood` / `note` 明确为**前端暂无输入入口，不传存 `null`**（原写"默认 normal"与数据模型可空、前端已砍选择器的事实矛盾） |
-| v3.7 | 2026-11-13 | 新增 §4.7 `DELETE /conversations/{id}`（级联删消息、404 语义同空间删除） |
 | v3.6 | 2026-11-12 | §4.7 补 SSE 事件表的**载荷示例**列 + 完整报文示例 + `ping` / `error` 两行（原来只有 4 个事件且没有载荷，看不出发什么） |
+| v3.7 | 2026-11-13 | 新增 §4.7 `DELETE /conversations/{id}`（级联删消息、404 语义同空间删除） |
+| v3.8 | 2026-11-14 | 新增 §5.8 `df_document_chunk`（RAG 语料表）；§5.7 数据库说明更新为 compose 命名卷 |
