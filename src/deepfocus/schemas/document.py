@@ -18,3 +18,12 @@ class DocumentListOut(BaseModel):
     documents: list[DocumentOut]
     summary: DocumentSummaryOut
 
+class DocumentDetailsOut(BaseModel):
+    id:int
+    source_name:str
+    origin_filename:str|None
+    chunk_count:int
+    token_count:int
+    status:str
+    updated_at:datetime
+    raw_text:str|None

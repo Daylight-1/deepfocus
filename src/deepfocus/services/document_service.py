@@ -1,12 +1,10 @@
 import tempfile
 import uuid
 from pathlib import Path
-
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from deepfocus.core.exceptions import FileTooLarge, ParseFailed, UnsupportedFormat
+from deepfocus.core.exceptions import FileTooLarge, ParseFailed, UnsupportedFormat,DocumentNotFound
 from deepfocus.models import Document
-from deepfocus.repositories import document_repo
+from deepfocus.repositories import document_repo, document_chunk_repo
 from deepfocus.services.rag import SUPPORTED_SUFFIXES, ingest_text, parse_file
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 和 docs/API.md §4.11 保持一致
@@ -53,3 +51,20 @@ async def upload_documents(
     doc, _ = await ingest_text(db, user_id, filename, text, origin_filename=filename)
     await db.commit()
     return doc
+
+
+async def get_document(db: AsyncSession, user_id: int, id: int):
+    doc=await document_repo.get_by_id_and_user(db, id, user_id)
+    if not doc:
+        raise DocumentNotFound("文档不存在")
+    return doc
+
+
+async def delete_document(db: AsyncSession,user_id: int,id:int):
+    doc=await get_document(db,user_id,id)
+    await document_chunk_repo.delete_by_source(db,user_id,doc.source_name)
+    await document_repo.delete_by_source(db,user_id,doc.source_name)
+    await db.commit()
+    return None
+
+

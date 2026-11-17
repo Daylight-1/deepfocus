@@ -8,7 +8,7 @@ from deepfocus.deps import get_current_user_id
 from deepfocus.deps import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.services import document_service
-from deepfocus.schemas.document import DocumentListOut, DocumentOut
+from deepfocus.schemas.document import DocumentListOut, DocumentOut, DocumentDetailsOut
 router=APIRouter()
 
 _READ_CHUNK = 1024 * 1024  # 每次读 1 MB
@@ -45,3 +45,12 @@ async def upload_document(file: UploadFile=File(...,description="要上传的文
     # 再按实际读取量兜底：file.size 可能是 None，那时只能靠边读边数
     file_content = await _read_limited(file, limit)
     return await document_service.upload_documents(db, user_id, Path(file.filename or "").name, file_content)
+
+@router.get("/{id}", response_model=DocumentDetailsOut)
+async def get_document(id: int, db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
+    return await document_service.get_document(db, user_id, id)
+
+@router.delete("/{id}", status_code=204)
+async def delete_document(id: int, db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
+    return await document_service.delete_document(db, user_id, id)
+

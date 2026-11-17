@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from deepfocus.models.document import Document
 
@@ -96,3 +97,10 @@ async def delete_by_source(
         await db.flush()
 
 
+async def get_by_id_and_user(db, id, user_id) -> Document | None:
+    stmt = (
+        select(Document)
+        .options(undefer(Document.raw_text))
+        .where(Document.id == id, Document.user_id == user_id)
+    )
+    return await db.scalar(stmt)

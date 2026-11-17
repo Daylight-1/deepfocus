@@ -23,10 +23,11 @@ export const checkinsApi = {
   list: (days = 7) => request(`/checkins?days=${days}`),
 };
 
-/* 资料库：列表 + 上传（multipart）+ 单篇详情（含原文） */
+/* 资料库：列表 + 上传（multipart）+ 单篇详情（含原文）+ 删除 */
 export const docsApi = {
   list: () => request('/documents'),
   detail: (id) => request(`/documents/${id}`),
+  remove: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
   upload: (file) => {
     const fd = new FormData();
     fd.append('file', file);

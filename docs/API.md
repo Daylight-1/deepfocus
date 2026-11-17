@@ -630,6 +630,31 @@ data: {"type":"end"}
 ⚠️ **`raw_text` 是 deferred 列**：ORM 查询必须显式 `undefer(Document.raw_text)`，
 否则异步下访问该属性会抛 `MissingGreenlet`（不是查不到，是根本没查）。
 
+### 4.13 DELETE /documents/{id}
+
+删除一篇文档：**分块和文档行一起删，同一事务**。
+
+**响应 `204 No Content`**（无响应体）
+
+**错误**
+
+| 场景 | 状态码 | code |
+|---|---|---|
+| id 不存在，或不属于当前用户 | 404 | `DOCUMENT_NOT_FOUND` |
+
+⭐ **两表没有外键，必须手动删**。`df_document_chunk` 与 `df_document` 只靠
+`(user_id, source_name)` 逻辑关联，数据库不会级联。**只删文档行会留下孤儿分块**——
+占空间，而且向量还在库里，**仍然能被检索命中**（列表里看不到，但问问题时它会作为依据出现）。
+
+删除顺序（同一事务内）：
+
+1. `get_by_id(db, user_id, id)` 拿到整行（同时完成归属校验），拿不到 → 404
+2. `document_chunk_repo.delete_by_source(db, user_id, source_name)`
+3. 删 `df_document` 行
+4. 由调用方 commit
+
+⚠️ **幂等性**：连删两次，第二次返回 404。按 §0.2 的规矩，不区分"不存在"和"不是你的"。
+
 ---
 
 ## 5. 数据模型
@@ -779,6 +804,9 @@ data: {"type":"end"}
 
 同日完成的上传实测：`.txt` → 400 `UNSUPPORTED_FORMAT`；21 MB → 413 `FILE_TOO_LARGE`；16 KB md → 201 且 0.77 秒；同名传两次 → `chunk_count` 不翻倍（幂等）。
 
+**2026-11-18**：补 `GET /documents/{id}`（§4.12）与 `DELETE /documents/{id}`（§4.13）；列表补 `id` 字段。
+前端资料库重做：markdown 渲染（marked + DOMPurify，防用户上传内容里的 XSS）、独立阅读视图取代弹窗、搜索、行内删除。
+
 **后续路线**：
 
 | 步 | 做什么 | 产出 | 状态 |
@@ -815,3 +843,4 @@ data: {"type":"end"}
 | v3.10 | 2026-11-17 | 新增 §4.11 `POST /documents`（上传入库，同步版，含 4 个错误码与三条已知限制）；**§4.9 作废**（资料库按用户隔离，不按空间，原设计会让同一份资料按空间重复存）；`content_hash` 明确为解析后文本的 sha256 |
 | v3.11 | 2026-11-17 | 上传链路打通并实测（`.txt`→400 / 21MB→413 / md→201 且 0.77 秒 / 同名幂等）；`UnsupportedFormat` / `FileTooLarge` / `ParseFailed` / `UpstreamError` 四个异常类接入现有 `DomainError` 体系；§4.11 补实测数据；路线图第 8、9 步合并推进 |
 | v3.12 | 2026-11-17 | 新增 §4.12 `GET /documents/{id}`（单篇详情，含 `raw_text`）与 `DOCUMENT_NOT_FOUND`；§4.10 列表补 `id` 字段；注明 `raw_text` 是 deferred 列、查询需 `undefer` |
+| v3.13 | 2026-11-17 | 新增 §4.13 `DELETE /documents/{id}`（两表同事务删；**无外键，必须手动删 chunk，否则留下可被检索的孤儿向量**）|

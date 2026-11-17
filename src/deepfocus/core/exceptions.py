@@ -52,3 +52,7 @@ class UpstreamError(DomainError):
 
     code = "UPSTREAM_ERROR"
     http_status = 502
+
+class DocumentNotFound(DomainError):
+    code = "DOCUMENT_NOT_FOUND"
+    http_status = 404
