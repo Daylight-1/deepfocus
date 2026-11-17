@@ -1,0 +1,55 @@
+import tempfile
+import uuid
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from deepfocus.core.exceptions import FileTooLarge, ParseFailed, UnsupportedFormat
+from deepfocus.models import Document
+from deepfocus.repositories import document_repo
+from deepfocus.services.rag import SUPPORTED_SUFFIXES, ingest_text, parse_file
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 和 docs/API.md §4.11 保持一致
+
+
+async def list_documents(db: AsyncSession, user_id: int):
+    docs = await document_repo.list_by_user(db, user_id)
+    return {
+        "documents": docs,
+        "summary": {
+            "documents": len(docs),
+            "chunks": sum(doc.chunk_count for doc in docs),
+            "tokens": sum(doc.token_count for doc in docs),
+        },
+    }
+
+
+async def upload_documents(
+    db: AsyncSession, user_id: int, filename: str, content: bytes
+) -> Document:
+    """上传一个文件 → 解析 → 切分 → 向量化 → 入库，返回文档行。
+
+    业务错误一律抛 DomainError 子类，由全局处理器转成
+    {error: {code, message, request_id}}，路由层不用 try/except。
+    """
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise FileTooLarge(f"文件超过 {MAX_UPLOAD_BYTES // 1024 // 1024} MB")
+
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED_SUFFIXES:
+        raise UnsupportedFormat(f"不支持的格式：{suffix or '（无扩展名）'}")
+
+    # 落临时文件再解析：parse_file 只收 Path，且 markitdown 靠后缀选解析器
+    temp = Path(tempfile.gettempdir()) / f"upload_{uuid.uuid4().hex}{suffix}"
+    temp.write_bytes(content)
+    try:
+        text = parse_file(temp)
+    finally:
+        temp.unlink(missing_ok=True)  # 解析失败也要删，否则临时文件越堆越多
+
+    if not text.strip():
+        raise ParseFailed("解析不出文字，可能是扫描版 PDF")
+
+    doc, _ = await ingest_text(db, user_id, filename, text, origin_filename=filename)
+    await db.commit()
+    return doc

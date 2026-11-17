@@ -22,12 +22,17 @@ E:\DeepFocus\
 ├── alembic.ini
 ├── Makefile                          常用命令（dev / migrate / test）
 ├── docs\
-│   ├── API.md                        ⭐ 接口契约 v2
-│   ├── ARCH.md                       本文件
-│   └── adr\                          架构决策记录（ADR-001 ~ 005）
+│   ├── API.md                        ⭐ 接口契约 v3.11
+│   ├── ARCH.md                       本文件（ADR 都写在 §9）
+│   └── RAG_CHUNKING.md               切分策略：token 基准 / 合并规则 / 超长降级
+├── scripts\                          ⭐ 离线脚本（不走 HTTP，不进服务进程）
+│   ├── ingest_notes.py               批量灌库（81 篇 / 34 秒 / 143 个 embedding 请求）
+│   ├── backfill_documents.py         从 chunk 表补 df_document 行（幂等）
+│   ├── calibrate_tokenizer.py        cl100k 估算 vs DashScope 真实用量
+│   └── check_*.py                    四个验收脚本：loader / splitter / embedding / 多格式
 ├── src\deepfocus\                    ⭐ src-layout
 │   ├── main.py                       FastAPI 入口
-│   ├── worker.py                     ⭐ 后台任务入口（第一阶段空着，占位）
+│   │   （worker.py 未建：后台任务入口，等上传转异步时再加）
 │   ├── core\
 │   │   ├── config.py                 配置（pydantic-settings，启动即校验）
 │   │   ├── logging.py                结构化日志 + request_id 注入
@@ -36,37 +41,45 @@ E:\DeepFocus\
 │   ├── api\
 │   │   ├── router.py                 汇总子路由挂到 /api/v1
 │   │   └── v1\
-│   │       ├── checkins.py
-│   │       ├── spaces.py             ⭐ v3：空间 CRUD + 对话列表
-│   │       ├── conversations.py      ⭐ v3：消息存取 + 聊天 SSE
-│   │       ├── plans.py              ⭐ SSE 端点在这
-│   │       └── profile.py
+│   │       ├── health.py             /health 探活
+│   │       ├── checkins.py           打卡 + 热力图
+│   │       ├── spaces.py             空间 CRUD + 对话列表
+│   │       ├── conversations.py      消息存取 + 聊天 SSE
+│   │       └── documents.py          ⭐ 资料库列表 + 上传
 │   ├── schemas\                      API 契约模型（Pydantic）
 │   │   ├── checkin.py
-│   │   ├── space.py                  ⭐ v3
-│   │   ├── conversation.py           ⭐ v3（含消息）
-│   │   ├── plan.py
-│   │   └── common.py                 错误响应
+│   │   ├── space.py
+│   │   ├── conversation.py           含消息
+│   │   └── document.py               ⭐ 资料库列表 / 上传返回
 │   ├── services\                     ⭐ 业务编排 + 事务边界
 │   │   ├── checkin_service.py
-│   │   ├── space_service.py          ⭐ v3
-│   │   ├── conversation_service.py   ⭐ v3（对话 + 消息，含二级归属校验）
-│   │   └── plan_service.py
-│   ├── repositories\                 数据访问
-│   │   ├── base.py
+│   │   ├── space_service.py
+│   │   ├── conversation_service.py   对话 + 消息，含二级归属校验
+│   │   ├── document_service.py       ⭐ 上传：校验 → 落临时文件 → 解析 → ingest_text
+│   │   └── rag\                      ⭐ RAG 入库四段，每段都是原子函数
+│   │       ├── __init__.py           包级出口（也是唯一入口）
+│   │       ├── formats.py            后缀常量（md / office / slide）
+│   │       ├── loader.py             ① 文件 → markdown 文本（markitdown）
+│   │       ├── splitter.py           ② 按标题切，token 基准
+│   │       ├── embedding.py          ③ 批量向量化（10 条/批，并发 5，重试 3）
+│   │       ├── store.py              ④ 写 df_document_chunk + df_document（同事务）
+│   │       └── pipeline.py           编排：ingest_text / NotesIngestor
+│   ├── repositories\                 数据访问（单表 CRUD，不 commit）
 │   │   ├── checkin_repo.py
-│   │   ├── space_repo.py             ⭐ v3
-│   │   ├── conversation_repo.py      ⭐ v3（含 get_with_owner：JOIN space 校验归属）
-│   │   ├── message_repo.py           ⭐ v3（一表一 repo）
-│   │   └── plan_repo.py
+│   │   ├── space_repo.py
+│   │   ├── conversation_repo.py      含 get_with_owner：JOIN space 校验归属
+│   │   ├── message_repo.py
+│   │   ├── document_repo.py          ⭐ df_document（含 upsert：ON CONFLICT DO UPDATE）
+│   │   └── document_chunk_repo.py    ⭐ df_document_chunk
 │   ├── models\                       ORM
 │   │   ├── base.py                   ⭐ DeclarativeBase + 约束命名约定
 │   │   ├── space.py                  df_space（v3 新增）
 │   │   ├── conversation.py           df_conversation（v3 新增）
 │   │   ├── message.py                df_message（v3 新增）
 │   │   ├── study_record.py           df_study_record（打卡）
-│   │   ├── trace.py                  df_trace（⭐ 评估留口子：RAG 召回 / 工具调用）
-│   │   └── plan.py                   df_study_plan（第二阶段再加）
+│   │   ├── trace.py                  df_trace（⭐ 评估口子：RAG 召回 / 工具调用）
+│   │   ├── document.py               ⭐ df_document（文档表 11 列，含 raw_text）
+│   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
 │   ├── agent\                        ⭐ 图，不懂 HTTP / DB
 │   │   ├── state.py                  TypedDict
 │   │   ├── nodes.py                  analyze / draft / save
@@ -79,7 +92,12 @@ E:\DeepFocus\
 │   ├── unit\                         纯函数、节点、schema
 │   ├── integration\                  跑真 PG 的 repo / service
 │   └── conftest.py
-└── frontend\                         前端（我负责）
+└── web\                              ⭐ 前端 Vue3 + Vite
+    └── src\
+        ├── api\                      http.js（统一错误格式 + FormData）/ index.js
+        ├── views\                    Today / Chat / Plan / Stats / Bank / Docs
+        ├── components\               Icon / Modal
+        └── styles\                   全局样式（13 屏主题化）
 ```
 
 ---
@@ -320,6 +338,44 @@ class Settings(BaseSettings):
 
 ---
 
+### ADR-008 单独建 `df_document` 表，不从 chunk 表反推文档列表
+
+> 2026-11-17。起因：RAG 入库跑通后要接资料库页面，一开始的方案是 `SELECT source_name, count(*) ... GROUP BY source_name`，被否。
+
+- **背景**：`df_document_chunk` 一行 = 一个分块，库里 1428 行。资料库页面要展示的是"81 份文档"，两者的粒度不同。最省事的做法是每次 `GROUP BY source_name` 现算，但有三个绕不过去的问题。
+- **决策**：新建 `df_document`，**一行 = 一篇文档**，唯一键 `(user_id, source_name)`。`ingest_document` 在**同一事务**里写两张表：删旧 chunk → 插新 chunk → upsert 文档行。
+- **理由**：
+  1. **解析失败的文档在 chunk 表里不存在**。扫描版 PDF 转不出文字 → 0 个 chunk → 反推方案下它在列表里直接消失，用户传了文件却显示"没传"，而且无从得知失败原因。文档表能留一行 `status='failed'` + `error_message`。
+  2. **列表是高频读**。一行一篇直接读，好过每次扫 1428 行做聚合；`chunk_count` / `token_count` 冗余在表上。
+  3. **文档级属性无处安放**。状态、原始文件名、`content_hash`、将来的 `splitter_version` / `embedding_model` 都是**整篇共用**的，塞进 chunk 表等于每行重复 1428 份。
+- **代价 / 实现约束**：
+  - **两表必须同步**：重灌要更新 `chunk_count`/`token_count`/`updated_at`，删除要同事务删两表。这是一致性成本，换来的是"列表与检索永远一致"。
+  - **冗余字段可能短暂不一致**：`chunk_count` 是冗余值，不是实时 count。以 `df_document_chunk` 为准，对不上就是 bug（回填脚本 `scripts/backfill_documents.py` 自带对账查询）。
+  - **不改 `source_name` 语义**：它仍是文档身份，离线灌库是相对路径、上传是文件名。改语义要连带处理幂等键。
+- **状态**：✅ 已实施（2026-11-17）。`models/document.py` + 迁移 `f1a321876db4` + `document_repo.upsert`（PG `ON CONFLICT DO UPDATE`）+ 回填 81 行。
+
+---
+
+### ADR-009 上传先做同步，不开后台任务
+
+> 2026-11-17。"要不要直接上异步上传"被明确讨论过一次，结论是先同步。
+
+- **背景**：上传一份资料要经过「解析 → 切分 → embedding → 写两张表」。16 KB / 40 分块的文件实测 **0.77 秒**，大 PDF 可能十几秒。要不要用 `BackgroundTasks` + 状态轮询？
+- **决策**：**先同步**。请求等到入库完成才返回，响应体里带 `chunk_count` 等最终结果；`df_document.status` 的 `pending/processing/failed` 先留着不用。
+- **理由**：
+  1. **没到必须异步的线**。nginx 默认 `proxy_read_timeout` 60 秒，20 MB 上限下最坏十几秒，还有余量。
+  2. **同步的体验更好**：传完立刻看到列表多一行、拿到真实 `chunk_count`，不用轮询、不用解释"处理中"。
+  3. **异步的代价大半在前端和运维**：`BackgroundTasks` 是内存队列，进程重启任务丢失、`pending` 永久卡住；根治要引持久队列（Redis + RQ），那是阶段 2。前端还得加轮询 UI + 超时/失败态。
+- **代价 / 实现约束**：
+  - ⭐ **`async def` ≠ 异步响应**。上传接口是协程，但请求要等 `await` 全部结束才返回——0.77 秒的实测就是证据。协程省的是"别人的等待"，不是"自己的"。
+  - 大文件会占住一个 worker 十几秒，并发时其他人变慢。单用户阶段可接受。
+  - `parse_file` 是**同步函数**，几十秒的 PDF 解析会阻塞整个事件循环。解药是 `run_in_threadpool`，不是加协程。
+- **转异步的触发条件**（满足任一）：① 单次处理超过 60 秒（放宽 20 MB 或 PDF 页数变多）② 部署公网并挂 nginx ③ 出现"用户嫌等太久"的真实反馈
+- **转异步要改四处**：`POST` 立刻返回 `{status:'pending'}` / 文件不能在请求内删（要活到后台任务结束）/ 后台任务自己开 session（请求的 db 已关）/ 失败用**新事务**写 `failed`（主事务已回滚）
+- **状态**：✅ 已决策并实施（2026-11-17）
+
+---
+
 ## 10. 第一阶段**不**做什么
 
 | 不做 | 为什么 |
@@ -329,34 +385,53 @@ class Settings(BaseSettings):
 | ❌ **限流 / 熔断 / 重试框架** | 先有需求再加 |
 | ~~❌ 本地 Docker~~ | **✅ 已完成**（2026-11-14 compose 双容器 + 命名卷，一条命令拉起） |
 | ~~❌ 前端工程化~~ | **✅ 已完成**（2026-11-13 迁 Vue3+Vite，`web/`） |
-| ❌ **`worker.py` 的实际任务** | 目录占位，周报功能时再写 |
+| ❌ **`worker.py` 的实际任务** | 文件都还没建，周报功能时再写 |
+| ❌ **上传转异步 / 任务队列** | 最大文件实测 0.77 秒，远低于 nginx 60s 超时；见 ADR-009 |
 
 **⭐⭐ 这些不是“不重要”，是“现在做会拖慢核心闭环”。核心闭环跑通后再加，每个都有明确的触发条件。**
 
-## 11. 当前状态与路线图（2026-11-14 更新）
+## 11. 当前状态与路线图（2026-11-17 更新）
 
-### 已完成（核心闭环 + 容器化）
+### 已完成
 
 | 项 | 状态 |
 |---|---|
-| 五张业务表 + 空间 CRUD + 对话/消息 + 打卡 | ✅ |
-| 删除对话 / 删除空间（级联） | ✅ |
-| 聊天 SSE（LangGraph + qwen 真回答） | ✅ |
+| 七张业务表（space / conversation / message / study_record / trace / document / document_chunk） | ✅ |
+| 空间 CRUD + 对话/消息 + 打卡 + 聊天 SSE | ✅ |
 | 前端 Vue3 + Vite（6 页，接全部接口） | ✅ |
 | 容器化：compose 双容器 + 命名卷 pgdata + 密钥挂载 | ✅ |
-| `df_document_chunk` RAG 语料表（vector 1024） | ✅ 表已建，数据未入库 |
+| ⭐ **RAG 入库管道**：多格式 → 切分 → 向量化 → 写两张表 | ✅ 81 篇 / 1428 分块 |
+| ⭐ **资料库接口**：`GET /documents` + `POST /documents` | ✅ 同名覆盖，幂等 |
+| ⭐ **前端资料库页**：真实数据 + 点击/拖拽上传 | ✅ |
+
+### RAG 关键指标（全部实测，不是估算）
+
+| 指标 | 值 | 验证脚本 |
+|---|---|---|
+| 语料规模 | 81 篇 / 1428 分块 / 51.5 万字符原文 | `check_splitter.py` |
+| 切分粒度 | min 75 / p50 230 / p90 358 / max 451 token | `check_splitter.py` |
+| 全量灌库 | 34 秒，143 个 embedding 请求 | `ingest_notes.py` |
+| DashScope 批量上限 | **10 条**（11 条直接 400） | `check_embedding.py` |
+| cl100k 估算偏差 | 整批高估 9.3%（纯中文 +21% / 纯代码 −17%） | `calibrate_tokenizer.py` |
+| v3 → v4 token 用量 | 309,780 → 284,667（省 8%） | 两次全量灌库对比 |
 
 ### 下一步（按顺序）
 
-| 步 | 做什么 | 为什么 |
+| 步 | 做什么 | 为什么现在做 |
 |---|---|---|
-| 1 | RAG 入库管道（笔记 → chunk → embedding → 入库） | 功能缺口：界面"RAG 待接入"的欠条 |
-| 2 | 检索节点（top-k 注入 chat prompt） | 让 chat 有知识库支撑 |
-| 3 | trace 落库（rag / tool） | 评估体系的数据来源 |
-| 4 | 评估体系（召回率 / 工具调用准确率） | 学长星辰：面试必问② |
-| 5 | 阶段 2：Redis / pytest / 幂等 / 日志 | 工程能力四件套（2026-12） |
+| 1 | ⭐ **检索节点**：提问向量 → top-k chunk → 注入 chat prompt | RAG 的另一半。不做这步，1428 条向量躺在库里对用户零价值 |
+| 2 | **trace 落库**：检索的 chunk+分数写 `df_trace`（`kind=rag`） | 和检索同一次做；分两次等于把那段代码改两遍 |
+| 3 | **评估体系**：20~30 个问答对标注 → Recall@k / MRR | 星辰说的面试必问点②；也是"400 token 到底该不该调"的唯一依据 |
+| 4 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力（2026-12） |
+
+⚠️ **上传转异步不在这四步里** —— 触发条件是"单次处理 > 60 秒"，现在最大文件 0.77 秒。见 ADR-009。
+
+⚠️ **两条已知技术债**：
+1. `parse_file` 是同步函数，大 PDF 会阻塞事件循环 → 解药是 `run_in_threadpool`，多用户时再做
+2. 扫描版 PDF 解析出空文本，现在只返回 400，**不写 `status='failed'` 行**（写它要另开事务）
 
 ### 相关文档
 
-- 接口契约：`docs/API.md` v3.8（§5.8 RAG 语料表 / §6.1 状态与路线）
+- 接口契约：`docs/API.md` v3.11（§4.10 列表 / §4.11 上传 / §5.9 文档表）
+- 切分策略：`docs/RAG_CHUNKING.md`
 - Docker 学习笔记：`E://mjxstudy//06_Linux与部署//04_Docker实战.md`

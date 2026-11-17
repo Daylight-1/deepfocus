@@ -19,20 +19,33 @@ function authHeaders(extra) {
   return { 'Content-Type': 'application/json', 'X-User-Id': USER_ID, ...(extra || {}) };
 }
 
+/* 两种错误格式都要认：
+ *   本项目统一格式 → { error: { code, message, request_id } }
+ *   FastAPI 原生   → { detail: "..." }（HTTPException 抛出来的）
+ * 只认第一种的话，上传失败时前端只会显示"请求失败"，真实原因丢了。
+ */
+function toApiError(data, status) {
+  const raw = data && (data.error || data.detail);
+  if (raw && typeof raw === 'object') {
+    return new ApiError(raw.code || 'HTTP_' + status, raw.message || '请求失败', raw.request_id);
+  }
+  return new ApiError('HTTP_' + status, typeof raw === 'string' ? raw : '请求失败');
+}
+
 export async function request(path, { method = 'GET', body, headers } = {}) {
+  // FormData 不能手动设 Content-Type：boundary 是浏览器生成的，
+  // 写死 application/json 会让后端解析失败；JSON.stringify 更会把它变成 "{}"
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const res = await fetch(BASE + path, {
     method,
-    headers: authHeaders(headers),
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: isForm ? { 'X-User-Id': USER_ID, ...(headers || {}) } : authHeaders(headers),
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
 
   if (res.status === 204) return null;
 
   const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const err = (data && data.error) || {};
-    throw new ApiError(err.code || 'HTTP_' + res.status, err.message || '请求失败', err.request_id);
-  }
+  if (!res.ok) throw toApiError(data, res.status);
   return data;
 }
 
@@ -52,8 +65,7 @@ export async function streamSSE(path, body, { onEvent, signal } = {}) {
 
   if (!res.ok) {
     const data = await res.json().catch(() => null);
-    const err = (data && data.error) || {};
-    throw new ApiError(err.code || 'HTTP_' + res.status, err.message || '请求失败', err.request_id);
+    throw toApiError(data, res.status);
   }
 
   const reader = res.body.getReader();

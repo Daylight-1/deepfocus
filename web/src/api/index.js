@@ -22,3 +22,14 @@ export const checkinsApi = {
   create: (payload) => request('/checkins', { method: 'POST', body: payload }),
   list: (days = 7) => request(`/checkins?days=${days}`),
 };
+
+/* 资料库：列表 + 上传（multipart）+ 单篇详情（含原文） */
+export const docsApi = {
+  list: () => request('/documents'),
+  detail: (id) => request(`/documents/${id}`),
+  upload: (file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request('/documents', { method: 'POST', body: fd });
+  },
+};

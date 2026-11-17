@@ -1,23 +1,97 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
+import DocPreview from '../components/DocPreview.vue';
+import { docsApi } from '../api';
 
-// 资料数据：接后端后来自 POST/GET /spaces/{id}/documents
-const docs = ref([
-  { n: '第12章 子图.md', t: 'md', c: 74, ok: true },
-  { n: '第9章 中断.md', t: 'md', c: 96, ok: true },
-  { n: '我的笔记 1102.md', t: 'md', c: 31, ok: true },
-  { n: 'LangGraph 课件.pdf', t: 'pdf', c: 128, ok: true },
-  { n: '官方文档 · 持久化.pdf', t: 'pdf', c: 212, ok: false },
-  { n: '昨天的对话记录.txt', t: 'txt', c: 9, ok: true },
-]);
+const docs = ref([]);
+const summary = ref({ documents: 0, chunks: 0, tokens: 0 });
+const loading = ref(true);
+const error = ref('');
 
-const totalChunks = computed(() => docs.value.reduce((a, d) => a + d.c, 0));
-const indexed = computed(() => docs.value.filter((d) => d.ok).length);
+const uploading = ref(false);
+const uploadError = ref('');
+const dragging = ref(false);
+const fileInput = ref(null);
 
-function remove(i) {
-  docs.value.splice(i, 1);
+async function load() {
+  loading.value = true;
+  error.value = '';
+  try {
+    const data = await docsApi.list();
+    docs.value = data.documents || [];
+    summary.value = data.summary || { documents: 0, chunks: 0, tokens: 0 };
+  } catch (e) {
+    error.value = e.message || '资料加载失败';
+  } finally {
+    loading.value = false;
+  }
 }
+
+async function upload(file) {
+  if (!file || uploading.value) return;
+  uploading.value = true;
+  uploadError.value = '';
+  try {
+    await docsApi.upload(file);
+    await load(); // 重新拉列表，顺带更新顶部统计
+  } catch (e) {
+    uploadError.value = e.message || '上传失败';
+  } finally {
+    uploading.value = false;
+    if (fileInput.value) fileInput.value.value = ''; // 允许再传同一个文件
+  }
+}
+
+function onPick(e) {
+  upload(e.target.files && e.target.files[0]);
+}
+
+function onDrop(e) {
+  dragging.value = false;
+  upload(e.dataTransfer.files && e.dataTransfer.files[0]);
+}
+
+/* source_name 形如 "LangGraph/知识点章节/03_State.md"：标题取文件名，副标题取目录 */
+function nameOf(d) {
+  const n = d.origin_filename || d.source_name;
+  const i = n.lastIndexOf('/');
+  return i >= 0 ? n.slice(i + 1) : n;
+}
+
+function dirOf(d) {
+  const i = d.source_name.lastIndexOf('/');
+  return i >= 0 ? d.source_name.slice(0, i) : '';
+}
+
+function extOf(d) {
+  const m = /\.([a-z0-9]+)$/i.exec(d.source_name);
+  return m ? m[1].toLowerCase() : 'doc';
+}
+
+/* 原文按需加载：列表里没有 raw_text（模型上 deferred，不跟着列表查） */
+const preview = ref({ open: false, title: '', meta: '', text: '', loading: false, error: '' });
+
+async function openDoc(d) {
+  preview.value = {
+    open: true,
+    title: nameOf(d),
+    meta: `${d.chunk_count} 个分块 · ${(d.token_count || 0).toLocaleString()} token`,
+    text: '',
+    loading: true,
+    error: '',
+  };
+  try {
+    const detail = await docsApi.detail(d.id);
+    preview.value.text = detail.raw_text || '（这篇没有存原文，可能是早期灌库的）';
+  } catch (e) {
+    preview.value.error = e.message || '读取原文失败';
+  } finally {
+    preview.value.loading = false;
+  }
+}
+
+onMounted(load);
 </script>
 
 <template>
@@ -26,27 +100,80 @@ function remove(i) {
       <div>
         <h1 class="product-title">资料库</h1>
         <p class="product-subtitle">
-          {{ docs.length }} 份文档，{{ totalChunks.toLocaleString() }} 个分块，{{ indexed }} 份参与当前问答。
+          <template v-if="loading">正在读取…</template>
+          <template v-else-if="error">{{ error }}</template>
+          <template v-else>
+            {{ summary.documents }} 份文档，{{ summary.chunks.toLocaleString() }} 个分块，
+            约 {{ summary.tokens.toLocaleString() }} token
+          </template>
         </p>
       </div>
     </header>
 
-    <div class="upload">
+    <div
+      class="upload"
+      :style="{
+        cursor: uploading ? 'wait' : 'pointer',
+        borderColor: dragging ? 'var(--primary)' : undefined,
+        opacity: uploading ? 0.7 : 1,
+      }"
+      @click="!uploading && fileInput.click()"
+      @dragover.prevent="dragging = true"
+      @dragleave.prevent="dragging = false"
+      @drop.prevent="onDrop"
+    >
       <div class="ico"><Icon name="upload" :size="18" /></div>
-      <div class="t">拖入资料，或点击上传</div>
-      <div class="s">PDF · Markdown · TXT · DOCX，上传后自动分块建索引</div>
+      <div class="t">
+        {{ uploading ? '正在解析并入库，大文件可能要等十几秒…' : '拖入资料，或点击上传' }}
+      </div>
+      <div class="s">Markdown · PDF · DOCX · PPTX，单文件 20 MB 以内，同名文件会覆盖</div>
+      <input
+        ref="fileInput"
+        type="file"
+        hidden
+        accept=".md,.markdown,.pdf,.docx,.pptx"
+        @change="onPick"
+      />
     </div>
 
-    <div style="margin-top: 0.75rem">
-      <div v-for="(d, i) in docs" :key="d.n" class="doc">
-        <span class="ext">{{ d.t }}</span>
-        <span class="info">
-          <span class="nm">{{ d.n }}</span>
-          <span class="sub">{{ d.c }} 个分块</span>
-        </span>
-        <span class="st" :class="{ run: !d.ok }">{{ d.ok ? '已索引' : '索引中' }}</span>
-        <button class="x" @click="remove(i)"><Icon name="x" :size="13" /></button>
+    <p v-if="uploadError" style="margin-top: 0.6rem; font-size: 0.8rem; color: #c0392b">
+      {{ uploadError }}
+    </p>
+
+    <div v-if="loading" style="margin-top: 0.75rem">
+      <div v-for="i in 3" :key="i" class="doc" style="opacity: 0.4">
+        <span class="ext">…</span>
+        <span class="info"><span class="nm">正在加载</span></span>
       </div>
     </div>
+
+    <div v-else-if="!docs.length" style="margin-top: 0.75rem" class="doc">
+      <span class="info">
+        <span class="nm">资料库是空的</span>
+        <span class="sub">拖一个文件到上面，或者跑 scripts/ingest_notes.py 批量灌库</span>
+      </span>
+    </div>
+
+    <div v-else style="margin-top: 0.75rem">
+      <div
+        v-for="d in docs"
+        :key="d.source_name"
+        class="doc"
+        style="cursor: pointer"
+        title="点击查看原文"
+        @click="openDoc(d)"
+      >
+        <span class="ext">{{ extOf(d) }}</span>
+        <span class="info">
+          <span class="nm">{{ nameOf(d) }}</span>
+          <span class="sub">
+            <template v-if="dirOf(d)">{{ dirOf(d) }} · </template>{{ d.chunk_count }} 个分块
+          </span>
+        </span>
+        <span class="st">已索引</span>
+      </div>
+    </div>
+
+    <DocPreview v-bind="preview" @close="preview.open = false" />
   </div>
 </template>

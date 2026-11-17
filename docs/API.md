@@ -40,9 +40,13 @@
 | code | HTTP | 含义 |
 |---|---|---|
 | `INVALID_INPUT` | 422 | 参数不合法（缺字段 / 类型错 / 超长），与 FastAPI 校验默认一致 |
+| `UNSUPPORTED_FORMAT` | 400 | 上传的文件类型不在白名单（`.md` / `.pdf` / `.docx` / `.pptx`） |
+| `FILE_TOO_LARGE` | 413 | 上传文件超过 20 MB |
+| `PARSE_FAILED` | 400 | 文件能读但解析不出文字（如扫描版 PDF）。**同步版不写 `status='failed'` 行**——用户当场看到 400 就知道了；等转异步才需要（见 ARCH ADR-009） |
 | `SPACE_EXISTS` | 409 | 同一用户下空间重名 |
 | `SPACE_NOT_FOUND` | 404 | 空间不存在，或不属于当前用户 |
 | `CONVERSATION_NOT_FOUND` | 404 | 对话不存在，或不属于当前用户（含"所属空间不是你的"） |
+| `DOCUMENT_NOT_FOUND` | 404 | 文档 id 不存在，或不属于当前用户 |
 | `CONFLICT` | 409 | 数据库唯一约束冲突（并发兜底，非业务主动判断） |
 | `PLAN_NOT_FOUND` | 404 | thread_id 不存在或已结束 |
 | `AGENT_FAILED` | 500 | Agent 执行异常 |
@@ -494,17 +498,137 @@ data: {"type":"end"}
 
 ⚠️ 中途出错沿用 §0 统一错误格式推 `error` 事件；出题等结构化输出以后加 `quiz` 事件，v3 不做。
 
-### 4.9 POST /spaces/{space_id}/documents（占位）
+### 4.9 POST /spaces/{space_id}/documents（已废弃）
 
-**请求 `application/json`**
+~~请求 `{ "filename": "LangGraph笔记.md" }` → 响应 `{ "id": 7, ... }`~~
+
+⚠️ **这个设计作废**（2026-11-17）。原因：**资料库按用户隔离，不按空间。**
+
+`df_document` / `df_document_chunk` 都只有 `user_id`，没有 `space_id`——资料是跨空间共享的：在"A 空间"里问的问题，可以用任何空间传上来的资料回答。把资料挂在空间下，会导致同一份笔记在两处各存一份、各算一次 embedding。
+
+上传改为用户级的 `POST /documents`，见 §4.11。
+
+### 4.10 GET /documents
+
+资料库列表：当前用户已入库的文档及其分块统计。**只读**，数据来自 `df_document`。
+
+**响应 `200 application/json`**
 
 ```json
-{ "filename": "LangGraph笔记.md" }
+{
+  "documents": [
+    {
+      "source_name": "LangGraph/知识点章节/03_State.md",
+      "chunk_count": 22,
+      "token_count": 5277,
+      "updated_at": "2026-11-17T18:47:40+08:00"
+    }
+  ],
+  "summary": { "documents": 81, "chunks": 1428, "tokens": 338637 }
+}
 ```
 
-**响应 `201 application/json`**：`{ "id": 7, "filename": "LangGraph笔记.md" }`
+| 字段 | 说明 |
+|---|---|
+| `id` | 文档主键，详情接口（§4.12）用它 |
+| `source_name` | 文档身份：离线灌库是相对语料目录的路径，上传是文件名 |
+| `chunk_count` | 分块数（冗余列，直接读，不 count chunk 表） |
+| `token_count` | 该文档所有分块的 token 合计（cl100k 估算，比实际计费高约 9%） |
+| `updated_at` | 最近一次入库时间 |
+| `summary` | 全库汇总，前端顶部展示用；不给也行，前端能自己加 |
 
-⚠️ RAG 资料挂载。**v3 只建表、不实现检索**，形状先定。
+⭐ **列表读 `df_document`，不要 `GROUP BY` chunk 表**：文档表一行一篇，chunk 表只服务检索。
+解析失败的文档（如扫描版 PDF）在 chunk 表里根本不存在，文档表能在这种情形下留一行 `status='failed'`——这是当初建它的理由之一。**注意：同步版目前不写这行**（用户当场收到 400 就够了），转异步后才需要。
+
+### 4.11 POST /documents
+
+上传一份资料并立即入库（解析 → 切分 → 向量化 → 写两张表）。**同步执行**，请求会阻塞到入库完成。
+
+**请求 `multipart/form-data`**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `file` | 文件 | 是 | `.md` / `.markdown` / `.pdf` / `.docx` / `.pptx`，单文件 ≤ 20 MB |
+
+**响应 `201 application/json`**（形状同 §4.10 的列表项，前端可直接插进列表）
+
+```json
+{
+  "source_name": "第 3 讲 状态管理.pptx",
+  "chunk_count": 24,
+  "token_count": 3812,
+  "updated_at": "2026-11-17T19:40:00+08:00"
+}
+```
+
+**错误**
+
+| 场景 | 状态码 | code | 说明 |
+|---|---|---|---|
+| 没传文件 | 422 | `INVALID_INPUT` | FastAPI 自动拦截 |
+| 扩展名不支持 | 400 | `UNSUPPORTED_FORMAT` | `message` 里列出允许的后缀 |
+| 超过 20 MB | 413 | `FILE_TOO_LARGE` | |
+| 解析不出文字 | 400 | `PARSE_FAILED` | 如扫描版 PDF。**同步版不写 `status='failed'` 行**（当场 400 即可），转异步才写 |
+
+⭐ **同名文件是覆盖，不是新增**。`source_name` 取上传的文件名，`(user_id, source_name)` 是唯一键。
+同一个文件传两次，第二次替换第一次的 chunk 和文档行——这是幂等，不是 bug。
+
+⭐ **`source_name` 必须用 `Path(filename).name` 取最后一段**。客户端可能传 `../../.env` 这种名字，直接拼到磁盘路径上会写到目录外面去。
+
+⭐ **`content_hash` 存的是解析后文本的 sha256**（不是文件字节的 md5）。同一份 PDF 换个阅读器重新导出，字节全变、文本没变，按文件哈希判断会误判成"内容变了"。现在只存不用，将来做增量更新时才读它。
+
+⭐ **为什么先做同步**（不是忘了异步）：实测 16 KB / 40 分块的 md 全流程 **0.77 秒**（含 4 次 embedding 请求）；20 MB 上限下最坏十几秒。同步的额外好处是响应体里**直接带 `chunk_count`**，前端不用再查一次。详细决策见 `ARCH.md` ADR-009。
+
+**硬边界：单次处理超过 60 秒就必须转异步**（nginx 默认超时，超了用户看到网关超时、任务却还在跑，状态对不上）。换成实际文件大概是 PDF 超 100 页或文件几十 MB——现在的 20 MB 限制正好压在这条线下面。
+
+转异步时要一起改的三处：`status` 走 `pending → processing → done/failed`、新增 `GET /documents/{id}` 轮询状态、前端上传后改轮询而不是等响应。
+
+⚠️ **同步实现的四条已知限制**（现在接受，后面才治）：
+
+1. 大 PDF 解析 + 向量化要几十秒，部署在 nginx 后面会撞 60 秒超时 → 将来改异步任务 + 前端轮询状态
+2. 没有 `DELETE /documents/{id}`，传错了只能跑脚本清库
+3. 不做重名确认，直接覆盖
+4. **markitdown 对损坏文件不抛异常**：实测把乱写的 `.docx` 解析成 `'this is not a real docx'`（原始字节当文本返回）。这类垃圾会进库变成能检索到的脏数据。正常笔记/课件不受影响，只在文件本身损坏时出现；`load_documents` 的 `skip_errors` 挡不住它（因为没抛异常）
+
+
+⚠️ 前端 `DocsView` 已经按这个形状写好（`docsApi.list()`），字段不要改。
+
+### 4.12 GET /documents/{id}
+
+单篇详情，**含解析后的完整原文**。列表接口不返回 `raw_text`（模型上是 `deferred=True`，
+跟着列表查会把几十 KB 原文全捞出来），所以原文单独取。
+
+**响应 `200 application/json`**
+
+```json
+{
+  "id": 254,
+  "source_name": "简历_苗嘉鑫.pdf",
+  "origin_filename": "简历_苗嘉鑫.pdf",
+  "chunk_count": 3,
+  "token_count": 1200,
+  "status": "done",
+  "updated_at": "2026-11-17T23:09:33Z",
+  "raw_text": "# 苗嘉鑫\n\n..."
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 文档主键；**列表接口也要返回它**，否则前端拿不到标识 |
+| `raw_text` | 解析后的完整 markdown 原文；早期灌库的行可能为 `null` |
+| `status` | 通常 `done`；转异步后会出现 `pending` / `processing` / `failed` |
+
+**错误**
+
+| 场景 | 状态码 | code |
+|---|---|---|
+| id 不存在，或不属于当前用户 | 404 | `DOCUMENT_NOT_FOUND` |
+
+⭐ **归属检查同 §0.2**：`WHERE` 必须同时带 `id` 和 `user_id`，查不到一律 404，不区分"不存在"和"不是你的"。
+
+⚠️ **`raw_text` 是 deferred 列**：ORM 查询必须显式 `undefer(Document.raw_text)`，
+否则异步下访问该属性会抛 `MissingGreenlet`（不是查不到，是根本没查）。
 
 ---
 
@@ -589,7 +713,7 @@ data: {"type":"end"}
 | `source_name` | varchar(255) | 来源文档名，如 `12.子图.md` |
 | `chunk_index` | int | 该 chunk 在原文档中的序号（从 1 开始） |
 | `content` | text | chunk 文本（切分后的一段，几百字） |
-| `embedding` | **vector(1024)** | text-embedding-v3 生成的向量（依赖 pgvector 扩展） |
+| `embedding` | **vector(1024)** | DashScope embedding 生成的向量（依赖 pgvector 扩展）；换模型必须全库重灌 |
 | `token_count` | int | 可空，本段 token 数 |
 | `created_at` | timestamptz | 默认 `now()` |
 
@@ -603,6 +727,32 @@ data: {"type":"end"}
 | 偏好 | `PostgresStore`，`namespace = ("preferences", user_id)` |
 
 ⭐ 全部用同一个 PG 库（`E:\pg` 环境），业务表加 `df_` 前缀区分。
+
+### 5.9 df_document（知识库文档，2026-11-17 新增）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | bigserial PK | |
+| `user_id` | bigint | 所属用户 |
+| `source_name` | varchar(255) | 文档身份；**唯一键 `(user_id, source_name)`** |
+| `origin_filename` | varchar(255) | 用户看到的原始文件名，可空 |
+| `status` | varchar(20) | `pending` / `processing` / `done` / `failed`，默认 `done` |
+| `error_message` | text | 失败原因（如"扫描版 PDF 无可提取文字"），可空 |
+| `chunk_count` | int | 冗余，列表页直接读，默认 0 |
+| `token_count` | int | 冗余，默认 0 |
+| `content_hash` | varchar(64) | 解析后文本的 sha256（不是文件字节的 md5）；只存不用，将来做增量更新才读 |
+| `created_at` | timestamptz | 默认 `now()` |
+| `updated_at` | timestamptz | 重灌时刷新 |
+
+索引：`(user_id, source_name)` 唯一、`(user_id, status)` 复合。
+
+⭐ **为什么不从 chunk 表反推文档列表**：
+
+1. **失败的文档在 chunk 表里不存在**——扫描版 PDF 转不出文字，0 个 chunk，反推会让它在列表里直接消失，用户传了文件却说没传
+2. **列表是高频读**：一行一篇，比每次 `GROUP BY` 1428 行便宜得多
+3. **文档级属性无处安放**：状态、原文件名、内容哈希、切分版本，都不是任何单个 chunk 的属性
+
+⭐ **两表必须在同一事务里写**：`ingest_document` 的顺序是「删旧 chunk → 插新 chunk → upsert 文档行」，一个事务。否则中断会留下"列表里有这篇、检索里没有"的半截状态。
 
 ---
 
@@ -619,19 +769,30 @@ data: {"type":"end"}
 | 7 | plans SSE（§2） | 最复杂，放最后 |
 
 
-### 6.1 状态与后续路线（2026-11-14 更新）
+### 6.1 状态与后续路线（2026-11-17 更新）
 
-**已完成**：步骤 1~6 全部落地（含 §4.7 删除对话）；前端 Vue3 已接全部接口；容器化部署（compose 双容器 + 命名卷）；`df_document_chunk` 表已建。
+**已完成**：步骤 1~7 全部落地（含 §4.7 删除对话）；前端 Vue3 已接全部接口；容器化部署（compose 双容器 + 命名卷）；`df_document_chunk` + `df_document` 表已建。
+
+第 7 步实测结果：**81 篇 / 1428 分块 / 309,780 token / 34 秒**（143 个 embedding 请求，批量上限 10 条）；检索 top-1 命中验证通过；同一篇重复入库不产生重复行（幂等）。
+
+**2026-11-17 追加**：离线路径之外补了用户级网页上传 `POST /documents`（§4.11，同步版）和文档表 `df_document`（§5.9）；原 §4.9 的"资料挂在空间下"设计作废。
+
+同日完成的上传实测：`.txt` → 400 `UNSUPPORTED_FORMAT`；21 MB → 413 `FILE_TOO_LARGE`；16 KB md → 201 且 0.77 秒；同名传两次 → `chunk_count` 不翻倍（幂等）。
 
 **后续路线**：
 
-| 步 | 做什么 | 产出 |
-|---|---|---|
-| 7 | **RAG 入库管道**：读笔记 → 切 chunk → 调 embedding → 批量写入 §5.8 | 知识库数据 |
-| 8 | **检索节点**：提问向量 → top-k chunk → 注入 chat prompt（契约不变，对前端透明） | chat 带 RAG |
-| 9 | **trace 落库**：检索 chunk+分数（`kind=rag`）/ 工具调用（`kind=tool`）写入 §5.6 | 评估数据 |
-| 10 | **评估体系**：20~30 个问答对标注 → 召回率 / 工具调用准确率 | 学长说的必问点①②闭环 |
-| 11 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力 |
+| 步 | 做什么 | 产出 | 状态 |
+|---|---|---|---|
+| 7 | **RAG 入库管道**：读笔记 → 切 chunk → 调 embedding → 批量写入 §5.8 | 知识库数据 | ✅ 2026-11-17 |
+| 8 | **检索节点**：提问向量 → top-k chunk → 注入 chat prompt（契约不变，对前端透明） | chat 带 RAG | ← 下一个（和 9 一起做） |
+| 9 | **trace 落库**：检索 chunk+分数（`kind=rag`）/ 工具调用（`kind=tool`）写入 §5.6 | 评估数据 | 未开始（表已建） |
+| 10 | **评估体系**：20~30 个问答对标注 → 召回率 / 工具调用准确率 | 学长说的必问点①②闭环 | 未开始 |
+| 11 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力 | 未开始 |
+
+⚠️ 第 8、9 步要一起做：检索完顺手把 `{chunk_id, score}` 写进 `df_trace`，分两次做等于把那段代码改两遍。
+
+⚠️ **已知技术债**：`ingest_document` 目前自己 `SessionLocal()`，不接 `db` 参数。接网页上传时必须改成注入——上传要做"写 chunk + 改 `df_document.status`"两件事，必须同一事务；现在这个结构做不到跨表原子。
+
 
 ---
 
@@ -650,3 +811,7 @@ data: {"type":"end"}
 | v3.6 | 2026-11-12 | §4.7 补 SSE 事件表的**载荷示例**列 + 完整报文示例 + `ping` / `error` 两行（原来只有 4 个事件且没有载荷，看不出发什么） |
 | v3.7 | 2026-11-13 | 新增 §4.7 `DELETE /conversations/{id}`（级联删消息、404 语义同空间删除） |
 | v3.8 | 2026-11-14 | 新增 §5.8 `df_document_chunk`（RAG 语料表）；§5.7 数据库说明更新为 compose 命名卷 |
+| v3.9 | 2026-11-17 | 新增 §4.10 `GET /documents`（资料库列表）与 §5.9 `df_document`（文档表）；§6.1 第 7 步标完成并补实测数据；记录 `ingest_document` 自建 session 的技术债 |
+| v3.10 | 2026-11-17 | 新增 §4.11 `POST /documents`（上传入库，同步版，含 4 个错误码与三条已知限制）；**§4.9 作废**（资料库按用户隔离，不按空间，原设计会让同一份资料按空间重复存）；`content_hash` 明确为解析后文本的 sha256 |
+| v3.11 | 2026-11-17 | 上传链路打通并实测（`.txt`→400 / 21MB→413 / md→201 且 0.77 秒 / 同名幂等）；`UnsupportedFormat` / `FileTooLarge` / `ParseFailed` / `UpstreamError` 四个异常类接入现有 `DomainError` 体系；§4.11 补实测数据；路线图第 8、9 步合并推进 |
+| v3.12 | 2026-11-17 | 新增 §4.12 `GET /documents/{id}`（单篇详情，含 `raw_text`）与 `DOCUMENT_NOT_FOUND`；§4.10 列表补 `id` 字段；注明 `raw_text` 是 deferred 列、查询需 `undefer` |

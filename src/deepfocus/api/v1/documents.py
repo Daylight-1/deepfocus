@@ -1,0 +1,47 @@
+from pathlib import Path
+
+from fastapi import APIRouter, File
+from fastapi import Depends
+from fastapi import UploadFile
+from deepfocus.core.exceptions import FileTooLarge
+from deepfocus.deps import get_current_user_id
+from deepfocus.deps import get_db
+from sqlalchemy.ext.asyncio import AsyncSession
+from deepfocus.services import document_service
+from deepfocus.schemas.document import DocumentListOut, DocumentOut
+router=APIRouter()
+
+_READ_CHUNK = 1024 * 1024  # 每次读 1 MB
+
+
+async def _read_limited(file: UploadFile, limit: int) -> bytes:
+    """分块读取上传内容，累计超过 limit 立刻中止。
+
+    不能直接 `await file.read()`：那是一次性读成 bytes。`file.size` 为 None 时
+    （chunked 传输、或客户端不报 Content-Length）就没有任何前置保护，
+    传一个 500 MB 的文件直接把内存打满。
+    分块读的另一个好处是超限能立刻停，不用把剩下的字节也收完。
+    """
+    pieces: list[bytes] = []
+    total = 0
+    while piece := await file.read(_READ_CHUNK):
+        total += len(piece)
+        if total > limit:
+            raise FileTooLarge(f"文件超过 {limit // 1024 // 1024} MB")
+        pieces.append(piece)
+    return b"".join(pieces)
+
+
+@router.get("",response_model=DocumentListOut)
+async def get_documents(db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
+    return await document_service.list_documents(db, user_id)
+
+@router.post("", status_code=201, response_model=DocumentOut)
+async def upload_document(file: UploadFile=File(...,description="要上传的文件"), db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
+    limit = document_service.MAX_UPLOAD_BYTES
+    # 先按声明大小拦一次，正常上传能省掉一次完整读取
+    if file.size and file.size > limit:
+        raise FileTooLarge(f"文件超过 {limit // 1024 // 1024} MB")
+    # 再按实际读取量兜底：file.size 可能是 None，那时只能靠边读边数
+    file_content = await _read_limited(file, limit)
+    return await document_service.upload_documents(db, user_id, Path(file.filename or "").name, file_content)
