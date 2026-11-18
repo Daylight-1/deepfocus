@@ -8,9 +8,16 @@ async def list_messages_by_conversation(db:AsyncSession,conversation_id):
     result=await db.execute(stmt)
     return result.scalars().all()
 
-async def create(db:AsyncSession,conversation_id,role,content,interrupted:bool=False,kind:str="chat",):
+async def create(db:AsyncSession,conversation_id,role,content,interrupted:bool=False,kind:str="chat",sources:list[dict]|None=None):
     """创建消息"""
-    message = Message(conversation_id=conversation_id, role=role, content=content,kind=kind,interrupted=interrupted)
+    message = Message(
+        conversation_id=conversation_id,
+        role=role,
+        content=content,
+        kind=kind,
+        interrupted=interrupted,
+        sources=sources,
+    )
     db.add(message)
     await db.flush()
     await db.refresh(message)

@@ -17,6 +17,7 @@ class MessageOut(BaseModel):
     kind: str = "chat"
     interrupted: bool = False
     content:str
+    sources: list[dict] | None = None
     created_at:datetime
     model_config = ConfigDict(from_attributes=True)
 

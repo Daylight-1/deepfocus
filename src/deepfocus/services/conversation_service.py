@@ -60,9 +60,10 @@ async def chat_stream(conversation_id: int, user_id: int,content: str):
         await db.commit()
     state = {"messages": [HumanMessage(content=content)],"retrieved": chunks}
     config={"configurable":{"thread_id": str(conversation_id)}}
+    yield "sources", chunks
     async for chunk,metadata in runtime.graph.astream(state, config,stream_mode="messages"):
         if isinstance(chunk, AIMessageChunk) and chunk.content:
-            yield chunk.content
+            yield "delta",chunk.content
 
 async def save_user_message(db, conversation_id, content) -> None:
     """用请求级 session，在流开始前调用"""
@@ -70,10 +71,12 @@ async def save_user_message(db, conversation_id, content) -> None:
     await db.commit()
 
 
-async def save_assistant_message(conversation_id, content,interrupted) -> None:
-    """流结束后调用，必须自己开 session"""
+async def save_assistant_message(conversation_id, content, interrupted, sources=None) -> None:
+    """流结束后调用，必须自己开 session。sources 是这轮 RAG 召回的明细，落库才能扛住刷新"""
     async with SessionLocal() as db:      # ← 新 session
-        await message_repo.create(db, conversation_id, "assistant", content,interrupted=interrupted)
+        await message_repo.create(
+            db, conversation_id, "assistant", content, interrupted=interrupted, sources=sources
+        )
         await db.commit()
 
 async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:

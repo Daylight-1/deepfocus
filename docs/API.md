@@ -427,6 +427,7 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | `id` | int | 消息 id |
 | `role` | string | `user` / `assistant` |
 | `content` | string | 消息正文 |
+| `sources` | array \| null | **v3.16 新增**：这条 assistant 消息当时引用的 chunk 明细，结构同 §4.8 `sources` 事件；`null` = 用户消息或无召回 |
 | `created_at` | string | 创建时间 |
 
 ⚠️ `404 CONVERSATION_NOT_FOUND`：对话不存在、不是你的，或所属空间不是你的（**连查两级：conversation → space → user**）。
@@ -474,6 +475,7 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 |---|---|---|
 | `title` | `{"type":"title","conversation_id":93,"title":"检查点是什么"}` | ⭐ 对话被自动改名时推一次 |
 | `stage` | `{"type":"stage","stage":"检索","message":"正在检索空间资料…"}` | 进度提示（检索 / 重排 / 生成），可多次 |
+| `sources` | 见下方「`sources` 事件」 | RAG 召回的参考资料，**有命中才推一次**，位置在第一个 `delta` 之前 |
 | `delta` | `{"type":"delta","text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换 |
 | `ping` | `{"type":"ping"}` | 心跳，每 15 秒 |
 | `error` | `{"type":"error","code":"AGENT_FAILED","message":"生成失败"}` | 出错时推一次，随后 `end` |
@@ -486,11 +488,46 @@ data: {"type":"title","conversation_id":93,"title":"检查点是什么"}
 
 data: {"type":"stage","stage":"检索","message":"正在检索空间资料…"}
 
+data: {"type":"sources","items":[{"chunk_id":1024,"source_name":"12.子图.md","heading":"子图","score":0.78,"snippet":"子图是把一组节点打包成一个节点…"}]}
+
 data: {"type":"delta","text":"检查点"}
 data: {"type":"delta","text":"是 LangGraph 用来保存对话状态的。"}
 
 data: {"type":"end"}
 ```
+
+**`sources` 事件（v3.14 新增，v3.15 载荷调整）**
+
+```json
+{
+  "type": "sources",
+  "items": [
+    { "chunk_id": 1024, "source_name": "12.子图.md", "heading": "子图", "score": 0.78, "content": "子图是把一组节点打包成一个节点…" }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `items` | array | 本次回答参考的 chunk，按 `score` 降序，最多 4 条 |
+| `items[].chunk_id` | int | `df_document_chunk.id`，前端用作列表 key |
+| `items[].source_name` | string | 来源文档名，直接展示 |
+| `items[].heading` | string | chunk 所属小节标题，**可能为空串** |
+| `items[].score` | float | 余弦相似度，两位小数，仅供调试/展示强弱，不做前端判断 |
+| `items[].content` | string | **chunk 完整正文**（不截断）。前端在浮层里滚动展示 |
+
+⚠️ **两条硬约束**：
+1. **不下发 `embedding`** —— 8 KB/条，纯浪费。
+2. **没命中就不推** —— 无关问题（如"今天郑州天气"）召回 0 条时**完全不出这个事件**，前端不要写"0 篇资料"的兜底文案，那会显得系统在硬撑。
+
+⚠️ **为什么从 `snippet`（截 120 字）改回完整 `content`（v3.15）**：
+- 实测发现 **chunk 正文开头就是它自己的标题**（切分时连标题一起切进去了），120 字里能有 80 字是标题，正文只剩一句 —— 用户点开浮层等于什么都没看到
+- 体量根本不是问题：4 条 × 约 600 字 ≈ **2.4 KB**，相比一次生成要推几 KB 正文，这点载荷可以忽略
+- 教训：**"顺手截断省流量"这种优化，在没有实测过内容形态之前不要做**
+
+⚠️ 后端只能推**一次**，且必须在第一个 `delta` 之前 —— 否则前端得一边流式写字、一边往上插卡片，布局会跳。
+
+⚠️ **`chunk_id` 当前不能跳转文档详情**：`df_document_chunk` 只存 `source_name`，没有 `document_id` 外键（81 篇是离线脚本直接入库的，不经过 `df_document` 表）。所以第一版前端只展示名字，不做点击跳转；要跳转得先给 chunk 补 `document_id`，属于独立改动。
 
 ⭐ **自动改名规则（B 方案）**：处理本请求时，若对话当前 `title` 为空或等于「新对话」，则把它改成**本条消息的前 14 字**，并在流开头推一个 `title` 事件，让前端立刻刷新侧栏。已有自定义标题的对话不会被覆盖。
 
@@ -712,7 +749,10 @@ data: {"type":"end"}
 | `id` | bigserial PK | |
 | `conversation_id` | bigint FK → `df_conversation` | `ON DELETE CASCADE` |
 | `role` | varchar(10) | `user` / `assistant` |
+| `kind` | varchar(10) | `chat`（聊天）/ `tool`（工具），默认 `chat` |
+| `interrupted` | boolean | 是否被用户中断，默认 `false` |
 | `content` | text | 消息正文 |
+| `sources` | jsonb | **v3.16 新增**：这条回复引用的 chunk 明细（同 §4.8 `sources` 事件的结构）；`null` = 用户消息或无召回 |
 | `created_at` | timestamptz | 索引 `(conversation_id, id)` |
 
 ### 5.6 df_trace（评估体系留口子）
@@ -814,10 +854,11 @@ data: {"type":"end"}
 | 步 | 做什么 | 产出 | 状态 |
 |---|---|---|---|
 | 7 | **RAG 入库管道**：读笔记 → 切 chunk → 调 embedding → 批量写入 §5.8 | 知识库数据 | ✅ 2026-11-17 |
-| 8 | **检索节点**：提问向量 → top-k chunk → 注入 chat prompt（契约不变，对前端透明） | chat 带 RAG | ← 下一个（和 9 一起做） |
-| 9 | **trace 落库**：检索 chunk+分数（`kind=rag`）/ 工具调用（`kind=tool`）写入 §5.6 | 评估数据 | 未开始（表已建） |
-| 10 | **评估体系**：20~30 个问答对标注 → 召回率 / 工具调用准确率 | 学长说的必问点①②闭环 | 未开始 |
-| 11 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力 | 未开始 |
+| 8 | **检索节点**：提问向量 → top-k chunk → 注入 chat prompt（契约不变，对前端透明） | chat 带 RAG | ✅ 2026-11-18 |
+| 9 | **trace 落库**：检索 chunk+分数（`kind=rag`）/ 工具调用（`kind=tool`）写入 §5.6 | 评估数据 | ✅ 2026-11-18 |
+| 10 | **评估体系**：20~30 个问答对标注 → 召回率 / 工具调用准确率 | 学长说的必问点①②闭环 | ✅ 2026-11-18（36 条 / Recall@4 93.5%） |
+| 11 | **引用来源展示**：SSE 加 `sources` 事件 + 气泡下渲染参考资料 | RAG 在界面上可见 | ← 下一个 |
+| 12 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力 | 未开始（12 月） |
 
 ⚠️ 第 8、9 步要一起做：检索完顺手把 `{chunk_id, score}` 写进 `df_trace`，分两次做等于把那段代码改两遍。
 
@@ -846,3 +887,6 @@ data: {"type":"end"}
 | v3.11 | 2026-11-17 | 上传链路打通并实测（`.txt`→400 / 21MB→413 / md→201 且 0.77 秒 / 同名幂等）；`UnsupportedFormat` / `FileTooLarge` / `ParseFailed` / `UpstreamError` 四个异常类接入现有 `DomainError` 体系；§4.11 补实测数据；路线图第 8、9 步合并推进 |
 | v3.12 | 2026-11-17 | 新增 §4.12 `GET /documents/{id}`（单篇详情，含 `raw_text`）与 `DOCUMENT_NOT_FOUND`；§4.10 列表补 `id` 字段；注明 `raw_text` 是 deferred 列、查询需 `undefer` |
 | v3.13 | 2026-11-17 | 新增 §4.13 `DELETE /documents/{id}`（两表同事务删；**无外键，必须手动删 chunk，否则留下可被检索的孤儿向量**）|
+| v3.14 | 2026-11-18 | §4.8 新增 `sources` SSE 事件（RAG 召回明细：`chunk_id` / `source_name` / `heading` / `score` / `snippet`；**不下发 content 全文与 embedding，无命中不推**，必须在首个 `delta` 前且只推一次；`chunk_id` 暂不能跳详情——chunk 无 `document_id`）；路线图第 8/9/10 步标完成，新增第 11 步「引用来源展示」 |
+| v3.15 | 2026-11-19 | `sources` 的 `snippet`（截 120 字）**改为 `content`（完整正文）**——实测 chunk 正文开头就是它自己的标题，120 字里 80 字是标题，浮层等于空白；4 条全文约 2.4 KB，载荷可忽略。撤回「不下发 content 全文」这条约束 |
+| v3.16 | 2026-11-19 | **引用明细落库**：`df_message` 新增 `sources jsonb`（迁移 `8c5953960df6`），§5.5 补齐 `kind` / `interrupted` 两列（文档早先漏了）；§4.6 响应新增 `sources` 字段。此前引用只活在当次 SSE 流里，一刷新角标就没了 |

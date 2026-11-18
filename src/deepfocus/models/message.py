@@ -1,5 +1,6 @@
 from datetime import datetime
 from sqlalchemy import Index
+from sqlalchemy.dialects.postgresql import JSONB
 
 from sqlalchemy import BigInteger, ForeignKey, String, Text, DateTime, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -23,6 +24,11 @@ class Message(Base):
     kind: Mapped[str] = mapped_column(String(10), default="chat",comment="类型：chat（聊天）/ tool（工具）")
     interrupted: Mapped[bool] = mapped_column(default=False, comment="是否中断")
     content: Mapped[str] = mapped_column(Text, comment="消息正文")
+    sources: Mapped[list[dict] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="本轮回答引用的 chunk 明细（chunk_id/source_name/heading/score/content）；null = 无召回或用户消息",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), comment="创建时间"
     )

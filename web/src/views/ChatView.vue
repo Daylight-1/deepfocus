@@ -14,6 +14,7 @@ import {
   spaceName,
 } from '../store/app';
 import { convApi } from '../api';
+import { renderChatMarkdown, renderMarkdown } from '../lib/markdown';
 import Modal from '../components/Modal.vue';
 import Icon from '../components/Icon.vue';
 
@@ -25,6 +26,7 @@ const sideOpen = ref(false);       // 窄屏时侧栏抽屉
 const spaceModal = ref(false);     // 新建空间弹窗
 const pendingDelete = ref(null);   // 待确认删除的对话 { spaceId, conv }
 const pendingSpaceDelete = ref(null); // 待确认删除的空间
+const citePop = ref(null);         // 引用角标的浮层 { item, x, y }
 let abortCtl = null;
 
 const currentSpaceName = computed(() => spaceName(app.openSpaceId));
@@ -39,11 +41,14 @@ const quickQuestions = [
 
 function onDocClick(e) {
   if (!e.target.closest('.space-sel-row')) spaceMenuOpen.value = false;
+  if (!e.target.closest('.cite-pop')) citePop.value = null;
 }
 
 onMounted(async () => {
   await loadSpaces();
   document.addEventListener('click', onDocClick);
+  // 从别的页面切回聊天页时组件会重新挂载，滚动位置归零 —— 恢复到最后一条
+  if (app.messages.length) await scrollToBottom();
 });
 
 onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
@@ -109,6 +114,9 @@ async function onOpenConversation(spaceId, conv) {
   }
   await openConversation(spaceId, conv.id);
   sideOpen.value = false;
+  // 打开对话默认停在最后一条 —— 否则每次点进来都从最顶上那条开始，
+  // 看最新进展还得自己滚到底
+  await scrollToBottom();
 }
 
 async function pickSpace(space) {
@@ -154,6 +162,114 @@ function nowHHMM() {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/* 正文渲染结果缓存：marked 解析 + DOM 遍历不便宜，每次重渲染都算一遍会变卡。
+ * key 用消息对象本身（WeakMap），值里存 content 和引用数，变了才重算。 */
+const htmlCache = new WeakMap();
+
+/* 流式渲染节流：delta 每隔几十毫秒就来一个，每个都整篇重渲染 = O(n²)，
+ * 内容一长就肉眼可见地卡。这里把 90ms 内的多次变化合并成一次渲染。 */
+const renderTick = ref(0);
+let tickTimer = null;
+
+function scheduleRender() {
+  if (tickTimer) return;
+  tickTimer = setTimeout(() => {
+    tickTimer = null;
+    renderTick.value++;
+  }, 90);
+}
+
+function bodyHtml(m) {
+  renderTick.value; // 读一下，让模板依赖这个计时器；节流到点后靠它触发重算
+  const count = m.sources ? m.sources.length : 0;
+  const cached = htmlCache.get(m);
+  if (cached && cached.content === m.content && cached.count === count) return cached.html;
+  const html = renderChatMarkdown(m.content || '', count);
+  htmlCache.set(m, { content: m.content, count, html });
+  return html;
+}
+
+/* 点角标 → 在它下方弹资料浮层。事件委托，不给每个角标单独绑事件。 */
+function onCiteClick(e) {
+  const btn = e.target.closest && e.target.closest('.cite');
+  if (!btn) return;
+  e.stopPropagation(); // 别让 document 上的关闭逻辑立刻把它关掉
+  const holder = btn.closest('.tbody');
+  const mi = Number(holder && holder.dataset.mi);
+  const msg = app.messages[mi];
+  const item = msg && msg.sources ? msg.sources[Number(btn.dataset.cite) - 1] : null;
+  if (!item) return;
+  const r = btn.getBoundingClientRect();
+  const width = Math.min(380, window.innerWidth - 24);
+  // 下方放不下就翻到角标上方 —— 否则点靠近屏幕底部的角标，浮层会被视口切掉一半
+  const estHeight = 230;
+  let top = r.bottom + 8;
+  if (top + estHeight > window.innerHeight) top = Math.max(12, r.top - estHeight - 8);
+  citePop.value = {
+    item,
+    x: Math.max(12, Math.min(r.left - 8, window.innerWidth - width - 12)),
+    y: top,
+  };
+}
+
+/* 资料名只留文件名主干：source_name 常常是
+ * 「LangGraph/知识点章节/23_子图两种嵌入与持久化策略（114~121集）.md」
+ * 这种完整路径，直接显示会把浮层撑满两行，还和下面的章节重复。 */
+function shortName(name) {
+  if (!name) return '资料';
+  const base = String(name).split(/[\\/]/).pop();
+  return base.replace(/\.(md|markdown|txt|pdf)$/i, '');
+}
+
+/* heading 是「一级 > 二级 > 三级」拼起来的，取最后一段最贴近具体内容 */
+function lastSection(heading) {
+  if (!heading) return '';
+  const parts = String(heading).split('>').map(function (s) { return s.trim(); }).filter(Boolean);
+  return parts.length > 1 ? parts[parts.length - 1] : '';
+}
+
+/* 后端的引用明细：新版给 content（完整正文），旧版只有 snippet（截断 120 字） */
+function snippetOf(item) {
+  return (item && (item.content || item.snippet)) || '';
+}
+
+/* chunk 正文开头往往就是它自己的标题，而且标题在原文里是**换行分开的**：
+ *   「23 子图：两种嵌入方式与持久化策略\n（114~121 集） > 四、查看子图检查点\n（117 集）」
+ * 按行比对删不干净，所以这里按字符逐个匹配、跳过空白，
+ * 把 heading 的每一段从开头剥掉 —— 否则 120 字里 80 字都是标题，正文根本看不见。 */
+function cleanSnippet(item) {
+  const raw = snippetOf(item);
+  if (!raw) return '';
+  let text = String(raw).trim();
+  const heads = String((item && item.heading) || '')
+    .split('>')
+    .map(function (s) { return s.trim(); })
+    .filter(Boolean);
+
+  for (const h of heads) {
+    text = text.replace(/^[\s>·:：\-—]+/, '');
+    let i = 0;
+    let j = 0;
+    while (i < text.length && j < h.length) {
+      // 两边的空白都跳过 —— heading 里「23 子图」这种带空格的写法，
+      // 一旦只跳一边就会在空格处错位，整段匹配失败
+      if (/\s/.test(h[j])) { j++; continue; }
+      if (/\s/.test(text[i])) { i++; continue; }
+      if (text[i] !== h[j]) break;
+      i++; j++;
+    }
+    if (j !== h.length) break; // 这一段对不上就停，别硬删
+    text = text.slice(i);
+  }
+  const out = text.replace(/^[\s>·:：\-—]+/, '').trim();
+  return out || String(raw).trim();
+}
+
+// 滚动时浮层会飘在错位置，直接收起
+function onChatScroll() {
+  if (citePop.value) citePop.value = null;
+}
+
 async function send() {
   const text = input.value.trim();
   if (!text || app.sending) return;
@@ -184,12 +300,18 @@ async function send() {
         if (ev.type === 'delta') {
           full += ev.text;
           app.messages[aiIndex].content = full;
+          scheduleRender(); // 90ms 内多次 delta 合并成一次渲染
           scrollToBottom(false);
+        } else if (ev.type === 'sources') {
+          // RAG 召回的参考资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
+          app.messages[aiIndex].sources = ev.items;
+          scheduleRender();
         } else if (ev.type === 'title') {
           const c = convList.value.find((x) => x.id === ev.conversation_id);
           if (c) c.title = ev.title;
         } else if (ev.type === 'end') {
           app.messages[aiIndex].streaming = false;
+          renderTick.value++; // 收尾补一次，保证终态完整（节流可能刚好压在边界）
         } else if (ev.type === 'error') {
           app.messages[aiIndex].content = `生成失败：${ev.message || ev.code}`;
           app.messages[aiIndex].streaming = false;
@@ -367,7 +489,7 @@ function onKeydown(e) {
 
             <!-- 消息流 -->
             <template v-else>
-              <div ref="scrollEl" class="chat-scroll" style="display: block">
+              <div ref="scrollEl" class="chat-scroll" style="display: block" @scroll="onChatScroll">
                 <div v-if="!app.messages.length" class="df-empty">
                   <b>这段对话还没有消息。</b><br />
                   直接输入问题开始，或者点上面的「新对话」换一段话题。
@@ -385,8 +507,25 @@ function onKeydown(e) {
                       </span>
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
-                    <div class="tbody">
-                      {{ m.content }}<span v-if="m.streaming" class="df-caret">▍</span>
+                    <!-- 流式期间也走同一个 markdown 管线（节流 90ms），光标用 CSS 伪元素
+                         挂在最后一个块元素末尾，不塞进 v-html 里破坏结构 -->
+                    <div
+                      class="tbody markdown-body"
+                      :class="{ streaming: m.streaming }"
+                      :data-mi="i"
+                      @click="onCiteClick"
+                    >
+                      <!-- 首字之前的空窗期：检索要几百毫秒、模型想第一个 token 可能要十几秒，
+                         这段时间正文是空的，不给反馈就像卡死了 -->
+                    <div v-if="m.streaming && !m.content" class="think">
+                      <span class="think-dots"><i></i><i></i><i></i></span>
+                      <span>{{
+                        m.sources && m.sources.length
+                          ? `已找到 ${m.sources.length} 篇资料，正在生成回答…`
+                          : '正在检索资料并思考…'
+                      }}</span>
+                    </div>
+                    <div v-else class="md-in" v-html="bodyHtml(m)"></div>
                     </div>
                     <div v-if="m.interrupted && !m.streaming" class="turn-cut">生成时连接中断</div>
                   </div>
@@ -484,19 +623,28 @@ function onKeydown(e) {
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
     />
+
+    <!-- 引用浮层：Teleport 到 body + fixed，避免被 .chat-grid 的 transform / overflow 裁掉 -->
+    <Teleport to="body">
+      <div
+        v-if="citePop"
+        class="cite-pop"
+        :style="{ left: citePop.x + 'px', top: citePop.y + 'px' }"
+      >
+        <div class="cp-hd">
+          <span class="cp-name">{{ shortName(citePop.item.source_name) }}</span>
+          <span class="cp-score">{{ Number(citePop.item.score).toFixed(2) }}</span>
+        </div>
+        <div v-if="lastSection(citePop.item.heading)" class="cp-sub">{{ lastSection(citePop.item.heading) }}</div>
+        <!-- 片段也渲染 markdown：原文是笔记，带 ** 和 ` 标记，直接吐出来很脏。
+             截断在中间会出现半个标记，marked 会当普通文本输出，最多是显示不全，不会烂版式 -->
+        <div class="cp-snip markdown-body" v-html="renderMarkdown(cleanSnippet(citePop.item))"></div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.df-caret {
-  display: inline-block;
-  margin-left: 2px;
-  animation: blink 1s step-end infinite;
-  opacity: 0.6;
-}
-@keyframes blink {
-  50% {
-    opacity: 0;
-  }
-}
+/* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
+   scoped 样式够不着里面的 ::after） */
 </style>

@@ -169,7 +169,14 @@ export async function openConversation(spaceId, convId) {
   app.messages = [];
   try {
     const list = await convApi.messages(convId);
-    app.messages = list.map((m) => ({ role: m.role, content: m.content, when: timeOf(m.created_at), interrupted: !!m.interrupted }));
+    // sources 是后端落库的引用明细；现在还没存，返回 undefined 时自然退化成「无角标」
+    app.messages = list.map((m) => ({
+      role: m.role,
+      content: m.content,
+      when: timeOf(m.created_at),
+      interrupted: !!m.interrupted,
+      sources: m.sources || undefined,
+    }));
   } catch (e) {
     setError(e);
   }

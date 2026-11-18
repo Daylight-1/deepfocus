@@ -530,9 +530,11 @@ body{
   display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 4px;
   margin:0 2px;vertical-align:super;font-size:9px;font-weight:700;line-height:1;
   background:color-mix(in srgb,var(--primary) 18%,transparent);color:var(--primary);
-  border-radius:4px;cursor:pointer;transition:.16s;
+  border:none;border-radius:4px;cursor:pointer;transition:.16s;
+  font-family:inherit;appearance:none;
 }
 .cite:hover{background:var(--primary);color:var(--primary-fg)}
+.cite:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 
 .steps{
   display:inline-flex;align-items:center;gap:.5rem;
@@ -2082,3 +2084,68 @@ html{caret-color:var(--primary)}
   content:"";width:6px;height:6px;border-radius:50%;flex:none;
   background:currentColor;opacity:.55;
 }
+
+/* 引用浮层：点正文角标弹出，跟着角标走（fixed + 由 JS 算 left/top） */
+.cite-pop{
+  position:fixed;z-index:80;width:min(380px,calc(100vw - 24px));
+  padding:.7rem .85rem;border-radius:.7rem;
+  background:var(--glass);border:1px solid var(--glass-border);
+  box-shadow:0 12px 34px rgba(10,20,14,.16);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  animation:citeIn .16s cubic-bezier(.22,1,.36,1);
+}
+@keyframes citeIn{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+.cp-hd{display:flex;align-items:baseline;gap:.5rem;margin-bottom:.35rem}
+.cp-name{
+  font-size:.78rem;font-weight:600;color:var(--text-heading);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.cp-sub{
+  font-size:.72rem;color:var(--text-heading-muted);margin-bottom:.4rem;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.cp-score{
+  margin-left:auto;flex:none;font-size:.7rem;color:var(--dim);
+  font-variant-numeric:tabular-nums;
+}
+.cp-snip{
+  font-size:.78rem;line-height:1.72;color:var(--label);
+  max-height:12rem;overflow-y:auto;overflow-x:hidden;
+}
+/* 片段里的 markdown 要压扁：120 字里可能出现标题、列表、代码块，
+   按正文的尺寸渲染会直接把浮层撑爆 */
+.cp-snip h1,.cp-snip h2,.cp-snip h3,.cp-snip h4,.cp-snip h5{
+  font-size:.8rem;margin:.4em 0 .2em;padding:0;border:none;line-height:1.45;
+}
+.cp-snip p{margin:.25em 0}
+.cp-snip ul,.cp-snip ol{margin:.3em 0;padding-left:1.1em}
+.cp-snip li{margin:.08em 0}
+.cp-snip pre{margin:.4em 0;padding:.45rem .55rem;font-size:.7rem;border-radius:.4rem}
+.cp-snip code{font-size:.86em}
+.cp-snip strong{font-weight:650;color:var(--text-heading)}
+.cp-snip blockquote{margin:.3em 0;padding-left:.6em;border-left:2px solid var(--border)}
+
+/* 首字之前的思考态：三个呼吸的点 + 一句进度文案 */
+.think{
+  display:flex;align-items:center;gap:.55rem;min-height:1.7rem;
+  font-size:.82rem;color:var(--dim);
+}
+.think-dots{display:inline-flex;gap:3px;flex:none}
+.think-dots i{
+  width:4px;height:4px;border-radius:50%;background:currentColor;opacity:.3;
+  animation:thinkPulse 1.2s ease-in-out infinite;
+}
+.think-dots i:nth-child(2){animation-delay:.15s}
+.think-dots i:nth-child(3){animation-delay:.3s}
+@keyframes thinkPulse{
+  0%,80%,100%{opacity:.25;transform:translateY(0)}
+  40%{opacity:.9;transform:translateY(-2px)}
+}
+
+/* 流式光标：挂在渲染后最后一个块元素末尾，比塞进 v-html 里更干净。
+   颜色单独指定 —— 最后一个块可能是代码块，浅色光标在灰底上看不见 */
+.tbody.streaming .md-in > *:last-child::after{
+  content:"▍";margin-left:2px;color:var(--primary);opacity:.6;font-weight:400;
+  animation:dfBlink 1s step-end infinite;
+}
+@keyframes dfBlink{50%{opacity:0}}

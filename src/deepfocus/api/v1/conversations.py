@@ -23,10 +23,25 @@ async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get
         yield {"type": "title", "conversation_id": conversation_id, "title": new_title}
     full=""
     interrupted = False
+    # 必须在 try 之外先定义：没有召回时不会进 sources 分支，
+    # 而 finally 里要用它 —— 定义在 try 内会 UnboundLocalError，把正常的流一起带崩
+    sources_payload = None
     try:
-        async for message in conversation_service.chat_stream(conversation_id, user_id,payload.content):
-            full+=message
-            yield {"type": "delta", "conversation_id": conversation_id, "text": message}
+        async for kind,data in conversation_service.chat_stream(conversation_id, user_id,payload.content):
+            if kind == "sources":
+                sources_payload = [
+                    {
+                        "chunk_id": c["chunk_id"],
+                        "source_name": c["source_name"],
+                        "heading": c["heading"],
+                        "score": round(c["score"], 2),
+                        "content": c["content"],
+                    } for c in data
+                ]
+                yield {"type": "sources", "items": sources_payload}
+                continue
+            full+=data
+            yield {"type": "delta", "conversation_id": conversation_id, "text": data}
         yield {"type": "end"}
     except asyncio.CancelledError:
         interrupted = True
@@ -34,7 +49,11 @@ async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get
     finally:
         if full:
             with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.shield(conversation_service.save_assistant_message(conversation_id, full, interrupted))
+                await asyncio.shield(
+                    conversation_service.save_assistant_message(
+                        conversation_id, full, interrupted, sources_payload
+                    )
+                )
 
 @router.delete("/{conversation_id}",status_code=204)
 async def delete_conversation(conversation_id:int,conversation=Depends(ensure_conversation_owner),db: AsyncSession = Depends(get_db)):
