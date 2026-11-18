@@ -18,13 +18,13 @@ async def get_conversation_messages(conversation_id: int, db: AsyncSession = Dep
     return messages
 
 @router.post("/{conversation_id}/messages",response_class=EventSourceResponse)
-async def chat(conversation_id:int,payload:MessageCreate,new_title:str|None=Depends(prepare_chat))->AsyncIterable[dict]:
+async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get_current_user_id),new_title:str|None=Depends(prepare_chat))->AsyncIterable[dict]:
     if new_title:
         yield {"type": "title", "conversation_id": conversation_id, "title": new_title}
     full=""
     interrupted = False
     try:
-        async for message in conversation_service.chat_stream(conversation_id, payload.content):
+        async for message in conversation_service.chat_stream(conversation_id, user_id,payload.content):
             full+=message
             yield {"type": "delta", "conversation_id": conversation_id, "text": message}
         yield {"type": "end"}

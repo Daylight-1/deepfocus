@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from sqlalchemy import delete
+from sqlalchemy import delete, Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.models.document_chunk import DocumentChunk
@@ -24,3 +24,24 @@ async def insert_many(
     """批量添加并 flush 分块，不提交调用方的事务。"""
     db.add_all(chunks)
     await db.flush()
+
+async def search_by_vector(
+        db: AsyncSession, user_id: int, qvec: list[float],limit:int
+) -> Sequence[Row]:
+    """按余弦距离取最近的 limit 条（距离越小越像）。只查，不过滤、不打分。"""
+    distance = DocumentChunk.embedding.cosine_distance(qvec)
+    stmt = (
+        select(
+            DocumentChunk.id,
+            DocumentChunk.user_id,
+            DocumentChunk.source_name,
+            DocumentChunk.heading,
+            DocumentChunk.content,
+            (1-distance).label("score"),
+        )
+        .where(DocumentChunk.user_id == user_id)
+        .order_by(distance)
+        .limit(limit)
+    )
+    result = await db.execute(stmt)
+    return result.all()

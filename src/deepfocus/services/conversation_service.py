@@ -1,10 +1,14 @@
+import time
 from langchain_core.messages import HumanMessage, AIMessageChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.agent.runtime import runtime
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import SpaceNotFound, ConversationNotFound
-from deepfocus.repositories import conversation_repo, space_repo, message_repo
+from deepfocus.repositories import conversation_repo, space_repo, message_repo, trace_repo
 import logging
+
+from deepfocus.services.rag.retrieval import search
+
 logger = logging.getLogger(__name__)
 
 async def ensure_owner(db: AsyncSession, user_id: int, conversation_id: int):
@@ -33,9 +37,28 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
     await ensure_owner(db, user_id, conversation_id)
     return await message_repo.list_messages_by_conversation(db,conversation_id)
 
-async def chat_stream(conversation_id: int, content: str):
-    # 以后这里换成 LangGraph 的 astream
-    state = {"messages": [HumanMessage(content=content)]}
+async def chat_stream(conversation_id: int, user_id: int,content: str):
+    async with SessionLocal() as db:
+        started = time.perf_counter()
+        chunks = await search(db, user_id, content)# ← 检索
+        await trace_repo.create(
+            db,
+            user_id=user_id,
+            kind="rag",
+            query=content,
+            payload={
+                "chunks": [
+                    {"chunk_id": c["chunk_id"], "source_name": c["source_name"],
+                     "heading": c["heading"], "score": round(c["score"], 4)}
+                    for c in chunks
+                ],
+                "top_k": 4,
+                "min_score": 0.5,
+            },
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        await db.commit()
+    state = {"messages": [HumanMessage(content=content)],"retrieved": chunks}
     config={"configurable":{"thread_id": str(conversation_id)}}
     async for chunk,metadata in runtime.graph.astream(state, config,stream_mode="messages"):
         if isinstance(chunk, AIMessageChunk) and chunk.content:

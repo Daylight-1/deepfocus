@@ -396,6 +396,30 @@ class Settings(BaseSettings):
 
 ---
 
+### ADR-011 检索放在图外，节点只负责拼 prompt
+
+> 2026-11-18。RAG 的另一半：让 chat 能用上那 1428 条向量。
+
+- **背景**：`df_document_chunk` 里躺着 1428 条向量，但 chat 完全不知道它们存在。问"checkpoint 和 df_message 有什么区别"，模型只能凭预训练知识答——而且会答得很像真的。
+- **决策**：
+  1. **检索在 `chat_stream` 里做，不在图内**：先 `retrieve(db, user_id, question)` 拿到 top-k，作为 `state["retrieved"]` 传给图
+  2. **节点只做一件事**：`call_model` 把 `retrieved` 拼进 system prompt，别的不管
+  3. **trace 在 `chat_stream` 写**：检索后写一条 `kind='rag'`，流结束后写一条 `kind='chat'`
+- **理由**：
+  - ⭐ **守住"agent 不碰 DB"**。检索节点要查 pgvector 就必须有 session；节点里一旦建 session，`agent/` 就没法脱离 FastAPI 单跑了（ARCH §3 铁律）。
+  - **可单测**：`retrieve()` 是普通 async 函数，传 query 和 user_id 返回列表，不用搭图。
+  - **事务边界清楚**：检索用请求级 session；trace 与投影用新 session（ADR-007 的规矩）。
+- **代价**：
+  - **每轮都检索**（连"你好"也查一次）。⭐ **实测 330~365ms**，其中约 300ms 是 embedding API 的往返，PG 查向量只要几毫秒。同一个问题重复问时这次 embedding 是纯浪费——将来做查询向量缓存有据可依。
+  - **检索失败会拖垮整轮**：embedding API 挂了，对话就 502。要降级得 try/except 后走纯模型回答，现在不做。
+- **实施结果**（2026-11-18）：
+  - 5 问基线：相关问题 0.64~0.76、无关问题 0.24~0.33，中间是真空区 → 阈值定 **0.5**
+  - Recall@4 = **4/4**；问"我笔记里记了几个实操坑"答出"4 个"并引用 `[2]`
+  - 端到端 latency 330~365ms（含 embedding 往返）
+- **状态**：✅ 已完成（2026-11-18）
+
+---
+
 ## 10. 第一阶段**不**做什么
 
 | 不做 | 为什么 |
@@ -440,9 +464,9 @@ class Settings(BaseSettings):
 
 | 步 | 做什么 | 为什么现在做 |
 |---|---|---|
-| 1 | ⭐ **检索节点**：提问向量 → top-k chunk → 注入 chat prompt | RAG 的另一半。不做这步，1428 条向量躺在库里对用户零价值 |
-| 2 | **trace 落库**：检索的 chunk+分数写 `df_trace`（`kind=rag`） | 和检索同一次做；分两次等于把那段代码改两遍 |
-| 3 | **评估体系**：20~30 个问答对标注 → Recall@k / MRR | 星辰说的面试必问点②；也是"400 token 到底该不该调"的唯一依据 |
+| 1 | ~~⭐ **检索节点**：提问向量 → top-k chunk → 注入 chat prompt（→ ADR-011）~~ | RAG 的另一半 | ✅ 2026-11-18
+| 2 | ~~**trace 落库**：检索的 chunk+分数写 `df_trace`（`kind=rag`）~~ | 评估体系的数据来源 | ✅ 2026-11-18
+| 3 | **评估体系**：20~30 个问答对标注 → Recall@k / MRR | 星辰说的面试必问点②；也是"400 token 到底该不该调"的唯一依据 | ← **下一个**
 | 4 | 阶段 2 四件套：Redis / pytest / 幂等 / 日志 | 工程能力（2026-12） |
 
 ⚠️ **上传转异步不在这四步里** —— 触发条件是"单次处理 > 60 秒"，现在最大文件 0.77 秒。见 ADR-009。

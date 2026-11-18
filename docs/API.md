@@ -805,6 +805,8 @@ data: {"type":"end"}
 同日完成的上传实测：`.txt` → 400 `UNSUPPORTED_FORMAT`；21 MB → 413 `FILE_TOO_LARGE`；16 KB md → 201 且 0.77 秒；同名传两次 → `chunk_count` 不翻倍（幂等）。
 
 **2026-11-18**：补 `GET /documents/{id}`（§4.12）与 `DELETE /documents/{id}`（§4.13）；列表补 `id` 字段。
+
+**同日 RAG 检索接入**：聊天前先检索 top-4（阈值 0.5），命中内容拼进 system prompt。**§4.8 的 SSE 契约完全不变**——检索对前端透明，仍是 `title` / `delta` / `end` / `error` 四种事件。召回明细写 `df_trace`（`kind='rag'`，payload 只存 chunk_id + 来源 + 分数，不存正文）。
 前端资料库重做：markdown 渲染（marked + DOMPurify，防用户上传内容里的 XSS）、独立阅读视图取代弹窗、搜索、行内删除。
 
 **后续路线**：
