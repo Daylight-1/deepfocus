@@ -40,6 +40,9 @@ async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get
                 ]
                 yield {"type": "sources", "items": sources_payload}
                 continue
+            elif kind == "stage":
+                yield {"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}
+                continue
             full+=data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
         yield {"type": "end"}

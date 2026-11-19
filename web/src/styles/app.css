@@ -2075,6 +2075,16 @@ html{caret-color:var(--primary)}
 .sf-op:hover{color:var(--text-heading);background:color-mix(in srgb,var(--foreground) 8%,transparent)}
 .sf-op[title="删除空间"]:hover{color:#a02020;background:color-mix(in srgb,#a02020 12%,transparent)}
 
+/* 降级说明：检索不可用时的一行提示，放正文上方，不抢回答的视觉 */
+.turn-note{
+  margin:-.15rem 0 .6rem;display:flex;align-items:flex-start;gap:.4rem;
+  font-size:.76rem;line-height:1.6;color:var(--dim);letter-spacing:.01em;
+}
+.turn-note::before{
+  content:"";width:6px;height:6px;border-radius:50%;flex:none;margin-top:.5rem;
+  background:currentColor;opacity:.5;
+}
+
 /* 中断回答的提示：小字 + 圆点，不抢正文视觉 */
 .turn-cut{
   margin-top:.4rem;display:flex;align-items:center;gap:.35rem;

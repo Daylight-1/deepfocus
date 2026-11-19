@@ -306,6 +306,9 @@ async function send() {
           // RAG 召回的参考资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
           app.messages[aiIndex].sources = ev.items;
           scheduleRender();
+        } else if (ev.type === 'stage') {
+          // 只在系统降级时推（检索挂了），正常检索不推 —— 所以要显示成一句说明
+          app.messages[aiIndex].notice = ev.message;
         } else if (ev.type === 'title') {
           const c = convList.value.find((x) => x.id === ev.conversation_id);
           if (c) c.title = ev.title;
@@ -507,6 +510,8 @@ function onKeydown(e) {
                       </span>
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
+                    <!-- 降级说明：检索不可用时告知"这次没参考你的资料"，放在正文前 -->
+                    <div v-if="m.notice" class="turn-note">{{ m.notice }}</div>
                     <!-- 流式期间也走同一个 markdown 管线（节流 90ms），光标用 CSS 伪元素
                          挂在最后一个块元素末尾，不塞进 v-html 里破坏结构 -->
                     <div

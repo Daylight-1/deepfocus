@@ -38,15 +38,27 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
     return await message_repo.list_messages_by_conversation(db,conversation_id)
 
 async def chat_stream(conversation_id: int, user_id: int,content: str):
+    status = "ok"
+    chunks = []
+    error_note = None
     async with SessionLocal() as db:
         started = time.perf_counter()
-        chunks = await search(db, user_id, content)# ← 检索
+        try:
+            chunks = await search(db, user_id, content)# ← 检索
+            status = "empty" if not chunks else "ok"
+        except Exception as exc:
+            status = "degraded"
+            error_note = f"{type(exc).__name__}: {exc}"[:200]
+            await db.rollback()
+            logger.warning("RAG 检索失败", exc_info=True)
         await trace_repo.create(
             db,
             user_id=user_id,
             kind="rag",
             query=content,
             payload={
+                "status": status,
+                "error_note": error_note,
                 "chunks": [
                     {"chunk_id": c["chunk_id"], "source_name": c["source_name"],
                      "heading": c["heading"], "score": round(c["score"], 4)}
@@ -60,7 +72,10 @@ async def chat_stream(conversation_id: int, user_id: int,content: str):
         await db.commit()
     state = {"messages": [HumanMessage(content=content)],"retrieved": chunks}
     config={"configurable":{"thread_id": str(conversation_id)}}
-    yield "sources", chunks
+    if status == "degraded":
+        yield "stage", {"kind": "retrieval_degraded"}
+    elif chunks:
+        yield "sources", chunks
     async for chunk,metadata in runtime.graph.astream(state, config,stream_mode="messages"):
         if isinstance(chunk, AIMessageChunk) and chunk.content:
             yield "delta",chunk.content
