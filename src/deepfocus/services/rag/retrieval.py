@@ -1,3 +1,5 @@
+import os
+
 from sqlalchemy import select
 
 from deepfocus.models.document_chunk import DocumentChunk
@@ -5,10 +7,18 @@ from deepfocus.repositories import document_chunk_repo
 from deepfocus.services.rag import embed_texts
 
 
-async def search(db,user_id,query,top_k=4,min_score=0.5):
+TOP_K_DEFAULT = int(os.getenv("RAG_TOP_K", "6"))
+
+
+async def search(db,user_id,query,top_k=None,min_score=0.5):
     # min_score 来自 5 问基线实测：相关问题 0.64~0.76，无关问题 0.24~0.33，
     # 中间 0.34~0.64 是真空区，0.5 落在正中间。
     # 不是"筛得准"，是让无关问题走"没资料"这条路，而不是硬塞四条噪音进 prompt。
+    #
+    # top_k=6（2026-11-21 从 4 调上来）：实测锚点题 raw rank 分布是
+    # [1×10, 2×5, 4, 5, 5, 71] —— 只取 4 条会漏掉排第 5 的两条。
+    # Recall@4 84.2% → Recall@6 94.7%，代价是 precision 69.2% → 66.1%、token 约 +50%。
+    top_k = top_k or TOP_K_DEFAULT
     #问题转向量
     vectors, _ = await embed_texts([query])
     rows = await document_chunk_repo.search_by_vector(

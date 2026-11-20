@@ -64,7 +64,7 @@ async def chat_stream(conversation_id: int, user_id: int,content: str):
                      "heading": c["heading"], "score": round(c["score"], 4)}
                     for c in chunks
                 ],
-                "top_k": 4,
+                "top_k": len(chunks),
                 "min_score": 0.5,
             },
             latency_ms=int((time.perf_counter() - started) * 1000),

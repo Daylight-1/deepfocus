@@ -34,7 +34,8 @@ BASE = Path(__file__).resolve().parents[2]
 DATASET = BASE / "eval" / "rag" / "datasets" / "rag-cases-v1.jsonl"
 RESULTS_DIR = BASE / "eval" / "rag" / "results"
 
-TOP_K = 4
+TOP_K = 6
+K_EVAL = (4, 6)     # 判定同时报 @4 和 @6，方便看「多给 2 个位置」的效果
 FETCH_K = 20
 EXPAND_MAX = 8        # 相邻块扩展后，最多给模型几条
 MIN_SCORE = 0.5
@@ -204,12 +205,17 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
         return result
 
     # ---- 正样本 ----
+    for k in K_EVAL:
+        result[f"doc_recall_at_{k}"] = 1 if (doc_rank is not None and doc_rank <= k) else 0
     doc_hit = doc_rank is not None and doc_rank <= TOP_K
-    result["doc_recall_at_k"] = 1 if doc_hit else 0
+    result["doc_recall_at_k"] = result[f"doc_recall_at_{TOP_K}"]
 
     if anchor:
+        for k in K_EVAL:
+            r_k = anchor_rank_of(k)
+            result[f"chunk_recall_at_{k}"] = 1 if r_k is not None else 0
         hit = chunk_rank_k is not None
-        result["chunk_recall_at_k"] = 1 if hit else 0
+        result["chunk_recall_at_k"] = result[f"chunk_recall_at_{TOP_K}"]
         result["rr"] = round(1.0 / chunk_rank_k, 4) if hit else 0.0
         if not hit:
             n_in_corpus = await count_anchor_in_corpus(db, anchor)
@@ -270,9 +276,9 @@ async def main() -> None:
     neg = [r for r in results if r["irrelevant"]]
     with_anchor = [r for r in pos if r["has_anchor"]]
 
-    doc_hits = sum(1 for r in pos if r["doc_recall_at_k"] == 1)
+    doc_hits = {k: sum(1 for r in pos if r.get(f"doc_recall_at_{k}") == 1) for k in K_EVAL}
+    chunk_hits = {k: sum(1 for r in with_anchor if r.get(f"chunk_recall_at_{k}") == 1) for k in K_EVAL}
     doc_top1 = sum(1 for r in pos if r["doc_rank"] == 1)
-    chunk_hits = sum(1 for r in with_anchor if r["chunk_recall_at_k"] == 1)
     chunk_top1 = sum(1 for r in with_anchor if r["chunk_rank"] == 1)
     mrr = (sum(r["rr"] for r in with_anchor) / len(with_anchor)) if with_anchor else 0.0
     filtered = sum(1 for r in neg if r["failure_reason"] is None)
@@ -292,9 +298,13 @@ async def main() -> None:
     ctx_size = round(sum(r["context_size"] for r in pos) / len(pos), 2) if pos else None
 
     metrics = {
-        "document_recall_at_k": round(doc_hits / len(pos), 4) if pos else None,
+        "document_recall_at_4": round(doc_hits[4] / len(pos), 4) if pos else None,
+        "document_recall_at_6": round(doc_hits[6] / len(pos), 4) if pos else None,
+        "document_recall_at_k": round(doc_hits[TOP_K] / len(pos), 4) if pos else None,
         "document_top1_rate": round(doc_top1 / len(pos), 4) if pos else None,
-        "chunk_recall_at_k": round(chunk_hits / len(with_anchor), 4) if with_anchor else None,
+        "chunk_recall_at_4": round(chunk_hits[4] / len(with_anchor), 4) if with_anchor else None,
+        "chunk_recall_at_6": round(chunk_hits[6] / len(with_anchor), 4) if with_anchor else None,
+        "chunk_recall_at_k": round(chunk_hits[TOP_K] / len(with_anchor), 4) if with_anchor else None,
         "chunk_top1_rate": round(chunk_top1 / len(with_anchor), 4) if with_anchor else None,
         "mrr_at_k": round(mrr, 4) if with_anchor else None,
         "negative_filter_rate": round(filtered / len(neg), 4) if neg else None,
@@ -323,13 +333,15 @@ async def main() -> None:
     print(f"数据: {DATASET.name}   配置: top_k={TOP_K} (取 {FETCH_K} 条判断排名) min_score={MIN_SCORE}")
     print("-" * 62)
     if pos:
-        print(f"文档级 Recall@{TOP_K}  = {doc_hits}/{len(pos)}  ({metrics['document_recall_at_k'] * 100:.1f}%)   ← 老口径")
+        for k in K_EVAL:
+            print(f"文档级 Recall@{k}      = {doc_hits[k]}/{len(pos)}  ({metrics[f'document_recall_at_{k}'] * 100:.1f}%)")
         print(f"文档级 Top-1          = {doc_top1}/{len(pos)}  ({metrics['document_top1_rate'] * 100:.1f}%)   ← 第一段就来自对的文档")
     if with_anchor:
-        print(
-            f"chunk 级 Recall@{TOP_K} = {chunk_hits}/{len(with_anchor)}  "
-            f"({metrics['chunk_recall_at_k'] * 100:.1f}%)   ← 真口径（只算 {len(with_anchor)} 条有锚点的）"
-        )
+        for k in K_EVAL:
+            print(
+                f"chunk 级 Recall@{k}     = {chunk_hits[k]}/{len(with_anchor)}  "
+                f"({metrics[f'chunk_recall_at_{k}'] * 100:.1f}%)"
+            )
         print(f"chunk 级 Top-1        = {chunk_top1}/{len(with_anchor)}  ({metrics['chunk_top1_rate'] * 100:.1f}%)   ← 第一段就是答案")
         print(f"MRR@{TOP_K}           = {metrics['mrr_at_k']:.4f}")
     else:
