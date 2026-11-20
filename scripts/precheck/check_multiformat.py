@@ -1,8 +1,8 @@
 """多格式验收：pdf / pptx 经 markitdown 转 markdown 后的切分效果。
 
 用法：
-    cd /e/DeepFocus && .venv/Scripts/python.exe scripts/check_multiformat.py
-    ... scripts/check_multiformat.py --doc /path/to/lecture.pdf
+    cd /e/DeepFocus && .venv/Scripts/python.exe scripts/precheck/check_multiformat.py
+    ... scripts/precheck/check_multiformat.py --doc /path/to/lecture.pdf
 
 不传 --doc 就只测自动生成的 pptx 样本（仓库里不放任何本地真实文件路径）。
 """

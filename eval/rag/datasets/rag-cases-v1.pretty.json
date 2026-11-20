@@ -8,7 +8,9 @@
       {
         "source_name": "LangGraph/知识点章节/14_持久化·可恢复执行与检查点（56~67集）.md",
         "anchor": "框架不会往里写",
-        "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表"
+        "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表",
+        "anchor_scope": "chunk",
+        "expected_heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表"
       }
     ],
     "answer_points": [
@@ -31,7 +33,9 @@
       {
         "source_name": "LangGraph/知识点章节/14_持久化·可恢复执行与检查点（56~67集）.md",
         "anchor": "实操踩的四个坑",
-        "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表"
+        "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表",
+        "anchor_scope": "section",
+        "expected_heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表"
       }
     ],
     "answer_points": [
@@ -53,7 +57,9 @@
       {
         "source_name": "Agent/知识点章节/05_Agent中间件（Middleware）.md",
         "anchor": "每一步工作进行控制",
-        "heading": "05 Agent 中间件（Middleware） > 一、中间件是干什么的"
+        "heading": "05 Agent 中间件（Middleware） > 一、中间件是干什么的",
+        "anchor_scope": "chunk",
+        "expected_heading": "05 Agent 中间件（Middleware） > 一、中间件是干什么的"
       }
     ],
     "answer_points": [
@@ -101,7 +107,9 @@
       {
         "source_name": "LangGraph/知识点章节/04_状态规约reducer（16集）.md",
         "anchor": "keep_last",
-        "heading": "04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 三、⭐ 实测：四种规约 > ② 自定义规约 —— 只留最新"
+        "heading": "04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 三、⭐ 实测：四种规约 > ② 自定义规约 —— 只留最新",
+        "anchor_scope": "chunk",
+        "expected_heading": "04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 三、⭐ 实测：四种规约 > ② 自定义规约 —— 只留最新"
       }
     ],
     "answer_points": [
@@ -201,7 +209,9 @@
       {
         "source_name": "LangGraph/知识点章节/23_子图两种嵌入与持久化策略（114~121集）.md",
         "anchor": "节点函数里调子图",
-        "heading": "23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集）"
+        "heading": "23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集）",
+        "anchor_scope": "chunk",
+        "expected_heading": "23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集）"
       }
     ],
     "answer_points": [
@@ -235,8 +245,10 @@
     "expected_chunks": [
       {
         "source_name": "LangGraph/知识点章节/22_流式执行（107~113集）.md",
-        "anchor": "就是流式的汇总",
-        "heading": "22 流式执行（107~113 集） > 一、流式是什么（107 集） > 1.1 ⭐ `invoke` 就是流式的汇总"
+        "anchor": "汇总为最终返回值",
+        "heading": "22 流式执行（107~113 集） > 一、流式是什么（107 集） > 1.1 ⭐ `invoke` 就是流式的汇总",
+        "anchor_scope": "chunk",
+        "expected_heading": "22 流式执行（107~113 集） > 一、流式是什么（107 集） > 1.1 ⭐ `invoke` 就是流式的汇总"
       }
     ],
     "answer_points": [
@@ -270,8 +282,10 @@
     "expected_chunks": [
       {
         "source_name": "应用模式/RAG/03_余弦相似度算法.md",
-        "anchor": "撇掉长度",
-        "heading": "03 余弦相似度算法 > 二、为什么必须\"撇掉长度\""
+        "anchor": "毫无意义",
+        "heading": "03 余弦相似度算法 > 二、为什么必须\"撇掉长度\"",
+        "anchor_scope": "chunk",
+        "expected_heading": "03 余弦相似度算法 > 二、为什么必须\"撇掉长度\""
       }
     ],
     "answer_points": [
@@ -293,7 +307,9 @@
       {
         "source_name": "应用模式/RAG/07_稠密向量与稀疏向量.md",
         "anchor": "一个字都不能差",
-        "heading": "07 稠密向量与稀疏向量 > 一、定义"
+        "heading": "07 稠密向量与稀疏向量 > 一、定义",
+        "anchor_scope": "chunk",
+        "expected_heading": "07 稠密向量与稀疏向量 > 一、定义"
       }
     ],
     "answer_points": [
@@ -315,7 +331,9 @@
       {
         "source_name": "应用模式/RAG/11_混合检索（加权融合与RRF）67~68集.md",
         "anchor": "加权融合和 RRF 是二选一",
-        "heading": "11 混合检索：加权融合与 RRF（67~68 集） > 一、先看清位置：这是三层里的第②层"
+        "heading": "11 混合检索：加权融合与 RRF（67~68 集） > 一、先看清位置：这是三层里的第②层",
+        "anchor_scope": "chunk",
+        "expected_heading": "11 混合检索：加权融合与 RRF（67~68 集） > 一、先看清位置：这是三层里的第②层"
       }
     ],
     "answer_points": [
@@ -337,7 +355,9 @@
       {
         "source_name": "应用模式/RAG/12_重排：Reranker精排（69集）.md",
         "anchor": "合完之后谁排前面",
-        "heading": "12 重排：Reranker 精排（69 集） > 一、它跟前面两个不是一回事"
+        "heading": "12 重排：Reranker 精排（69 集） > 一、它跟前面两个不是一回事",
+        "anchor_scope": "chunk",
+        "expected_heading": "12 重排：Reranker 精排（69 集） > 一、它跟前面两个不是一回事"
       }
     ],
     "answer_points": [
@@ -398,7 +418,9 @@
       {
         "source_name": "Agent/知识点章节/10_调用次数上限（ToolCallLimit与ModelCallLimit）.md",
         "anchor": "三兄弟的分工",
-        "heading": "10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）"
+        "heading": "10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）",
+        "anchor_scope": "chunk",
+        "expected_heading": "10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）"
       }
     ],
     "answer_points": [
@@ -420,7 +442,9 @@
       {
         "source_name": "Agent/知识点章节/11_结构化输出（response_format）.md",
         "anchor": "默认值会坑你",
-        "heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你 > 先把\"两条路\"讲清楚"
+        "heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你 > 先把\"两条路\"讲清楚",
+        "anchor_scope": "section",
+        "expected_heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你 > 先把\"两条路\"讲清楚"
       }
     ],
     "answer_points": [
@@ -442,7 +466,9 @@
       {
         "source_name": "Agent/知识点章节/12_Prompt注入与安全（四层防御）.md",
         "anchor": "假设注入一定会成功",
-        "heading": "12 Prompt 注入与安全（四层防御） > 四、四层防御（每层各管一段，没有哪层是保证）"
+        "heading": "12 Prompt 注入与安全（四层防御） > 四、四层防御（每层各管一段，没有哪层是保证）",
+        "anchor_scope": "chunk",
+        "expected_heading": "12 Prompt 注入与安全（四层防御） > 四、四层防御（每层各管一段，没有哪层是保证）"
       }
     ],
     "answer_points": [
@@ -490,7 +516,9 @@
       {
         "source_name": "LangChain/知识点章节/15_JSONLoader.md",
         "anchor": "pip install jq",
-        "heading": "15 JSONLoader 与 PyPDFLoader > 这一章出现的新东西"
+        "heading": "15 JSONLoader 与 PyPDFLoader > 这一章出现的新东西",
+        "anchor_scope": "chunk",
+        "expected_heading": "15 JSONLoader 与 PyPDFLoader > 这一章出现的新东西"
       }
     ],
     "answer_points": [
@@ -539,7 +567,8 @@
     "answer_points": [],
     "irrelevant": true,
     "expected_behavior": "no_data",
-    "expect": []
+    "expect": [],
+    "negative_tier": "cross_domain"
   },
   {
     "id": "rag-033",
@@ -550,7 +579,8 @@
     "answer_points": [],
     "irrelevant": true,
     "expected_behavior": "no_data",
-    "expect": []
+    "expect": [],
+    "negative_tier": "cross_domain"
   },
   {
     "id": "rag-034",
@@ -561,7 +591,8 @@
     "answer_points": [],
     "irrelevant": true,
     "expected_behavior": "no_data",
-    "expect": []
+    "expect": [],
+    "negative_tier": "cross_domain"
   },
   {
     "id": "rag-035",
@@ -572,7 +603,8 @@
     "answer_points": [],
     "irrelevant": true,
     "expected_behavior": "no_data",
-    "expect": []
+    "expect": [],
+    "negative_tier": "cross_domain"
   },
   {
     "id": "rag-036",
@@ -583,6 +615,105 @@
     "answer_points": [],
     "irrelevant": true,
     "expected_behavior": "no_data",
-    "expect": []
+    "expect": [],
+    "negative_tier": "cross_domain"
+  },
+  {
+    "id": "rag-037",
+    "q": "LangSmith 自托管怎么部署",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.6384：实体 LangSmith 有 36 个 chunk，但「自托管」0 命中"
+  },
+  {
+    "id": "rag-038",
+    "q": "Milvus 的 nlist 参数怎么调",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.6246：Milvus 那篇讲的是最小链路，没讲 nlist"
+  },
+  {
+    "id": "rag-039",
+    "q": "ef_search 参数影响什么",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.6751：top1 命中「检索参数的常见调法」，但该节没提 ef_search"
+  },
+  {
+    "id": "rag-040",
+    "q": "LangChain 的 Parent Document Retriever 怎么用",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.6221：0 命中；top1 是「检索入链」"
+  },
+  {
+    "id": "rag-041",
+    "q": "并行工具调用怎么配置",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.5584：top1 是「扇入」，讲的是图节点扇入不是工具并行"
+  },
+  {
+    "id": "rag-042",
+    "q": "熔断机制怎么实现",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.5618：全库只有 1 处，是待办里的一句「怎么熔断？」，没有答案"
+  },
+  {
+    "id": "rag-043",
+    "q": "GraphRAG 怎么做社区摘要",
+    "query_type": "out_of_scope",
+    "difficulty": "medium",
+    "expected_chunks": [],
+    "answer_points": [
+      "笔记里没有相关内容"
+    ],
+    "irrelevant": true,
+    "expected_behavior": "no_data",
+    "negative_tier": "in_domain",
+    "note": "2026-11-19 探测 top1=0.5976：只在总目录提过名字，没有内容"
   }
 ]

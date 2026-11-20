@@ -26,10 +26,10 @@ E:\DeepFocus\
 │   ├── ARCH.md                       本文件（ADR 都写在 §9）
 │   └── RAG_CHUNKING.md               切分策略：token 基准 / 合并规则 / 超长降级
 ├── scripts\                          ⭐ 离线脚本（不走 HTTP，不进服务进程）
-│   ├── ingest_notes.py               批量灌库（81 篇 / 34 秒 / 143 个 embedding 请求）
-│   ├── backfill_documents.py         从 chunk 表补 df_document 行（幂等）
-│   ├── calibrate_tokenizer.py        cl100k 估算 vs DashScope 真实用量
-│   └── check_*.py                    四个验收脚本：loader / splitter / embedding / 多格式
+│   ├── _common.py                    脚本共用工具（语料目录解析）
+│   ├── precheck\                     loader / 多格式 / splitter / embedding / tokenizer 校准
+│   ├── ingest\                       ingest_notes.py / backfill_documents.py
+│   └── eval\                         check_retrieval.py / audit_answers.py / format_eval_cases.py
 ├── src\deepfocus\                    ⭐ src-layout
 │   ├── main.py                       FastAPI 入口
 │   │   （worker.py 未建：后台任务入口，等上传转异步时再加）
@@ -351,7 +351,7 @@ class Settings(BaseSettings):
   3. **文档级属性无处安放**。状态、原始文件名、`content_hash`、将来的 `splitter_version` / `embedding_model` 都是**整篇共用**的，塞进 chunk 表等于每行重复 1428 份。
 - **代价 / 实现约束**：
   - **两表必须同步**：重灌要更新 `chunk_count`/`token_count`/`updated_at`，删除要同事务删两表。这是一致性成本，换来的是"列表与检索永远一致"。
-  - **冗余字段可能短暂不一致**：`chunk_count` 是冗余值，不是实时 count。以 `df_document_chunk` 为准，对不上就是 bug（回填脚本 `scripts/backfill_documents.py` 自带对账查询）。
+  - **冗余字段可能短暂不一致**：`chunk_count` 是冗余值，不是实时 count。以 `df_document_chunk` 为准，对不上就是 bug（回填脚本 `scripts/ingest/backfill_documents.py` 自带对账查询）。
   - **不改 `source_name` 语义**：它仍是文档身份，离线灌库是相对路径、上传是文件名。改语义要连带处理幂等键。
 - **状态**：✅ 已实施（2026-11-17）。`models/document.py` + 迁移 `f1a321876db4` + `document_repo.upsert`（PG `ON CONFLICT DO UPDATE`）+ 回填 81 行。
 

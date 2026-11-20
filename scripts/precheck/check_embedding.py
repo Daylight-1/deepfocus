@@ -3,13 +3,16 @@
 顺序这关必须验：入库时 chunk 列表和向量列表是两个并列数组，
 只要错一位，"这段内容"和"它的向量"就永久错配，而且不报错。
 
-用法：cd /e/DeepFocus && .venv/Scripts/python.exe scripts/check_embedding.py
+用法：cd /e/DeepFocus && .venv/Scripts/python.exe scripts/precheck/check_embedding.py
 """
 
 import asyncio
+import sys
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _common import resolve_corpus
 

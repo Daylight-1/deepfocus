@@ -10,7 +10,7 @@
 
 用法：
     # 先起服务（任何端口都行，脚本通过 BASE 调）
-    uv run python scripts/audit_answers.py --base http://127.0.0.1:8010 --limit 10
+    uv run python scripts/eval/audit_answers.py --base http://127.0.0.1:8010 --limit 10
 """
 
 import argparse
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parents[2]
 DATASET = BASE_DIR / "eval" / "rag" / "datasets" / "rag-cases-v1.jsonl"
 PER_CASE = BASE_DIR / "eval" / "rag" / "results" / "2026-11-19-pure-vector-per-case.jsonl"
 OUT_DIR = BASE_DIR / "eval" / "rag" / "results"

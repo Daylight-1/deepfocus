@@ -1,12 +1,15 @@
 """Splitter 验收脚本：全量切一遍，看 token 分布和抽样。
 
 用法：
-    cd /e/DeepFocus && .venv/Scripts/python.exe scripts/check_splitter.py
-    ... scripts/check_splitter.py --corpus /path/to/notes
+    cd /e/DeepFocus && .venv/Scripts/python.exe scripts/precheck/check_splitter.py
+    ... scripts/precheck/check_splitter.py --corpus /path/to/notes
 """
 
 import argparse
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _common import resolve_corpus
 

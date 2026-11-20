@@ -1,8 +1,8 @@
 """离线灌库：把语料目录整批读入向量库。
 
 用法：
-    cd /e/DeepFocus && .venv/Scripts/python.exe scripts/ingest_notes.py
-    ... scripts/ingest_notes.py --corpus /path/to/notes --user-id 1
+    cd /e/DeepFocus && .venv/Scripts/python.exe scripts/ingest/ingest_notes.py
+    ... scripts/ingest/ingest_notes.py --corpus /path/to/notes --user-id 1
 
 幂等：同一 source_name 会先删后插，重复跑不会产生两份。
 """
@@ -10,7 +10,10 @@
 import argparse
 import asyncio
 import logging
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _common import resolve_corpus
 

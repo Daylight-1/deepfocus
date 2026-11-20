@@ -4,7 +4,7 @@
 但真正吃文本的是 text-embedding-v3。两者分词不同，偏差多大必须实测，
 不能拍脑袋写"10% 以内"。
 
-用法：cd /e/DeepFocus && .venv/Scripts/python.exe scripts/calibrate_tokenizer.py
+用法：cd /e/DeepFocus && .venv/Scripts/python.exe scripts/precheck/calibrate_tokenizer.py
 """
 
 import re

@@ -5,7 +5,7 @@
 
 可重复执行：ON CONFLICT DO UPDATE，跑几次结果一样。
 
-用法：cd /e/DeepFocus && .venv/Scripts/python.exe scripts/backfill_documents.py
+用法：cd /e/DeepFocus && .venv/Scripts/python.exe scripts/ingest/backfill_documents.py
 """
 
 import asyncio
