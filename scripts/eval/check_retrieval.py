@@ -28,7 +28,7 @@ from sqlalchemy import text
 
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
-from deepfocus.services.rag.retrieval import search
+from deepfocus.services.rag.retrieval import expand_neighbors, search
 
 BASE = Path(__file__).resolve().parents[2]
 DATASET = BASE / "eval" / "rag" / "datasets" / "rag-cases-v1.jsonl"
@@ -36,6 +36,7 @@ RESULTS_DIR = BASE / "eval" / "rag" / "results"
 
 TOP_K = 4
 FETCH_K = 20
+EXPAND_MAX = 8        # 相邻块扩展后，最多给模型几条
 MIN_SCORE = 0.5
 USER_ID = 1
 
@@ -105,7 +106,7 @@ def doc_rank_value(chunks: list[dict], expect: list[str]) -> int | None:
     return max(ranks)
 
 
-async def evaluate_case(db, case: dict, verbose: bool) -> dict:
+async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) -> dict:
     q = case["q"]
     expect = case.get("expect") or []
     ec = (case.get("expected_chunks") or [{}])[0] if case.get("expected_chunks") else {}
@@ -149,6 +150,16 @@ async def evaluate_case(db, case: dict, verbose: bool) -> dict:
     relevant = sum(1 for x in retrieved if x["matched_doc"] or x["matched_anchor"])
     precision = round(relevant / len(retrieved), 4) if retrieved else None
 
+    # 上下文完整性：补上同篇邻居后，答案段在不在。
+    # 默认关（--expand 才开）：2026-11-20 实测只救回 1 条（rag-019），
+    # 但所有题的上下文翻一倍、负样本噪音也翻一倍，性价比不成立。
+    if do_expand and anchor:
+        expanded = await expand_neighbors(db, USER_ID, top, max_total=EXPAND_MAX)
+        in_ctx = any(anchor_hit(c, anchor, anchor_scope, expected_heading) for c in expanded)
+    else:
+        expanded = top
+        in_ctx = None
+
     result = {
         "case_id": case.get("id"),
         "question": q,
@@ -162,6 +173,8 @@ async def evaluate_case(db, case: dict, verbose: bool) -> dict:
         "retrieved": retrieved,
         "diversity": diversity,
         "context_precision": precision,
+        "answer_in_context": in_ctx,
+        "context_size": len(expanded),
         "doc_rank": doc_rank,
         "chunk_rank": chunk_rank_all,
         "failure_reason": None,
@@ -241,6 +254,8 @@ async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--tag", default="pure-vector", help="本次实验名，用于结果文件名")
+    parser.add_argument("--expand", action="store_true",
+                        help="开启相邻块扩展（实验过：只救回 1 条但成本翻倍，默认关）")
     args = parser.parse_args()
 
     cases = load_cases()
@@ -249,7 +264,7 @@ async def main() -> None:
     results: list[dict] = []
     async with SessionLocal() as db:
         for case in cases:
-            results.append(await evaluate_case(db, case, args.verbose))
+            results.append(await evaluate_case(db, case, args.verbose, args.expand))
 
     pos = [r for r in results if not r["irrelevant"]]
     neg = [r for r in results if r["irrelevant"]]
@@ -270,6 +285,11 @@ async def main() -> None:
     div_avg = round(sum(r["diversity"] for r in pos) / len(pos), 4) if pos else None
     prec_vals = [r["context_precision"] for r in pos if r["context_precision"] is not None]
     prec_avg = round(sum(prec_vals) / len(prec_vals), 4) if prec_vals else None
+    # 上下文完整性（只算有锚点的题）
+    # None = 没开扩展（不适用），不能当 0 算 —— 否则显示成"0% 覆盖"，会误读
+    ctx_vals = [1 if r["answer_in_context"] else 0 for r in with_anchor if r["answer_in_context"] is not None]
+    ctx_rate = round(sum(ctx_vals) / len(ctx_vals), 4) if ctx_vals else None
+    ctx_size = round(sum(r["context_size"] for r in pos) / len(pos), 2) if pos else None
 
     metrics = {
         "document_recall_at_k": round(doc_hits / len(pos), 4) if pos else None,
@@ -282,6 +302,8 @@ async def main() -> None:
         "negative_filter_rate_in_domain": round(filt_b / len(neg_b), 4) if neg_b else None,
         "diversity_avg": div_avg,
         "context_precision_avg": prec_avg,
+        "answer_in_context_rate": ctx_rate,
+        "avg_context_size": ctx_size,
     }
 
     failures = [
@@ -320,6 +342,10 @@ async def main() -> None:
         print(f"多样性 diversity      = {div_avg:.2f} 篇/题   ← 1.0 表示前 4 条全来自同一篇")
     if prec_avg is not None:
         print(f"上下文精度 precision  = {prec_avg * 100:.1f}%   ← 前 4 条里相关的占比")
+    if ctx_rate is not None:
+        print(f"上下文完整性 in_ctx   = {sum(ctx_vals)}/{len(ctx_vals)}  ({ctx_rate * 100:.1f}%)   "
+              f"← 补上邻居后答案段在不在（不参与召回）")
+        print(f"平均上下文条数        = {ctx_size} 条   ← 原始 4 条 + 扩展的邻居")
     print(f"未标锚点（只做文档级） = {len(pos) - len(with_anchor)} 条")
 
     if failures:

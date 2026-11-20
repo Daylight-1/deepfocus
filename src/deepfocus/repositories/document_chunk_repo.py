@@ -35,6 +35,7 @@ async def search_by_vector(
             DocumentChunk.id,
             DocumentChunk.user_id,
             DocumentChunk.source_name,
+            DocumentChunk.chunk_index,
             DocumentChunk.heading,
             DocumentChunk.content,
             (1-distance).label("score"),
