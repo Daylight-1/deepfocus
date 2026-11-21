@@ -16,6 +16,7 @@
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -34,8 +35,8 @@ from deepfocus.agent.llm import get_chat_model
 from deepfocus.core.config import get_rag_settings, get_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-AUDIT = ROOT / "eval" / "rag" / "results" / "2026-11-20-full-answer-audit.jsonl"
-OUT_DIR = ROOT / "eval" / "rag" / "results"
+AUDIT = ROOT / "eval" / "rag" / "results" / "audit" / "2026-11-20-full-answer-audit.jsonl"
+OUT_DIR = ROOT / "eval" / "rag" / "results" / "ragas"
 
 
 def load_samples() -> list[SingleTurnSample]:
@@ -88,7 +89,7 @@ def main() -> None:
 
     df = result.to_pandas()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = OUT_DIR / f"2026-11-21-{args.tag}.csv"
+    out = OUT_DIR / f"{date.today().isoformat()}-{args.tag}.csv"
     df.to_csv(out, index=False, encoding="utf-8-sig")
 
     print("\n" + "=" * 54)

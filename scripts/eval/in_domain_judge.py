@@ -22,6 +22,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -33,8 +34,8 @@ from deepfocus.core.config import get_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET = ROOT / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
-AUDIT_DIR = ROOT / "eval" / "rag" / "results"
-OUT_DIR = ROOT / "eval" / "rag" / "results"
+AUDIT_DIR = ROOT / "eval" / "rag" / "results" / "audit"
+OUT_DIR = ROOT / "eval" / "rag" / "results" / "runs"
 
 JUDGE_SYSTEM = """你是 RAG 答案评测员。判断"资料不足的问题"的模型回答是否违反来源纪律。
 
@@ -130,8 +131,8 @@ def main() -> None:
         })
         print(f"  {case['id']:<9} {verdict:<5} {parsed.get('reason', '')[:52]}")
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = OUT_DIR / "2026-11-21-in-domain-judge.csv"
+    out = OUT_DIR / date.today().isoformat() / f"{date.today().isoformat()}-in-domain-judge.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
     import csv
     with out.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(results[0].keys()))

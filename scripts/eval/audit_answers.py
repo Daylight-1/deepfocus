@@ -25,8 +25,11 @@ import httpx
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATASET = BASE_DIR / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
-PER_CASE = BASE_DIR / "eval" / "rag" / "results" / "2026-11-19-pure-vector-per-case.jsonl"
-OUT_DIR = BASE_DIR / "eval" / "rag" / "results"
+PER_CASE = (
+    BASE_DIR / "eval" / "rag" / "results" / "runs" / "2026-11-19"
+    / "2026-11-19-pure-vector-per-case.jsonl"
+)
+OUT_DIR = BASE_DIR / "eval" / "rag" / "results" / "audit"
 
 USER_ID = "1"
 SPACE_ID = 5
