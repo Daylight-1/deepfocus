@@ -1,0 +1,197 @@
+{
+  "run_id": "2026-11-22-p1-check",
+  "dataset": {
+    "file": "rag-cases-v2.jsonl",
+    "sha256_16": "a61561b4dde401ff",
+    "git_commit": "4c6bff1"
+  },
+  "config": {
+    "top_k": 6,
+    "fetch_k": 20,
+    "min_score": 0.5,
+    "embedding_model": "text-embedding-v4",
+    "chunk_max_tokens": 400,
+    "chunk_min_tokens": 60,
+    "retrieval": "纯向量（无融合、无重排）"
+  },
+  "coverage": {
+    "total": 43,
+    "positive": 30,
+    "negative": 13,
+    "with_anchor": 30,
+    "with_evidence": 30
+  },
+  "metrics": {
+    "document_recall_at_4": 0.9,
+    "document_recall_at_6": 0.9667,
+    "document_recall_at_k": 0.9667,
+    "document_top1_rate": 0.6667,
+    "chunk_recall_at_4": 0.6333,
+    "chunk_recall_at_6": 0.7,
+    "chunk_recall_at_k": 0.7,
+    "chunk_coverage_at_4": 0.6083,
+    "chunk_coverage_at_6": 0.675,
+    "chunk_all_hit_at_4": 0.6,
+    "chunk_all_hit_at_6": 0.6667,
+    "chunk_top1_rate": 0.3667,
+    "mrr_at_k": 0.4939,
+    "negative_filter_rate": 0.3846,
+    "negative_filter_rate_cross_domain": 1.0,
+    "negative_filter_rate_in_domain": 0.0,
+    "diversity_avg": 2.5,
+    "context_precision_avg": 0.6611,
+    "answer_in_context_rate": null,
+    "avg_context_size": 6.0
+  },
+  "metrics_ci95": {
+    "document_recall_at_4": [
+      0.7438,
+      0.9654
+    ],
+    "document_recall_at_6": [
+      0.8333,
+      0.9941
+    ],
+    "document_top1_rate": [
+      0.4878,
+      0.8077
+    ],
+    "chunk_recall_at_4": [
+      0.4551,
+      0.7813
+    ],
+    "chunk_recall_at_6": [
+      0.5212,
+      0.8334
+    ],
+    "chunk_all_hit_at_4": [
+      0.4232,
+      0.7541
+    ],
+    "chunk_all_hit_at_6": [
+      0.4878,
+      0.8077
+    ],
+    "chunk_top1_rate": [
+      0.2187,
+      0.5449
+    ],
+    "negative_filter_rate": [
+      0.1771,
+      0.6448
+    ],
+    "negative_filter_rate_cross_domain": [
+      0.5655,
+      1.0
+    ],
+    "negative_filter_rate_in_domain": [
+      0.0,
+      0.3244
+    ]
+  },
+  "anchor_audit": [],
+  "failures": [
+    {
+      "case_id": "rag-004",
+      "question": "切分为什么要按 token 不按字符",
+      "reason": "ranked_below_k",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-005",
+      "question": "LangGraph 里定义状态有几种写法",
+      "reason": "no_recall",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-007",
+      "question": "图跑太深会报什么错，怎么提前限住",
+      "reason": "doc_recalled_anchor_missed",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-008",
+      "question": "节点抛异常了有哪些处理手段",
+      "reason": "ranked_below_k",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-012",
+      "question": "怎么回看之前每一轮执行完的状态",
+      "reason": "doc_recalled_anchor_missed",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-021",
+      "question": "为什么不用普通数据库存向量",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-022",
+      "question": "加载器按什么标准分类",
+      "reason": "doc_recalled_anchor_missed",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-023",
+      "question": "工具调用失败了怎么兜住",
+      "reason": "ranked_below_k",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-025",
+      "question": "让模型直接返回 JSON 有几种做法",
+      "reason": "ranked_below_k",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-030",
+      "question": "怎么把一个普通函数塞进链里",
+      "reason": "ranked_below_k",
+      "root_cause": null
+    },
+    {
+      "case_id": "rag-037",
+      "question": "LangSmith 自托管怎么部署",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-038",
+      "question": "Milvus 的 nlist 参数怎么调",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-039",
+      "question": "ef_search 参数影响什么",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-040",
+      "question": "LangChain 的 Parent Document Retriever 怎么用",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-041",
+      "question": "并行工具调用怎么配置",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-042",
+      "question": "熔断机制怎么实现",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    },
+    {
+      "case_id": "rag-043",
+      "question": "GraphRAG 怎么做社区摘要",
+      "reason": "all_irrelevant",
+      "root_cause": "threshold"
+    }
+  ]
+}

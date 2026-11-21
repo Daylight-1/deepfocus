@@ -1,0 +1,31 @@
+{
+  "run_id": "2026-11-22-gate-init",
+  "updated_at": "2026-11-22",
+  "dataset": {
+    "sha256_16": "a61561b4dde401ff",
+    "git_commit": "4c6bff1"
+  },
+  "metrics": {
+    "document_recall_at_4": 0.9,
+    "document_recall_at_6": 0.9667,
+    "document_recall_at_k": 0.9667,
+    "document_top1_rate": 0.6667,
+    "chunk_recall_at_4": 0.6333,
+    "chunk_recall_at_6": 0.7,
+    "chunk_recall_at_k": 0.7,
+    "chunk_coverage_at_4": 0.6083,
+    "chunk_coverage_at_6": 0.675,
+    "chunk_all_hit_at_4": 0.6,
+    "chunk_all_hit_at_6": 0.6667,
+    "chunk_top1_rate": 0.3667,
+    "mrr_at_k": 0.4939,
+    "negative_filter_rate": 0.3846,
+    "negative_filter_rate_cross_domain": 1.0,
+    "negative_filter_rate_in_domain": 0.0,
+    "diversity_avg": 2.5,
+    "context_precision_avg": 0.6611,
+    "answer_in_context_rate": null,
+    "avg_context_size": 6.0
+  },
+  "notes": "证据集改造后的第一版基线"
+}
