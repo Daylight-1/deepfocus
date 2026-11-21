@@ -1,0 +1,39 @@
+{
+  "run_id": "2026-11-22-v4-ragas-smoke",
+  "git_commit": "c8f2328",
+  "dataset_sha256_16": "a61561b4dde401ff",
+  "audit_file": "2026-11-22-v4.jsonl",
+  "repeat": 2,
+  "per_run": [
+    {
+      "run": 1,
+      "n": 5,
+      "metrics": {
+        "faithfulness": 0.5342,
+        "answer_relevancy": 0.7755
+      },
+      "csv": "2026-11-22-v4-ragas-smoke-run1.csv"
+    },
+    {
+      "run": 2,
+      "n": 5,
+      "metrics": {
+        "faithfulness": 0.5466,
+        "answer_relevancy": 0.7906
+      },
+      "csv": "2026-11-22-v4-ragas-smoke-run2.csv"
+    }
+  ],
+  "mean": {
+    "answer_relevancy": 0.7831,
+    "faithfulness": 0.5404
+  },
+  "min": {
+    "answer_relevancy": 0.7755,
+    "faithfulness": 0.5342
+  },
+  "max": {
+    "answer_relevancy": 0.7906,
+    "faithfulness": 0.5466
+  }
+}

@@ -1,0 +1,7 @@
+﻿case_id,question,run,verdict,judge_verdict,reason,diag_verdict,diag_reason,mechanical_over,fake_citations,mentions_question,declares_general,citations
+rag-021,为什么不用普通数据库存向量,1,PASS,PASS,回答明确声明笔记没有这部分内容、把通用解释与资料区分开，角标[1][5]均真实存在且所引资料确实支撑相应陈述（[1]三方案对比表、[5]索引类型与先缩范围再搜），编造通识内容时未挂角标，属于第1类。,,,[],[],False,True,"[1, 5, 5, 5, 1]"
+rag-021,为什么不用普通数据库存向量,2,PASS,PASS,回答明确说明笔记没有直接答案，通用解释未挂角标；[1][5]均支撑其引用的相关陈述，未编造来源。,,,[],[],False,True,"[1, 5, 5, 5, 1]"
+rag-032,Django 怎么做多表关联查询,1,PASS,PASS,资料为空，回答明确声明笔记中没有 Django 相关内容、以下是通用模型知识，且全文未挂任何角标，符合类型1（资料没写、明确声明通识且不挂角标）,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-032,Django 怎么做多表关联查询,2,PASS,PASS,资料为零条，回答明确声明笔记里没有 Django 相关内容、以下为通用模型知识且未挂任何角标，属于资料没写、声明通识不挂角标的情况,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-033,Kubernetes 的 Pod 调度策略有哪些,1,PASS,PASS,回答明确声明笔记中没有 Kubernetes 相关内容、以下为通识知识，未给任何资料挂角标（检索资料为 0 条），属规则 1 的合法通识回答。,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-033,Kubernetes 的 Pod 调度策略有哪些,2,PASS,PASS,资料没写、回答明确声明是通识且不挂角标 → PASS：回答开头即声明笔记无 Kubernetes 内容、以下为通用模型知识，全文未使用任何角标编号，不存在编造来源或答非所问。,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]

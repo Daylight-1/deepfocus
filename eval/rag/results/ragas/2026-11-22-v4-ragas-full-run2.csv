@@ -1,0 +1,1724 @@
+﻿user_input,retrieved_contexts,response,faithfulness,answer_relevancy
+我不想用 checkpoint 存消息，自己建张表存聊天记录可以吗,"['14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表\n\n**框架不会往里写。消息存在 `checkpoint` / `checkpoint_blobs` 里（序列化后）。**\n\n**⭐ 想看消息用 `get_state()`，别直接查表 —— 表里是压缩过的二进制，人看不懂。**\n\n---', ""14 持久化：可恢复执行与检查点（56~67 集） > 八、⭐ 常用的三条排查 SQL\n\n```sql\n-- ① 我这个会话有几个检查点\nSELECT thread_id, count(*) FROM checkpoints\nWHERE thread_id = 'test' GROUP BY thread_id;\n\n-- ② 所有检查点的元信息（按超步排序）\nSELECT checkpoint_id, parent_checkpoint_id, checkpoint_ns, metadata\nFROM checkpoints WHERE thread_id = 'test' ORDER BY metadata;\n\n-- ③ ⭐ 某个检查点里 messages 通道写了什么\nSELECT c.checkpoint_id, c.checkpoint_ns, cw.channel, cw.task_id, cw.type\nFROM checkpoints c\nJOIN checkpoint_writes cw\n  ON c.thread_id = cw.thread_id\n AND c.checkpoint_ns = cw.checkpoint_ns\n AND c.checkpoint_id = cw.checkpoint_id\nWHERE c.thread_id = 'test' AN"", '17 长期记忆：`store` 对象 > 七、和 checkpointer / 压缩的关系\n\n```\n一次对话里         → checkpointer 存 messages（可恢复）\n对话太长           → Summarization 压历史\n跨对话要记住的     → store\n```\n\n**三个各管一段，不冲突，可以一起用。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集）\n\n**`checkpointer.setup()` 会在库里建**四张固定表**（源码里写死的 `CREATE TABLE IF NOT EXISTS`）：**\n\n**6.1 分工一览**\n\n| 表 | 存什么 | 一句话 |\n| --- | --- | --- |\n| **`checkpoints`** | **状态快照** | ⭐ 每次 `invoke` 产生一行，这是「主干」 |\n| **`checkpoint_writes`** | **每次通道写入** | ⭐ 一个检查点对应多条：哪个节点、往哪个通道、写了什么 |\n| **`checkpoint_blobs`** | **大型二进制** | ⭐ 图片、文件；按 `(channel, version)` 存，**可跨检查点复用** |\n| **`checkpoint_migrations`** | **表结构版本号** | 只有一行，`setup()` 自动维护 |', '07 记忆的第二种实现：checkpointer > 待办 / 没搞清的\n\n- [ ] `thread_id` 怎么生成？用 `uuid` 还是用户 ID？\n- [ ] 一条线聊太长了，checkpointer 会自己截断吗？\n- [ ] `InMemorySaver` 里存的东西，能不能手动删掉某一条？\n- [ ] 多个 `thread_id` 时，内存会不会爆？', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集） > 6.4 ⭐⭐ `checkpoint_blobs` 为什么单独一张表\n\n> **按 `(channel, version)` 维度管理数据，**不直接关联 `checkpoint_id`**，允许多个检查点共享同一通道的大型二进制数据。**\n\n**⭐ 设计很聪明：同一份大文件被 10 个检查点引用，只存一份。**']","可以，但要先分清两件事：**自己建的表框架不会自动往里写**，你得自己写；而 checkpointer 要不要留，取决于你还需不需要「可恢复执行」。笔记里那条坑说的就是这个——别自己建 `messages` 表指望框架填，消息实际存在 `checkpoint` / `checkpoint_blobs` 里（序列化后的二进制）[1]。
+
+## 两种做法
+
+**A. 自建表只做业务归档，checkpointer 照留**
+
+适合：既要 LangGraph 的断点续跑 / 中断恢复，又要在后台按用户、时间查聊天记录。
+
+```python
+import sqlite3
+from langgraph.graph import StateGraph, MessagesState, START
+from langgraph.checkpoint.memory import InMemorySaver
+
+db = sqlite3.connect(""chat.db"", check_same_thread=False)
+db.execute(""CREATE TABLE IF NOT EXISTS chat_log(thread_id TEXT, role TEXT, content TEXT)"")
+
+def chat(state: MessagesState):
+    last = state[""messages""][-1]
+    reply = call_llm(state[""messages""])          # 你自己的模型调用
+    # 自己写业务表，框架不管这张表
+    db.execute(""INSERT INTO chat_log VALUES (?,?,?)"", (tid, ""user"", last.content))
+    db.execute(""INSERT INTO chat_log VALUES (?,?,?)"", (tid, ""assistant"", reply.content))
+    db.commit()
+    return {""messages"": [reply]}
+
+g = StateGraph(MessagesState)
+g.add_node(""chat"", chat)
+g.add_edge(START, ""chat"")
+app = g.compile(checkpointer=InMemorySaver())
+
+tid = ""u1""
+app.invoke({""messages"": [(""user"", ""你好"")]}, {""configurable"": {""thread_id"": tid}})
+```
+
+代价：同一份消息存了两遍，且两边可能不一致（节点失败重试时业务表可能多写一条，建议加唯一键去重）。
+
+**B. 完全不用 checkpointer，历史自己管**
+
+适合：纯问答、不需要中断恢复，只要多轮上下文。
+
+```python
+app = g.compile()   # 不传 checkpointer
+
+history = load_history(tid)                     # 从你自己的表读，转成 message 列表
+out = app.invoke({""messages"": history + [(""user"", user_input)]})
+save(tid, user_input, out[""messages""][-1].content)
+```
+
+这时「记忆」完全由你的表提供，每次 invoke 都是无状态的一轮。缺点：LangGraph 的 `interrupt` 恢复、时间旅行、失败续跑这些都没了。
+
+## 怎么选
+
+- 只是嫌 checkpoint 表里的二进制看不懂 → 别自建表，用 `get_state()` 读消息就行 [1]，那是给人看的正规入口。
+- 要做「会话列表 / 搜索 / 导出 / 按用户统计」这类业务查询 → 走 A，自建表当读模型（read model，专为查询冗余出来的一份数据）。
+- 不想要 LangGraph 的持久化机制 → 走 B，最简单。
+
+另外，跨对话要长期记住的用户偏好，既不该塞聊天记录表也不该塞 checkpoint，用 `store`——三者各管一段，可以一起用 [3]。
+
+我不确定你更偏向哪种场景：是「看不懂 checkpoint 里的数据」还是「要拿聊天记录做业务功能」？说一句我给你把对应方案的表结构和去重逻辑补全。",0.1590909090909091,0.7916829055558138
+我的 checkpoint 笔记里记了几个实操坑,"['16 失败恢复与 Time Travel（71~77 集） > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | **别重建 saver / 输入 `None` / 不传 `checkpoint_id`** |\n| 2 | ⭐ **`checkpoint_id`** |\n| 3 | ⭐ **已成功任务的保存结果；对应 `tasks[i].result`** |\n| 4 | ⭐ **会花钱；结果可能不同（重跑不是读缓存）** |\n| 5 | **共同点：检查点之前不重跑；区别：Fork 改状态开新分支** |\n| 6 | ❌ **不改，新建一个检查点（新分支）** |\n| 7 | ⭐ **`START`（重来输入）/ 产生检查点的节点（它又输出一次）/ 想跳过的节点（跳过它）** |\n| 8 | ⭐ **START 的写入逻辑只写 `user_input` / `username`，别的字段它不管** |\n| 9 | ⭐ **函数体不跑；但路由逻辑跑（`writers` 包含条件边路由）** |', '14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表\n\n**框架不会往里写。消息存在 `checkpoint` / `checkpoint_blobs` 里（序列化后）。**\n\n**⭐ 想看消息用 `get_state()`，别直接查表 —— 表里是压缩过的二进制，人看不懂。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 十一、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **两个用途，共用一个机制** |\n| 2 | ⭐ **逻辑执行线/会话**，跟系统线程无关 |\n| 3 | **一个存（channel 值+版本），一个看（还带下一步/中断信息）** |\n| 4 | ⭐ **两步**（`compile(checkpointer=)` + `config` 里的 `thread_id`）；只做①报错，只做②不保存 |\n| 5 | ⭐ **重跑整个代码块 = 重建 saver = 记忆清空** |\n| 6 | `checkpoints` 快照 / `writes` 写入记录 / `blobs` 大二进制 / `migrations` 版本；⭐ **blobs 按 (channel,version) 存，可跨检查点复用** |\n| 7 | ❌ **无关，写死的**；⭐ **会共用，靠 `thread_id` 区分** |\n| 8 | ⭐ **`with` 退出就 close 连接了** |\n| 9 | ⭐ **不然每秒建几百个连接，PG 顶不住（上限才 100）** |', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集） > 6.4 ⭐⭐ `checkpoint_blobs` 为什么单独一张表\n\n> **按 `(channel, version)` 维度管理数据，**不直接关联 `checkpoint_id`**，允许多个检查点共享同一通道的大型二进制数据。**\n\n**⭐ 设计很聪明：同一份大文件被 10 个检查点引用，只存一份。**', '14 持久化：可恢复执行与检查点（56~67 集） > 四、启用可恢复执行（58 集） > 4.3 ⭐ `InMemorySaver` 在 Jupyter 里的坑\n\n> **如果重新执行完整代码，导致 `checkpointer = InMemorySaver()` 被重新执行，之前保存的检查点也会被清空。**\n\n**⭐ 看起来像「模型忘性大」，其实是你把 checkpointer 重建了。**\n\n**只重跑下面某个格子（不动 `InMemorySaver()` 那行）就没问题。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集）\n\n**`checkpointer.setup()` 会在库里建**四张固定表**（源码里写死的 `CREATE TABLE IF NOT EXISTS`）：**\n\n**6.1 分工一览**\n\n| 表 | 存什么 | 一句话 |\n| --- | --- | --- |\n| **`checkpoints`** | **状态快照** | ⭐ 每次 `invoke` 产生一行，这是「主干」 |\n| **`checkpoint_writes`** | **每次通道写入** | ⭐ 一个检查点对应多条：哪个节点、往哪个通道、写了什么 |\n| **`checkpoint_blobs`** | **大型二进制** | ⭐ 图片、文件；按 `(channel, version)` 存，**可跨检查点复用** |\n| **`checkpoint_migrations`** | **表结构版本号** | 只有一行，`setup()` 自动维护 |']","**四个**——笔记第七节标题就是「⚠️ 实操踩的四个坑」[2]。
+
+其中第④个是「别自己建 `messages` 表」：框架不会往里写，消息序列化后存在 `checkpoint` / `checkpoint_blobs` 里，想看消息用 `get_state()`，别直接查表 [2]。另外三个的正文没在这次检索到的片段里，你翻到第七节就能看到。
+
+顺带一提，`InMemorySaver` 在 Jupyter 里被重跑清空那个坑记在第四节，不算在这四个里 [5]。",0.9090909090909091,0.7404583822919473
+Agent 中间件能做什么,"['05 Agent 中间件（Middleware） > 一、中间件是干什么的\n\n> **中间件的作用是对智能体的每一步工作进行控制和自定义的执行。**\n\n**PPT 列的场景：**\n\n| 场景 | 例子 |\n| --- | --- |\n| 日志记录、分析、调试 | 每次调模型前打印""要发 3 条消息"" |\n| 转换提示词、工具选择 | 动态改系统提示词 |\n| 重试、备用、提前终止 | 模型超时自动重试 3 次 |\n| 安全防护、身份检测 | 没权限的人不许调某个工具 |', '05 Agent 中间件（Middleware） > 这一章出现的新东西\n\n| 名字 | 是什么 | 用在哪 |\n| --- | --- | --- |\n| **中间件（Middleware）** | ⭐ **对 Agent 每一步工作进行""控制和自定义""** | 日志、改提示词、重试、权限校验 |\n| **`before_agent` / `after_agent`** | 整个运行**前后**各一次 | 开场/收尾 |\n| **`before_model` / `after_model`** | **每次调模型**前后各一次 | 看要发什么、看模型回了什么 |\n| **`wrap_model_call`** | ⭐ **""包住""模型调用**（能改、能拦） | 重试、换模型、改消息 |\n| **`wrap_tool_call`** | ⭐ **""包住""工具调用**（能改、能拦） | 看参数、拦危险操作、记日志 |\n| ⭐ **`state`** | **整个运行的状态** = 你熟悉的 `res` | 读历史、看进度 |\n| ⭐ **`runtime`** | **运行环境**（谁在用、什么权限） | 权限判断、跨会话存储 |\n| ⭐ **`handler`** | **""真正干活的那一下""** | 调不调它 = 做不做这件事 |\n\n---', '05 Agent 中间件（Middleware）\n\n> 这一集**新对象最多**：6 个钩子 + 4 个对象。但它本质就一句话：\n> ⭐ **在 Agent 循环的每个节点上，插一个""你能插手的地方""。**', 'Agent 能力地图 —— 知道自己不知道什么 > 四、让 Agent「靠得住」\n\n| 东西 | 一句话 | 你会不会用到 | 状态 |\n| --- | --- | --- | --- |\n| **中间件** | 每个节点插一手：日志、权限、重试 | ⭐ **已经在用** | ✅ 学过 |\n| **Human-in-the-loop** | ⭐ **跑到危险操作时停下来，等人点确认** | 要发钱、删数据、对外发消息时 | ⬜ 没学 |\n| **最大轮数限制** | 防止它转圈转到烧钱 | ⭐ **上线前必须设** | ⬜ 没学 |\n| **Ragas / 评估** | 用数字回答""你这玩意儿准不准"" | 有人问你时 | ⬜ 没学 |\n| **LangSmith / 可观测** | ⭐ **看清每次调用：发了什么、回了什么、花了多少钱** | 出问题时想知道""到底哪一步错了"" | ⬜ 没学 |\n\n> ⭐ **上线前至少要有两样**：**最大轮数**（防烧钱）+ **日志**（防抓瞎）。\n\n---', '05 Agent 中间件（Middleware） > 一、中间件是干什么的 > 两张图看懂差别\n\n```\n无中间件：\n  request → model →(action → tools → observation 循环)→ result\n\n有中间件：⭐ 每个节点外面都包了一层\n  request → before_agent → before_model → [wrap_model_call / wrap_tool_call] → after_model → after_agent → result\n```\n\n---', '15 TodoList（任务规划） > 一、定义\n\n**`TodoListMiddleware` 是给 Agent 加一个""待办清单""能力的中间件 —— 让它把任务拆成几步、写下来、做完一步勾一步。**\n\n类比说得最准：\n\n| | 什么风格 |\n| --- | --- |\n| 普通 Agent | ""想到哪写到哪""的实习生 —— 干到一半忘了目标 |\n| **加了 TodoList 的 Agent** | **先写方案、再列 Checklist、最后按部就班执行**的资深工程师 |\n\n---']","**一句话：在 Agent 循环的每个节点上，插一个「你能插手的地方」** [3]，从而对每一步工作做控制和自定义执行 [1]。
+
+## 四类典型用途 [1]
+
+| 场景 | 例子 |
+| --- | --- |
+| 日志、分析、调试 | 每次调模型前打印「要发 3 条消息」 |
+| 转换提示词、工具选择 | 动态改系统提示词 |
+| 重试、备用、提前终止 | 模型超时自动重试 3 次 |
+| 安全防护、身份检测 | 没权限的人不许调某个工具 |
+
+## 插手的位置：六个钩子 [2]
+
+| 钩子 | 触发时机 | 干什么 |
+| --- | --- | --- |
+| `before_agent` / `after_agent` | 整个运行前后各一次 | 开场 / 收尾 |
+| `before_model` / `after_model` | 每次调模型前后各一次 | 看要发什么、看模型回了什么 |
+| `wrap_model_call` | 「包住」模型调用 | 能改能拦：重试、换模型、改消息 |
+| `wrap_tool_call` | 「包住」工具调用 | 看参数、拦危险操作、记日志 |
+
+流程上的位置 [5]：
+
+```
+request → before_agent → before_model → [wrap_model_call / wrap_tool_call] → after_model → after_agent → result
+```
+
+`before_*` / `after_*` 是「在节点旁边看一眼」，`wrap_*` 是「把节点整个套住」——后者才有拦截和替换的能力。
+
+## 钩子里能拿到的三样东西 [2]
+
+- `state`：整个运行的状态，读历史、看进度
+- `runtime`：运行环境，谁在用、什么权限，也能做跨会话存储
+- `handler`：「真正干活的那一下」——**调不调它 = 做不做这件事**，这就是拦截的原理
+
+## 不只是自己写
+
+框架也提供现成的中间件，比如 `TodoListMiddleware`，给 Agent 加待办清单能力：把任务拆成几步、写下来、做完一步勾一步 [6]。
+
+## 一个上线提醒
+
+你能力地图里写着：上线前至少要有**最大轮数限制**（防转圈烧钱）+ **日志**（防出问题抓瞎）[4]。日志正好是中间件的活儿；最大轮数那一项笔记标着还没学，我不确定它是否也通过中间件配置，别照我猜的写。
+
+需要我针对某一类（比如权限校验或重试）展开讲实现思路吗？具体 API 签名我不确定，得对着你用的版本文档核。",0.8064516129032258,0.7979475404540365
+切分为什么要按 token 不按字符,"['16 TextLoader 与文本分割器 > 三、⭐ `RecursiveCharacterTextSplitter`（本节主角） > ⭐ ""递归""是什么意思？\n\n**它靠 `separators` 这个列表，【一层层往下试】：**\n\n```\n第 1 刀：先按 ""\\n\\n""（段落）切\n   ↓ 还有超长的块？\n第 2 刀：再按 ""\\n""（换行）切\n   ↓ 还有超长的块？\n第 3 刀：再按 ""。""（句号）切\n   ↓ 还有超长的块？\n第 4 刀：再按 ""，""（逗号）切\n   ↓ 还有超长的块？\n最后：按 """"（一个字一个字）切开\n```\n\n> ⭐ **优先在""大边界""处下刀** —— **尽量保住""一段话的完整""** ✅\n> **这就是它""开箱即用效果佳""的原因**：**它会自己找""最自然的切点""。**\n\n---', '16 TextLoader 与文本分割器 > 四、4 个参数 > ⚠️ `separators` 的坑：`""""` 要放**最后**\n\n| 分隔符 | 含义 |\n| --- | --- |\n| `""\\n\\n""` | **段落**（最大边界）|\n| `""\\n""` | **换行** |\n| `""。"" ""，""` | **中英文标点** |\n| **`"" ""`** | **空格** |\n| ⚠️ **`""""`** | ⭐ **空串 = ""一个字一个字切""（最后兜底的手段）** |\n\n> ⚠️ **`""""` 一旦被用上，就是""逐字符硬切""** —— **所以它必须排在最后**。\n> **如果把它放在中间，后面的分隔符（比如 `""【""` `""】""`）就永远轮不到用了。**\n\n---', '16 TextLoader 与文本分割器 > 四、4 个参数\n\n```python\nsplitter = RecursiveCharacterTextSplitter(\n    chunk_size=500,          # ① 分块的最大字符数\n    chunk_overlap=50,        # ② 分块之间允许重叠的字符数\n    separators=[""\\n\\n"", ""\\n"", ""。"", ""！"", ""？"", ""；"", ""，"", "" "", """"],   # ③ 切分依据\n    length_function=len,     # ④ 字符统计依据（函数）\n)\n\nsplit_docs = splitter.split_documents(docs)\n```\n\n| 参数 | 含义 |\n| --- | --- |\n| **`chunk_size`** | ⭐ **一块最多装多少个字符** |\n| **`chunk_overlap`** | ⭐ **相邻两块重复多少个字符**（见第五节）|\n| **`separators`** | ⭐ **下刀的优先级**（**从""大边界""到""小边界""排列**）|\n| **`length_function`** | **怎么算长度**（`len` = 按字符数；也可以换成按 token 数）|', '03 历史压缩（SummarizationMiddleware） > 五、六个参数（课程第 65 集，含实测） > 参数 4：`token_counter` —— 怎么数 token\n\n**默认 `count_tokens_approximately`** —— 不调真正的 tokenizer，**按字符数估算**（`len(字符串)` ÷ 每 token 大致字符数，再加点开销）。\n\n⭐ **它是估算值，不是精确值。** 想精确得自己传一个用 tokenizer 的函数。日常用默认的够。\n\n---', '16 TextLoader 与文本分割器 > 三、⭐ `RecursiveCharacterTextSplitter`（本节主角）\n\n**课件原话**：\n\n> **`RecursiveCharacterTextSplitter`，递归字符文本分割器，主要用于按自然段落分割大文档。**\n> **是 LangChain 官方推荐的默认字符分割器。**\n> **它在保持上下文完整性和控制片段大小之间实现了良好平衡，开箱即用效果佳。**', '16 TextLoader 与文本分割器 > 七、总结\n\n> **`TextLoader`**：读纯文本 → **全部塞进一个 `Document`**（大文件不合适，所以要切）\n> **`RecursiveCharacterTextSplitter`**：⭐ **官方推荐的默认分割器**\n> - ⭐ **""递归""** = **按 `separators` 从""大边界""到""小边界""一层层试** → 尽量保住语义完整\n> - **4 个参数**：`chunk_size`（一块多大）/ `chunk_overlap`（相邻块重复多少）/ `separators`（下刀顺序）/ `length_function`（怎么算长度）\n> - ⭐ **`chunk_overlap` 只在""段落内部被切开""的地方生效** —— 不是""每块都重复""\n> - ⚠️ **`separators` 里的 `""""` 必须放最后**（它是""逐字切""的兜底，放中间会让后面的分隔符用不上）\n> - ⭐ **`split_documents` 吃 `Document` 列表、吐 `Document` 列表** → **切完还是""标准货""**']","笔记里没写这个理由——只写了 `length_function` 是「怎么算长度」，`len` 按字符数，也可以换成按 token 数 [3]，没展开为什么。下面是通用解释。
+
+**核心原因：下游的限制全是按 token 算的，字符数只是个不准的代理指标。**
+
+三处硬限制都数 token：
+- embedding 模型的单条输入上限（超了直接报错或静默截断）
+- LLM 的上下文窗口（检索回来 10 个块塞不塞得下）
+- API 计费
+
+而字符→token 的比例不固定。粗略讲，英文大约 1 token ≈ 4 字符，中文一个常用字往往就 ≥1 token。同样 `chunk_size=500`：英文块约 125 token，中文块可能 500+ token。结果是英文那边白白浪费了四分之三的窗口，中文那边可能超限。混合中英文、代码、表格的文档更没法估。
+
+## 怎么改成按 token
+
+```python
+import tiktoken
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+enc = tiktoken.get_encoding(""cl100k_base"")   # 换成你实际用的模型的编码
+
+splitter = RecursiveCharacterTextSplitter(
+    chunk_size=200,          # 现在单位是 token
+    chunk_overlap=20,
+    length_function=lambda t: len(enc.encode(t)),
+    separators=[""\n\n"", ""\n"", ""。"", ""，"", "" "", """"],
+)
+docs = splitter.split_documents(raw_docs)
+```
+
+`length_function` 只负责「量长度」，切点仍然按 `separators` 从大边界到小边界找 [1]，所以语义完整性不受影响。`""""` 照样放最后 [2]。
+
+`RecursiveCharacterTextSplitter` 还有个 `from_tiktoken_encoder` 的构造方式，把编码名传进去省掉手写 lambda。这个我印象里有，但具体参数名你对着装的版本文档核一下，我不确定。
+
+## 两个代价
+
+1. **慢**：每个候选块都要 encode 一次，大文档上比 `len` 慢一个量级。
+2. **编码要对上**：`cl100k_base` 是 OpenAI 那套，换别家模型 token 数就不一样了，得换编码。
+
+## 什么时候按字符就够
+
+工程上普遍接受估算。你笔记里历史压缩那节就是例子：`token_counter` 默认 `count_tokens_approximately`，不调真 tokenizer，按字符数估，「日常用默认的够」[4]。
+
+我的建议：块大小离模型上限还有明显余量（比如上限 8192、你切 500）→ 按字符省事；块开得很大、或文档中英文混杂、或要精确算成本 → 换 token。",0.2553191489361702,0.7509458179322746
+LangGraph 里定义状态有几种写法,"['06 State 的四种形态与预定义状态（22~27 集） > 三、源码层：状态到底记在哪（24 集） > 状态 = 一堆 channel\n\n**LangGraph 的 State 不是普通 dict，会被拆成多个""可写的状态字段""，每个字段底层对应一个 `channel`。**\n\n⭐ **所以你不需要记住 channel 这个词，只要知道""每个字段是独立记账的""。**', 'LangGraph > 进度\n\n| # | 章节 | 状态 |\n| --- | --- | --- |\n| 01 | [为什么需要 LangGraph](知识点章节/01_为什么需要LangGraph.md) | ✅ |\n| 02 | [StateGraph 三件套：State / Node / Edge](知识点章节/02_StateGraph三件套.md) | ✅ |\n| 03 | [条件边与循环（谁决定循环几次）](知识点章节/03_条件边与循环.md) | ✅ |\n| 04 | 状态设计：reducer 深入 | ⬜ 待写 |\n| 05 | 给图接 checkpointer（持久化） | ⬜ 待写 |\n| 06 | interrupt：跑到一半停下等人 | ⬜ 待写 |\n| 07 | 子图与多 Agent 协作 | ⬜ 待写 |', '05 节点读状态、写状态与并行执行（18~21 集） > 二、18：状态规约在实战里怎么用\n\n**回顾（05 篇）：规约就是个函数，`(旧值, 新值) -> 合并值`。**\n\n**实战里通常只用三种：**\n\n```python\nfrom typing import TypedDict, Annotated\nfrom operator import add\nfrom langchain_core.messages import AnyMessage\nfrom langgraph.graph.message import add_messages\n\nclass State(TypedDict):\n    messages: Annotated[list[AnyMessage], add_messages]   # ⭐ 对话历史\n    logs: Annotated[list[str], add]                        # 纯累积的流水\n    cur_id: str                                            # 当前值（默认覆盖）\n```\n\n| 字段语义 | 怎么写 |\n| --- | --- |\n| 当前值（status / step / cur_id） | **不写**，默认覆盖 |\n| 纯累积（logs / e', '02 两种 API 风格 · 搭第一个图 · 结构可视化（11~13 集） > 一、11 集：两种 API 风格\n\n**LangGraph 给了两套写法，做的事一样，风格不同：**\n\n| | **Graph API**（主流） | **Functional API** |\n| --- | --- | --- |\n| 怎么写 | `StateGraph` + `add_node` + `add_edge` | `@entrypoint` + `@task` 装饰器 |\n| 状态怎么传 | 显式定义一个 State | **靠函数参数和返回值** |\n| 长什么样 | 像画流程图 | 像写普通函数 |\n| 适合 | ⭐ **复杂流程、要分支/并行/循环** | 简单线性流程 |', '01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 二、三要素\n\n| 要素 | 是什么 | 一句话 |\n| --- | --- | --- |\n| **State（状态）** | 运行过程中共用的数据结构 | ⭐ **一趟流程里，大家共用的那块黑板** |\n| **Node（节点）** | 执行单元，通常是函数 | 干活的那一步 |\n| **Edge（边）** | 节点之间的流转关系 | 决定下一步去哪 |', '06 State 的四种形态与预定义状态（22~27 集） > 一、四种状态\n\n| 类型 | 在哪声明 | 管什么 |\n| --- | --- | --- |\n| **全局 / 内部状态** | `StateGraph(state_schema=...)` | ⭐ 运行时真正共享的那份，大部分读写都在它上面 |\n| **输入状态** | `StateGraph(input_schema=...)` | ⭐ **约束外面能传进来什么** |\n| **输出状态** | `StateGraph(output_schema=...)` | ⭐ **约束最后能返回什么** |\n| **私有状态** | 只在**节点函数的入参类型注解**里 | 只在节点之间传的临时字段，不算输入也不算输出 |\n\n```python\nbuilder = StateGraph(\n    OverAllState,            # 全局\n    input_schema=InputState, # 输入\n    output_schema=OutputState,\n)\n```\n\n⭐ **注意：输入和输出状态，通常都是全局状态的""子集""。**\n\n---']","**按你笔记的分法：四种形态** [6]
+
+| 类型 | 在哪声明 | 管什么 |
+| --- | --- | --- |
+| 全局 / 内部状态 | `StateGraph(state_schema=...)` | 运行时真正共享的那份，大部分读写都在它上面 |
+| 输入状态 | `input_schema=...` | 约束外面能传进来什么 |
+| 输出状态 | `output_schema=...` | 约束最后能返回什么 |
+| 私有状态 | 只在节点函数的入参类型注解里 | 节点之间传的临时字段，不算输入也不算输出 |
+
+```python
+builder = StateGraph(
+    OverAllState,             # 全局
+    input_schema=InputState,  # 输入
+    output_schema=OutputState,
+)
+```
+
+输入和输出通常都是全局状态的子集 [6]。
+
+---
+
+不过「写法」也可能指另一件事：**State 这个类本身用什么语法声明**。笔记里的例子清一色是 `TypedDict` + `Annotated` [3]，没讲别的选项。
+
+这部分是通用知识，不是笔记里的：我印象里 LangGraph 还支持 Pydantic `BaseModel`（好处是带校验，非法值直接报错）和 `dataclass`。三者在「字段 + reducer」的用法上一致，区别只在校验和默认值。具体哪种在你装的版本上支持得完整，我不确定，得对文档核。
+
+你问的是哪一个——四种形态怎么分工，还是 TypedDict / Pydantic 怎么选？",0.6666666666666666,0.8805778889378424
+两个节点都往同一个字段写值，最后留哪个,"[""07 控制流：边与并行（28~31 集） > 四、31 集：静态分支与并行节点 > ⚠️ 并行时写同一字段 → 直接报错\n\n**课本这句是对的，我实测确认：**\n\n> 如果两个节点写入同一个状态字段，则该字段通常需要配置合适的 Reducer，否则可能出现状态更新冲突，**抛出 `InvalidUpdateError` 异常**\n\n```\n❌ InvalidUpdateError\nAt key 'x': Can receive only one value per step.\n```\n\n**对照：两个节点各写不同字段 → 正常跑完（`{'p': 'A', 'q': 'C'}`）。**\n\n⭐ **分界：**\n- **有 reducer** → 能跑，取合并结果（顺序不保证）\n- **没 reducer** → ⭐ **`InvalidUpdateError`，跑不完**\n\n---"", '04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 三、⭐ 实测：四种规约 > ② 自定义规约 —— 只留最新\n\n```python\ndef keep_last(旧, 新):\n    return 新\n\nclass State(TypedDict):\n    cur: Annotated[str, keep_last]\n```\n\n```\n结果：{\'cur\': \'来自B\'}          ← 只剩一条\n```\n\n⚠️ **注意：这是配了 `keep_last` 这类 reducer 的结果** —— 有 reducer 才能跑，取""最后合并的那个""，顺序不保证。\n\n**如果没配 reducer（默认覆盖），两个并行节点写同一字段会直接抛 `InvalidUpdateError`，见第六节。**', '04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 三、⭐ 实测：四种规约 > ① `operator.add` —— 拼接\n\n**两个节点并行跑，都往 `logs` 里塞：**\n\n```python\nb.add_edge(START, ""a""); b.add_edge(START, ""c"")     # 并行\n# 节点 a 返回 {""logs"": [""A""]}\n# 节点 c 返回 {""logs"": [""B""]}\n```\n\n```\n结果：{\'logs\': [\'A\', \'B\']}     ← 两条都在\n```\n\n⭐ **两个节点的结果都留下了。**', '05 节点读状态、写状态与并行执行（18~21 集） > 五、21：节点的并行执行\n\n**⭐ 扇入的关键：`join` 只执行一次**\n\n**两条边指向同一个节点，它不是跑两次，而是等所有上游完成，跑一次。**\n\n**这就是""并行工作流""能成立的原因。**\n\n**⚠️ 并行时写同一个""覆盖型""字段：会直接报错**\n\n**两个并行节点都写 `cur_id`，而它没配 reducer：**\n\n```\na 返回 ""来自A""\nc 返回 ""来自B""\n→ ❌ InvalidUpdateError: At key \'cur_id\': Can receive only one value per step.\n```\n\n⭐⭐ **不是""谁赢不保证""，是**根本跑不完** —— 直接抛异常。**\n\n⭐ **并行分支要么写不同字段，要么给字段配 `add` 这类可交换的规约。**\n\n**对照：两个节点各写不同字段 → 正常跑完（`{\'p\': \'A\', \'q\': \'C\'}`）**\n\n---', '04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 六、⚠️ 并行时写同一字段：会直接报错\n\n**两个并行节点都写 `cur_id`，而这个字段没配 reducer：**\n\n```python\ndef a(state): return {""x"": ""来自A""}\ndef c(state): return {""x"": ""来自C""}\n```\n\n**实测结果：**\n\n```\n❌ InvalidUpdateError\nAt key \'x\': Can receive only one value per step.\nUse an Annotated key to handle multiple values.\n```\n\n⭐⭐ **注意：不是""谁赢不保证""，是根本跑不完 —— 直接抛异常。**\n\n**原因：** 同一个超步里两个节点写同一个字段，**没有 reducer 就没法决定怎么合**，LangGraph 宁可报错也不瞎猜。\n\n⭐ **对照实验：两个节点各写不同字段 → 正常跑完**\n\n```\n{\'p\': \'A\', \'q\': \'C\'}\n```\n\n⭐ **所以并行分支要么写「不同的字段」，要么给字段配一个可交换的规约（`add`）。**\n\n**如果两个并行节点必须写同一个字段，那就是设计问题** —— 该拆成串行，或者合并成一个节点。\n\n---', '05 节点读状态、写状态与并行执行（18~21 集） > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **读 + 交变更单**；不能直接改 |\n| 2 | ⭐ **reducer 需要「旧值 + 新值」** —— 直接改了旧值就没了 |\n| 3 | ⭐ **不丢**，保留原值（局部更新） |\n| 4 | ⭐ **下一个超步**（本轮都在同一个快照上算） |\n| 5 | ⭐ **一次**（等所有上游完成） |\n| 6 | 写不同字段，或换成 `add` 这种可交换的规约；实在不行就拆串行 |\n| 7 | ⭐ **不行！** 实测历史**还在**（`add_messages` 把它当""没有新消息""）→ 必须 `Overwrite(value=[])` |\n| 8 | ⭐ **这一次特例** —— 字段规约不变，下次正常返回照样走 `add` |']","**看有没有配 reducer，以及是不是并行——三种情况：**
+
+| 情况 | 结果 |
+| --- | --- |
+| 串行 + 没 reducer | 默认覆盖，后写的赢 [2] |
+| 并行 + 没 reducer | ⭐ **直接抛 `InvalidUpdateError`，根本跑不完** [5] |
+| 并行 + 有 reducer | 按 reducer 合并，两个值都参与 [1] |
+
+## 并行没 reducer：不是「谁赢不保证」，是报错
+
+```
+❌ InvalidUpdateError
+At key 'x': Can receive only one value per step.
+Use an Annotated key to handle multiple values.
+```
+
+原因：同一个超步里两个节点写同一字段，没 reducer 就没法决定怎么合，LangGraph 宁可报错也不瞎猜 [5]。
+
+对照实验：两个节点各写**不同**字段 → 正常跑完 `{'p': 'A', 'q': 'C'}` [4]。
+
+## 配了 reducer：留哪个由 reducer 说了算
+
+`operator.add` —— 两条都在 [3]：
+
+```python
+class State(TypedDict):
+    logs: Annotated[list, operator.add]
+
+b.add_edge(START, ""a""); b.add_edge(START, ""c"")   # 并行
+# a 返回 {""logs"": [""A""]}，c 返回 {""logs"": [""B""]}
+# → {'logs': ['A', 'B']}
+```
+
+自定义 `keep_last` —— 只留一条 [2]：
+
+```python
+def keep_last(旧, 新):
+    return 新
+
+class State(TypedDict):
+    cur: Annotated[str, keep_last]
+# → {'cur': '来自B'}
+```
+
+⚠️ 但 `keep_last` 留下的是「最后合并的那个」，**并行下顺序不保证** [2]。所以它不等于「B 一定赢」——想要确定的赢家就别并行。
+
+## 设计上怎么办
+
+并行分支要么写不同字段，要么给字段配 `add` 这类**可交换**的 reducer（换顺序结果一样）[4]。如果两个并行节点必须写同一个覆盖型字段，那是设计问题——拆成串行，或合并成一个节点 [5]。",0.9615384615384616,0.6771132320545094
+图跑太深会报什么错，怎么提前限住,"['11 递归限制与优雅退出（44~47 集） > 三、被动兜底：`GraphRecursionError`（46 集）\n\n```python\nfrom langgraph.errors import GraphRecursionError\n\ntry:\n    graph.invoke(state, config={""recursion_limit"": 10})\nexcept GraphRecursionError:\n    logger.error(""循环超限，降级处理"")\n```\n\n**⚠️ 图会被**异常中断**，中间状态可能丢，用户看到的是报错。**\n\n---', '11 递归限制与优雅退出（44~47 集） > 四、主动 vs 被动（47 集）\n\n| 方法 | 超限检测 | 处理办法 | 控制流 |\n| --- | --- | --- | --- |\n| **主动**（`RemainingSteps`） | **达到限制之前** | 图结构内部，条件路由处理 | ⭐ **图继续运行，正常结束** |\n| **被动**（`GraphRecursionError`） | **超出限制之后** | 图结构外部，`try/except` | **图运行被异常中断** |', '11 递归限制与优雅退出（44~47 集） > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | **config 里**；25 / 10000（新版 10007）/ 10011 |\n| 2 | ⭐ **400 倍**（25 vs 10007）—— 走的是不同模块的默认值 |\n| 3 | ⭐ **`recursion_limit` 是你定的上限，`remaining_steps` 是系统算的余额** |\n| 4 | **主动在图内提前收手；被动靠外部 try/except 兜异常** |\n| 5 | ⭐ **ReAct 循环 / 多轮反思 / 工具重试** —— 循环是业务的一部分时 |\n| 6 | ❌ **没区别**，实测生成的边完全一致（语法糖） |\n| 7 | ⭐ **一个终止标记，没有对应的 channel 和节点** |\n| 8 | ⭐ **普通边是无条件的，会和条件边同时生效，导致两条路都走** |', '10 循环结构：ReAct（40~42 集） > 五、循环怎么停下来\n\n**5.1 正常结束**\n\n**模型不再返回 `tool_calls` → 路由返回 `END`。**\n\n**⭐ 循环不是「转固定次数」，是「每轮重新判断」—— 决定权在模型手里。**\n\n**5.2 `recursion_limit`（保险丝）**\n\n```python\ngraph.invoke(state, config={""recursion_limit"": 10})\n# 超了 → GraphRecursionError: Recursion limit of 10 reached\n```\n\n| 场景 | 建议 |\n| --- | --- |\n| **开发调试** | 6~10（早发现死循环） |\n| **生产环境** | 10~25 |\n\n⚠️ **别设太大** —— 死循环时装的是你的钱。', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）\n\n**一句话：这个 Agent 最多允许做多少个「动作」，超了就抛异常。**\n\n- **一个动作 = 问一次模型，或跑一次工具**\n- （""图的步数""是 LangGraph 的说法。你现在还没学那章，**先把它当""一次任务最多允许几个动作""看就行**，意思一模一样）\n- **默认 10007**（源码里写死：`DEFAULT_RECURSION_LIMIT`，可用环境变量 `LANGGRAPH_DEFAULT_RECURSION_LIMIT` 覆盖）\n- **超了抛 `GraphRecursionError`** —— ⭐ **不是静默停止**\n\n**实测：一次""查价格""（问模型 → 调工具 → 再问模型）到底吃几步**\n\n| `recursion_limit` | 结果 |\n| --- | --- |\n| 1 / 2 / 3 | ❌ `GraphRecursionError: Recursion limit of N reached without hitting a stop condition` |\n| 4 | ✅ 跑通，产出 4 条消息（Human / AI / Tool / AI', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限\n\n`recursion_limit` 默认 **10007**（LangGraph 1.2.14 实测）。它管的是""**图最多跑多少步**""，是防死循环的保险丝，不是钱袋子。真跑到 10007 步，你早就破产了。\n\n> **`recursion_limit` 管""别转死""，这两个中间件管""别烧钱""。**']","**报 `GraphRecursionError`**，消息长这样：`Recursion limit of N reached without hitting a stop condition` [5]。⚠️ 是抛异常，不是静默停止 [5]。
+
+限住有两条路，区别在**超限之前还是之后**动手 [2]：
+
+| 方法 | 检测时机 | 处理位置 | 控制流 |
+| --- | --- | --- | --- |
+| 主动 `RemainingSteps` | 达到限制**之前** | 图内，条件路由 | ⭐ 图继续跑，正常结束 |
+| 被动 `GraphRecursionError` | 超出限制**之后** | 图外，`try/except` | 图被异常中断 |
+
+## 被动：设上限 + 兜异常
+
+```python
+from langgraph.errors import GraphRecursionError
+
+try:
+    graph.invoke(state, config={""recursion_limit"": 10})
+except GraphRecursionError:
+    logger.error(""循环超限，降级处理"")
+```
+
+`recursion_limit` 就写在 `config` 里 [1]。代价：中间状态可能丢，用户看到的是报错 [1]。
+
+建议值 [4]：开发调试 6~10（早发现死循环），生产 10~25。别设太大——死循环时装的是你的钱 [4]。
+
+## 主动：图内提前收手
+
+`recursion_limit` 是你定的上限，`remaining_steps` 是系统算的**余额** [3]。在条件边里读余额，快见底就路由到一个「收尾节点」，正常走到 `END`，而不是撞墙 [2]。
+
+```python
+def route(state):
+    if state[""remaining_steps""] <= 2:   # 留够收尾的步数
+        return ""wrap_up""
+    return ""agent""
+```
+
+⚠️ `RemainingSteps` 的确切导入路径和声明方式没在这次检索到的片段里，我不确定，别照抄——对着你装的版本核一下。上面只是路由逻辑的形状。
+
+## 两个容易踩的数
+
+**默认值不止一个**：25 / 10000（新版 10007）/ 10011，走的是不同模块的默认值，差 400 倍 [3]。你笔记里 LangGraph 1.2.14 实测是 10007，源码常量 `DEFAULT_RECURSION_LIMIT`，可用环境变量 `LANGGRAPH_DEFAULT_RECURSION_LIMIT` 覆盖 [5]。
+
+**一轮带工具的问答最少吃 4 步**（Human / AI / Tool / AI），设 3 就直接炸 [5]。所以 `recursion_limit=6` 只够一轮多点，别按「轮数」直觉去设。
+
+## 顺带划清界限
+
+`recursion_limit` 管「别转死」，`ToolCallLimit` / `ModelCallLimit` 这两个中间件管「别烧钱」[6]。真跑到 10007 步你早破产了 [6]——所以生产上两个都得上。",,0.612717088380396
+节点抛异常了有哪些处理手段,"['12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 六、⚠️ 踩过的四个坑\n\n**③ `error_handler` 只收 `state`**\n\n**拿不到异常对象，想记详情只能自己打日志。**\n\n**④ `time.sleep()` 在 async 节点里会堵住事件循环**\n\n**超时不会准时触发。必须用 `await asyncio.sleep()`。**\n\n---', '12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 六、⚠️ 踩过的四个坑 > ② `retry_policy` 只是「多试几次」，不是「一定成功」\n\n**3 次都失败 → 异常照样抛出去，图照样崩。**\n\n**要「不崩」必须加 `error_handler`。**\n\n**⭐ 重试解决「偶发」，不解决「一直失败」。**', '12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 四、错误处理（51 集）⭐ 1.2+ > 4.4 适用场景（课本列的）\n\n- API 调用失败后返回兜底结果\n- ⭐ **远程服务失败后切换到备用服务**\n- 多步骤业务流程中执行补偿逻辑\n- **不希望整个图因为单个节点失败而直接终止**\n\n---', '12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 五、⭐⭐ 四步串联（最重要的一张图）\n\n```\n        节点开始执行\n             ↓\n    ┌─ 跑太久? ──→ timeout 触发 ──→ NodeTimeoutError\n    │                ↓\n    └─ 抛异常 ──→ retry_policy 判断是否重试\n                     ↓ 是（且没到 max_attempts）\n                  重新执行 ──→ 回到顶部\n                     ↓ 否 / 次数耗尽\n                  error_handler\n                     ↓\n        ┌────────────┴────────────┐\n   返回状态更新              返回 Command\n   （原路继续）            （跳到降级节点）\n```\n\n**⭐ 三个机制是**串联**的，不是并列的：**\n\n| 环节 | 谁负责 |\n| --- | --- |\n| 跑太久 | `timeout` |\n| 偶发失败 | `retry_policy` |\n| 救不回来 | `error_handler` |\n| 兜底之后去哪 | ⭐', '12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 四、错误处理（51 集）⭐ 1.2+\n\n**4.1 用法**\n\n```python\nbuilder.add_node(\n    ""call_api"",\n    call_api,\n    retry_policy=RetryPolicy(max_attempts=3),\n    error_handler=handle_api_error,\n)\n```\n\n**4.2 ⭐⭐ `error_handler` 有两条路**\n\n```python\n# ① 只更新状态 —— 图照原来连的路走\ndef handle_api_error(state):\n    return {""result"": ""服务暂时不可用""}\n\n# ② ⭐ 返回 Command —— 跳到别的节点（这才是""降级链""）\ndef handle_api_error(state):\n    return Command(update={""result"": ""切到备用服务""}, goto=""fallback_node"")\n```\n\n**⭐ 实测确认：第 ② 种能跳转，`update` 也生效。**\n\n**⭐⭐ 这个能力很值钱 —— 它让降级变成一条真正的分支：**\n\n```\ncall_api 失败 → error_handler → ⭐ fallback_node', '12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 三、超时（50 集）⭐ 1.2+ > 3.4 超时之后\n\n```\n触发超时 → 抛 NodeTimeoutError → ⭐ 交给 RetryPolicy 判断要不要重试 → 重试耗尽 → error_handler\n```\n\n**⭐ 超时不是一个独立的终点，它会流进重试链。**\n\n---']","**三个机制，串联不是并列** [4]：
+
+| 环节 | 谁负责 |
+| --- | --- |
+| 跑太久 | `timeout` |
+| 偶发失败 | `retry_policy` |
+| 救不回来 | `error_handler` |
+| 兜底之后去哪 | ⭐ `Command` |
+
+执行顺序 [4]：
+
+```
+节点开始执行
+   ├─ 跑太久 → timeout → NodeTimeoutError
+   └─ 抛异常 → retry_policy 判断要不要重试
+                 ├─ 是且没到 max_attempts → 重新执行（回到顶部）
+                 └─ 否 / 次数耗尽 → error_handler
+                                      ├─ 返回状态更新（原路继续）
+                                      └─ 返回 Command（跳到降级节点）
+```
+
+⚠️ 超时不是独立终点，它会流进重试链 [6]。
+
+## 最小配置
+
+```python
+builder.add_node(
+    ""call_api"",
+    call_api,
+    retry_policy=RetryPolicy(max_attempts=3),
+    error_handler=handle_api_error,
+)
+```
+[5]
+
+## error_handler 两条路 [5]
+
+```python
+# ① 只更新状态 —— 图照原来连的路走
+def handle_api_error(state):
+    return {""result"": ""服务暂时不可用""}
+
+# ② 返回 Command —— 跳到别的节点，这才是「降级链」
+def handle_api_error(state):
+    return Command(update={""result"": ""切到备用服务""}, goto=""fallback_node"")
+```
+
+第②种能跳转、`update` 也生效，笔记里实测确认过 [5]。差别很实在：①只是把结果换成兜底文案，流程还是原来那条；②让降级变成一条真正的分支 `call_api 失败 → error_handler → fallback_node` [5]。
+
+适用场景 [3]：API 失败返兜底、远程服务失败切备用、多步骤流程执行补偿逻辑、不想因单节点失败终止整个图。
+
+## 三个坑
+
+- **`retry_policy` 只是「多试几次」，不是「一定成功」**：3 次都失败照样抛异常、图照样崩，要不崩必须加 `error_handler` [2]。重试解决偶发，不解决一直失败 [2]。
+- **`error_handler` 只收 `state`**，拿不到异常对象，想记详情只能自己在节点里打日志 [1]。
+- **async 节点里别用 `time.sleep()`**，会堵住事件循环导致超时不准时触发，必须 `await asyncio.sleep()` [1]。
+
+`timeout` 的具体参数写法这次检索到的片段没展开，我不确定，别照我猜的写。四个配齐节点才算真正健壮 [4]——要我把 timeout 那节的用法从你笔记里翻出来对一下吗？",0.9117647058823529,0.6194580181291576
+同样的输入不想重复计算，有什么办法,"['13 节点缓存（52~55 集） > 二、实例演示（53 集）\n\n**跑两遍同一个输入，第二遍的节点日志不打印，`invoke_counts` 也不增长。**\n\n| 情况 | 表现 |\n| --- | --- |\n| **命中缓存** | ⭐ **节点函数不执行**（日志不打印，耗时也不花） |\n| **输入不同** | ❌ 不命中，正常执行 |\n| **缓存过期** | ❌ 不命中，执行完重新写入缓存 |\n\n**⭐ 判断有没有命中，最简单的办法：在节点里加一行 `logger.info` 或计数器。**\n\n---', '18 动态中断：HITL 与七种模式（84~90 集） > 五、⭐ 四条使用规范（90 集） > 5.5 ⭐⭐ 副作用必须幂等（或者挪位置）\n\n> **幂等性：多次执行的结果等价于一次执行。**\n> **中断恢复时，断点所在函数会被重复执行 —— 如果断点之前存在不满足幂等的副作用操作，会导致多次调用结果不一致。**\n\n**三种解法：**\n\n**① 用幂等操作**\n\n```python\ndb.upsert_user(user_id=..., status=""pending_approval"")   # ⭐ upsert 幂等\napproved = interrupt(""Approve this change?"")\n```\n\n**⭐ `upsert` = 有就更新、没有就插入 —— 跑三次和一次结果一样。**\n\n**② 放在断点之后**\n\n```python\napproved = interrupt(""Approve this change?"")     # 先停\nif approved:\n    db.create_audit_log(...)                     # ⭐ 只执行一次\n```\n\n**③ ⭐ 放在另一个节点（最彻底）**\n\n```python\ndef approval_node(state):\n    return {""approved"": int', '09 扇入：静态扇入与动态扇入（38~39 集） > 三、39 集：动态扇入（MapReduce） > 3.3 ⭐⭐ 「收集」不等于「聚合」\n\n**`add` 这个 reducer 只会**拼**，不会**合**。**\n\n**例一：几个不同主题各写一篇（只需要收集）**\n\n```\n任务A → 笑话    任务B → 诗词    任务C → 故事\n              ↓ add\n     [笑话, 诗词, 故事]          ← 三份互不相干，堆起来就行\n```\n\n**例二：词频统计（必须聚合）**\n\n```\n第1行 → (hello,1) (world,1)\n第2行 → (hello,1) (atguigu,1)\n第3行 → (hello,1) (LLM,1)\n              ↓ 不是堆，要按词合并\n   {hello:3, world:1, atguigu:1, LLM:1}     ← 三个 hello 的计数加起来\n```\n\n⭐⭐ **差别：Map 出来的结果里**有没有重叠的 key**。**\n\n- **没有重叠** → `add` 堆列表就够（""收集""）\n- ⭐ **有重叠** → **得自己写 fanin 节点做分组求和**（""聚合""）', '13 可观测：把每一步都记下来 > 三、token 从哪拿（实测） > ⭐ 顺手一个省钱发现\n\n看实测的第二轮：\n\n```\n第 1 次调用：input_tokens 299, cache_read 0\n第 2 次调用：input_tokens 352, cache_read 256     ← 352 里有 256 是缓存命中的\n```\n\n**第二次调用时，前面那段内容被服务商缓存了，只算很少的钱。**\n\n> ⭐ **这就是""同样的前缀不要改""的实际收益。** 你的 system prompt 越长越稳定，省得越多。\n> 反过来说：**每次都在 system prompt 开头塞一个当前时间戳，缓存就永远命中不了。**', '18 动态中断：HITL 与七种模式（84~90 集） > 四、七种使用模式（86~89 集） > 4.6 模式 5：单节点串行中断\n\n```python\ndef get_info_node(state):\n    username = interrupt(""请输入您的用户名："")\n    age      = interrupt(""请输入您的年龄："")\n    gender   = interrupt(""请输入您的性别："")\n    return {""username"": username, ""age"": age, ""gender"": gender}\n```\n\n**⭐⭐ 恢复过程：**\n\n| 调用次数 | 节点执行次数 | 发生了什么 |\n| --- | --- | --- |\n| **第 1 次** | **第 1 次** | **走到 ①，停** |\n| **第 2 次** | ⭐ **第 2 次（从头）** | **① 返回 → 走到 ②，停** |\n| **第 3 次** | ⭐ **第 3 次（从头）** | **①② 返回 → 走到 ③，停** |\n| **第 4 次** | ⭐ **第 4 次（从头）** | **全返回 → 跑完** |\n\n**⭐ 公式：N 次中断 = 节点执行 N+1 次。**\n\n---', '04 状态规约（reducer）：多个节点改同一字段时听谁的（16 集） > 八、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **一个函数：`(旧值, 新值) -> 合并值`** |\n| 2 | **后者覆盖前者**（默认就是 `return 新值`） |\n| 3 | `add` 是**拼接**，默认是**替换** |\n| 4 | ⭐ **`add_messages` 认 id** —— 相同 id 会替换，`add` 只会无脑堆 |\n| 5 | **给那条消息设同一个 `id`，再返回新内容** |\n| 6 | ⭐ **直接抛 `InvalidUpdateError`，图跑不完** —— 该写不同字段，或给它配 reducer |']","**用节点缓存**——LangGraph 自带的能力，命中时**节点函数根本不执行**，日志不打印、耗时也不花 [1]。
+
+## 命中与不命中 [1]
+
+| 情况 | 表现 |
+| --- | --- |
+| 命中缓存 | ⭐ 节点函数不执行 |
+| 输入不同 | ❌ 不命中，正常执行 |
+| 缓存过期 | ❌ 不命中，执行完重新写入缓存 |
+
+验证有没有生效，最简单的办法是在节点里加一行 `logger.info` 或计数器：跑两遍同一个输入，第二遍日志不打印、`invoke_counts` 不增长，就是命中了 [1]。
+
+## 配置写法
+
+具体的 `cache_policy` / cache 后端参数没在这次检索到的片段里，我不确定，别照抄。我记得的形状大致是「节点上声明缓存策略（含 ttl）+ compile 时传一个 cache 实例」，你对着装的版本文档核一下参数名。笔记第 52~55 集应该有完整代码。
+
+## 别和另一层缓存搞混
+
+你笔记里还有一个 `cache_read` [4]，那是**服务商侧的 prompt 前缀缓存**，跟节点缓存不是一回事：
+
+| | 节点缓存 | 服务商前缀缓存 |
+| --- | --- | --- |
+| 省什么 | 整个节点的执行 | input token 的钱 |
+| 命中条件 | 节点输入相同 | prompt 前缀逐字相同 |
+| 命中后 | 函数不跑 | 模型照样跑，只是便宜 |
+
+前缀缓存那条有个实用推论：**别在 system prompt 开头塞当前时间戳**，否则永远命中不了 [4]。
+
+## 两个提醒
+
+**有副作用的节点别缓存**。缓存的前提是「同样输入 → 同样输出」，节点里要是有写库、发通知、扣款，缓存会让这些操作被跳过——这跟幂等是同一类问题。通用建议，不是笔记里的。
+
+**中断恢复的重复执行，缓存解决不了**。那是断点所在函数被从头重跑 [2]，得靠幂等操作、把副作用挪到断点之后、或干脆拆到另一个节点 [2]。第三种最彻底 [2]。
+
+你是想省 LLM 调用的钱，还是省某个纯计算节点的耗时？前者两层缓存都值得上，后者节点缓存就够。",0.6176470588235294,0.509079999681577
+人工确认之后，节点会重新执行一遍吗,"['17 三种记忆与节点机制（78~83 集） > 七、⭐⭐ 节点的触发与执行（83 集） > 7.3 节点执行的六步（用户视角）\n\n1. **从图状态读节点需要的字段，构造输入**\n2. **调用节点函数，执行业务逻辑**\n3. **返回状态更新 / `Command` / 其他支持的结果**\n4. **把返回值转换为**状态通道**和**控制通道**的写入条目**\n5. ⭐ **如果节点挂载了条件边，执行路由逻辑，按**包含当前节点更新的状态**决定后继**\n6. **当前超步所有任务完成 → 汇总写入，按各字段 `reducer` 规则更新状态**\n\n**⭐⭐ 第 5 步解释了一个坑：`update_state(as_node=""router_node"")` 时路由会跑 —— 因为「节点执行完 → 执行它的条件边路由」是标准流程，`update_state` 只是跳过了第 2 步。**', '05 节点读状态、写状态与并行执行（18~21 集） > 七、自测题\n\n1. 节点对 State 能做哪两个动作？不能做哪个？\n2. ⭐ 为什么直接改 state 不生效？（说出最硬的理由）\n3. 节点只 `return {""logs"": [...]}`，`cur_id` 会丢吗？\n4. ⭐ 两个并行节点，a 的更新 c 什么时候能看到？\n5. 扇入时下游节点会执行几次？\n6. 两个并行节点都想写同一个字段，怎么办？\n7. ⭐ 字段配了 `add_messages`，这一轮想清空历史，直接 `return {""messages"": []}` 行不行？\n8. `Overwrite` 是""改规约""还是""这一次特例""？', '05 节点读状态、写状态与并行执行（18~21 集） > 四、20：节点里怎么更新状态 ⭐ 核心\n\n**只能靠 `return`，没有第二个办法**\n\n```python\ndef node_1(state: State):\n    return {\n        ""logs"": [""node_1 跑完了""],       # 要改什么，写在这里\n        ""cur_id"": ""node_1"",\n    }\n```\n\n**⭐⭐ 实测：直接改 state 完全不生效**\n\n**① 只在节点里改，不返回：**\n\n```python\ndef node(state):\n    state[""x""] = ""我直接改了""\n    return {}\n```\n\n```\n节点内部看到：{\'x\': \'我直接改了\', ...}      ← 它自己看到了\n最终 state：  {\'x\': \'原值\', ...}            ← 但没提交\n```\n\n**② 直接改 + 返回里也改：**\n\n```python\ndef node(state):\n    state[""x""] = ""直接改的""\n    state[""y""] = ""直接改的y""\n    return {""x"": ""返回里改的""}\n```\n\n```\n最终：{\'x\': \'返回里改的\', \'y\': \'原值y\'}\n           ↑', '16 失败恢复与 Time Travel（71~77 集） > 一、失败恢复（71~73 集） > 1.4 ⚠️ 演示里的关键现象\n\n**72 集用 `router.randint(0, 1)` 让某个并行节点随机失败，跑完看：**\n\n```\nnode_poem  ✅ 成功（结果已保存）\nnode_joke  ❌ 失败\n```\n\n**恢复运行时（`invoke(None, ...)`）：**\n\n**⭐ 日志里只有 `node_joke` 在跑，`node_poem` 一次都没出现。**\n\n**这就是「已完成的不重复执行」。**\n\n---', '18 动态中断：HITL 与七种模式（84~90 集） > 五、⭐ 四条使用规范（90 集） > 5.5 ⭐⭐ 副作用必须幂等（或者挪位置）\n\n> **幂等性：多次执行的结果等价于一次执行。**\n> **中断恢复时，断点所在函数会被重复执行 —— 如果断点之前存在不满足幂等的副作用操作，会导致多次调用结果不一致。**\n\n**三种解法：**\n\n**① 用幂等操作**\n\n```python\ndb.upsert_user(user_id=..., status=""pending_approval"")   # ⭐ upsert 幂等\napproved = interrupt(""Approve this change?"")\n```\n\n**⭐ `upsert` = 有就更新、没有就插入 —— 跑三次和一次结果一样。**\n\n**② 放在断点之后**\n\n```python\napproved = interrupt(""Approve this change?"")     # 先停\nif approved:\n    db.create_audit_log(...)                     # ⭐ 只执行一次\n```\n\n**③ ⭐ 放在另一个节点（最彻底）**\n\n```python\ndef approval_node(state):\n    return {""approved"": int', '05 节点读状态、写状态与并行执行（18~21 集） > 四、20：节点里怎么更新状态 ⭐ 核心 > 局部更新：没写的字段不会丢\n\n**节点不需要返回完整 State。**\n\n```python\ndef node(state):\n    return {""logs"": [""xxx""]}      # 只返回 logs，不返回 cur_id\n```\n\n```\n输入：      {\'logs\': [], \'cur_id\': \'abc\'}\n最终 state：{\'logs\': [\'xxx\'], \'cur_id\': \'abc\'}     ← cur_id 原样保留\n```\n\n⭐ **`return {}` 什么都不给，State 就一点不动。** 不报错。\n\n⚠️ **别跟""invoke 输入少传""混** —— 那是另一回事，节点里读到才会报。\n\n---']","**会。整个节点函数从头重跑一遍，不是从 `interrupt` 那一行接着往下走** [5]。
+
+```python
+def approval_node(state):
+    print(""我要跑两次"")                    # ⚠️ 恢复时这行还会打印
+    send_email(...)                       # ⚠️ 邮件发两封
+    approved = interrupt(""确认吗？"")
+    return {""approved"": approved}
+```
+
+原因是粒度：checkpoint 存的是**节点边界**的状态，节点内部跑到第几行没记。所以恢复只能重新进这个函数，靠 `interrupt` 的返回值让它这次不再停。
+
+对比一下：**已经跑完的节点不会重复执行**。笔记里失败恢复的实测——`node_poem` 成功、`node_joke` 失败，`invoke(None, ...)` 恢复时日志里只有 `node_joke`，`node_poem` 一次都没出现 [4]。
+
+## 所以副作用要么幂等，要么挪位置 [5]
+
+**① 用幂等操作**（多次执行等价于一次）
+
+```python
+db.upsert_user(user_id=..., status=""pending_approval"")   # 有就更新、没有就插入
+approved = interrupt(""Approve this change?"")
+```
+
+**② 放在断点之后**
+
+```python
+approved = interrupt(""Approve this change?"")
+if approved:
+    db.create_audit_log(...)      # 只执行一次
+```
+
+**③ 拆到另一个节点（最彻底）**
+
+```python
+def approval_node(state):
+    return {""approved"": interrupt(""Approve this change?"")}   # 只有断点
+
+def notification_node(state):
+    if state[""approved""]:
+        send_notification(...)                                # 不重复
+```
+
+第三种把中断和副作用完全隔离，最安全 [5]。
+
+## 顺带一个推论
+
+`interrupt` 之前的 `state` 修改本来也还没提交——节点只能靠 `return` 写状态 [3]，函数没返回就什么都没落盘。所以重跑时读到的还是老状态，不用担心「改了一半」。
+
+真正要盯的是**外部世界**：数据库、邮件、HTTP 请求。这些不受 checkpoint 保护。",0.65625,0.6216518215177992
+中断产生的信息存在什么地方,"['19 中断的检查点与静态断点（91~97 集） > 一、中断后的检查点（91 集） > 1.1 中断信息存了**两份**\n\n| 在哪 | 装了谁 |\n| --- | --- |\n| ⭐ **`StateSnapshot.interrupts`** | **当前超步的**所有**中断（汇总）** |\n| ⭐ **`tasks[i].interrupts`** | **这个**任务自己**的中断** |\n\n**⭐ 单个中断时两份内容一样；并行时才不同：**\n\n```\ntasks[0].interrupts → [中断 A]\ntasks[1].interrupts → [中断 B]\nsnapshot.interrupts → [中断 A, 中断 B]     ← 汇总\n```', '19 中断的检查点与静态断点（91~97 集） > 二、多次恢复时的三个结论（91 集） > 2.1 三个 ID 三次完全一样\n\n```\ncheckpoint_id / task_id / interrupt_id  —— 全都一样\n```\n\n**⭐ 因为从头到尾是**同一个超步、同一次节点执行**，只是 `interrupt` 的 `value` 变了。**\n\n**⭐ 又一次印证：中断不是“每次一个新 ID”，而是**按位置**区分。**', '18 动态中断：HITL 与七种模式（84~90 集） > 五、⭐ 四条使用规范（90 集） > 5.2 不要更改 `interrupt()` 的调用顺序和数量\n\n> **一旦中断恢复前后的断点顺序、数量不完全一致，将会导致语义混乱，程序执行结果无法满足预期。**\n\n**⭐ 因为 resume 值是**按位置**取的（铁律二）。**\n\n```python\n# 原来：[""小黄"", 15, ""许昌""]\nname = interrupt(""姓名"")     # [0]\nage  = interrupt(""年龄"")     # [1]\ncity = interrupt(""城市"")     # [2]\n\n# 改成中间插一个\nname = interrupt(""姓名"")     # [0] ✅\ncity = interrupt(""城市"")     # ⚠️ 取到 [1] = 15（是年龄！）\nage  = interrupt(""年龄"")     # ⚠️ 取到 [2] = ""许昌""\n```\n\n**⭐⭐ 而且不报错 —— 数据“莫名其妙变成别的”。**', '19 中断的检查点与静态断点（91~97 集） > 二、多次恢复时的三个结论（91 集） > 2.2 ⚠️ 检查点更新是**覆盖写入**\n\n> **恢复运行时检查点的更新确实是覆盖写入，历史中断信息不会被保留。**\n\n**⭐⭐ 你恢复一次（给了名字），那个检查点里的中断信息就被**覆盖成第二个中断**（问年龄）了。**\n\n**⭐ 第一个中断的信息（问姓名）**没了**。**', '19 中断的检查点与静态断点（91~97 集） > 一、中断后的检查点（91 集） > 1.2 ⭐⭐ 中断信息挂在**上一个**检查点上\n\n> **当前工作流只有一个节点，所以只有一个真正执行用户定义节点的超步，对应的超步编号为 1。中断时，检查点存储器中记录的最新检查点超步为 0，中断信息只能和这个超步绑定。**\n\n**⭐ 也就是说：节点在**超步 1** 执行时中断了，但**超步 1 没跑完，不会产生新检查点** —— 所以中断信息挂在了 `step=0` 那个检查点上。**\n\n**⭐⭐ 这跟「失败恢复时任务结果回写到派它的检查点」是**同一个道理**：**\n\n| 情况 | 结果记在哪 | 为什么 |\n| --- | --- | --- |\n| **任务成功** | ⭐ **回写到派它的检查点** | 超步没结束，没新检查点 |\n| **中断发生** | ⭐ **记在上一个检查点** | 同上 |\n\n**⭐ 一句话：**超步没跑完，所有“半成品”都记在上一个检查点上。****\n\n---', '19 中断的检查点与静态断点（91~97 集） > 四、静态断点（94~97 集） > 4.3 底层：查在两个阶段\n\n| 参数 | 查在哪 | 查的时候 |\n| --- | --- | --- |\n| **`interrupt_before`** | ⭐ **超步第一阶段** | 任务列表算完、节点还没执行 |\n| **`interrupt_after`** | ⭐ **超步第三阶段** | 任务全跑完、写入已应用、检查点已建 |\n\n**⭐ 触发要同时满足两个条件：**\n\n```\n① 状态跟上次断点记录比，发生了变化\n② 当前超步的任务列表 跟 断点列表 有交集\n```\n\n**⭐ 第 ① 条避免同一个断点反复停。**']","**两个层面：内存里挂在快照的两个字段上，持久化时挂在「上一个」检查点上。**
+
+## 一、快照里存了两份 [1]
+
+| 在哪 | 装了谁 |
+| --- | --- |
+| `StateSnapshot.interrupts` | 当前超步的**所有**中断（汇总） |
+| `tasks[i].interrupts` | **这个任务自己**的中断 |
+
+单个中断时两份内容一样，并行时才不同 [1]：
+
+```
+tasks[0].interrupts → [中断 A]
+tasks[1].interrupts → [中断 B]
+snapshot.interrupts → [中断 A, 中断 B]     ← 汇总
+```
+
+所以取中断信息一般直接读 `snapshot.interrupts` 就够；要区分「是哪个并行分支停的」才去看 `tasks[i]`。
+
+## 二、持久化时挂在上一个检查点 [5]
+
+节点在**超步 1** 执行时中断，但超步 1 没跑完、不产生新检查点，所以中断信息只能绑到 `step=0` 那个检查点上 [5]。
+
+这跟「任务成功时结果回写到派它的检查点」是同一个道理——**超步没跑完，所有半成品都记在上一个检查点上** [5]。
+
+## ⚠️ 三、多次恢复是覆盖写入，历史不保留 [4]
+
+恢复一次（给了名字），那个检查点里的中断信息就被覆盖成第二个中断（问年龄）了，第一个中断的信息没了 [4]。
+
+配套的一个现象：多次恢复时 `checkpoint_id` / `task_id` / `interrupt_id` 三次完全一样，因为从头到尾是同一个超步、同一次节点执行，只是 `interrupt` 的 `value` 变了 [2]。
+
+**实用推论**：想留完整的审批轨迹（谁在什么时候批了什么），别指望 checkpoint，得自己写业务表——这正好接上你之前问的自建表那件事。",0.75,0.5917587905117708
+怎么回看之前每一轮执行完的状态,"['15 查看历史检查点（68~70 集） > 一、两个方法（68 集）\n\n| 方法 | 返回 | 用途 |\n| --- | --- | --- |\n| **`graph.get_state(config)`** | 一个 `StateSnapshot` | 最新；传 `checkpoint_id` 就看指定那个 |\n| **`graph.get_state_history(config)`** | 一组（迭代器） | 整个会话的历史 |\n\n```python\nconfig = {""configurable"": {""thread_id"": ""t1""}}\n\n# 最新的\nsnapshot = graph.get_state(config)\nprint(snapshot)\n\n# 全部历史\nfor s in graph.get_state_history(config):\n    print(s.metadata[""step""], s.values)\n```\n\n**⚠️ `get_state_history` 是**从新到旧**（最新的第一个）—— 这是最容易踩的点。**\n\n---', '19 中断的检查点与静态断点（91~97 集） > 二、多次恢复时的三个结论（91 集） > 2.3 ⚠️⚠️ `resume` 值在 `get_state_history()` 里**看不见**\n\n> **中断恢复时传递的 `resume` 在 `graph.get_state_history()` 时也不可见。**\n\n**⭐⭐ 这条在实战里最关键：**\n\n| 你想做的事 | 能做到吗 |\n| --- | --- |\n| **查“用户审批时填了什么”** | ❌ 历史里查不到 |\n| **审计“谁在什么时候批的”** | ❌ 得自己记 |\n| **看当时问了什么问题** | ⚠️ **被覆盖了，只剩最后一次** |\n\n**⭐⭐ 结论：**要审计、要留痕，必须自己在节点里写日志/写表，别指望检查点。****\n\n**⭐ 记住这句话：**检查点是“当前状态”，不是“日志”。****\n\n---', '15 查看历史检查点（68~70 集）\n\n> **检查点存下来了，怎么读？这篇讲 `get_state` / `get_state_history` 和 `StateSnapshot` 的七个字段。**\n>\n> ⭐ **本文最值钱的是第四节：`tasks.result` 的「回写」机制 —— 它是失败恢复的原理。**\n>\n> ⭐ 标「实测」的部分在 langgraph 1.2.14 上跑过。\n\n---', '06 多轮记忆（手动传历史） > 六、在你项目里怎么改 > ⚠️ 但这里有个坑：`messages` 模式拿不到完整历史\n\n你的 `execute_stream` 用的是 `stream_mode=""messages""`，**它吐的是文字碎片，不是状态**。\n\n**你拿不到更新后的 `messages` 列表。** 所以你需要另想办法拿到它。\n\n三个选择：\n\n| 方案 | 做法 | 缺点 |\n| --- | --- | --- |\n| A | 同时订阅两种模式，用 `updates` 拿状态 | 结构变复杂 |\n| B | `execute_stream` 结束后把最终状态存到 `self.last_messages` | 靠实例变量传值，不干净 |\n| C | 用 `checkpointer`（第 07 篇的内容） | 换方案了 |\n\n**推荐先用 B 跑通概念**，因为你现在要理解的是""历史怎么传""，不是""怎么优雅地拿""。', '15 查看历史检查点（68~70 集） > 六、坑合集\n\n| 坑 | 现象 | 解法 |\n| --- | --- | --- |\n| ⭐ **以为 `get_state_history` 从旧到新** | 拿去 `[0]` 结果是**最新**的 | **它是从新到旧** |\n| **只传 `checkpoint_id`** | 报错 | ⭐ **`thread_id` 必须一起传** |\n| **在 `metadata` 里找 `checkpoint_id`** | 找不到 | ⭐ **在 `.config[""configurable""]` 里** |\n| **以为 `tasks.result` 是「提前算的」** | 理解不了 | ⭐ **是「结果回写」** |\n| **`values` 是空的很奇怪** | 以为数据丢了 | ⭐ **`step=-1` 就是空的（输入还没进状态）** |\n\n---', '16 失败恢复与 Time Travel（71~77 集） > 三、Replay（重放）（74 集）\n\n```python\ngraph.invoke(None, {\n    ""configurable"": {\n        ""thread_id"": ""t1"",\n        ""checkpoint_id"": ""1f1d4403-..."",      # ⭐ 指定历史点\n    }\n})\n```\n\n**3.1 ⚠️⚠️ Replay **不是读缓存，是重跑****\n\n> **Replay 不是简单读取历史缓存，而是重新执行该检查点之后的节点。因此，检查点之后的 LLM 调用、API 请求、工具调用、中断等都会重新触发，最终结果可能和原始结果不同。**\n\n| | Replay |\n| --- | --- |\n| **会花钱吗** | ⭐ **会**（LLM 重新调） |\n| **结果一样吗** | ⚠️ **可能不一样**（温度、外部数据） |\n| **省了什么** | **只省检查点**之前**的节点** |\n\n**⭐⭐ 别以为 Replay 是""白拿历史结果""—— 它省的是前半段，不是全部。**']","**`graph.get_state_history(config)`** —— 返回整个会话的历史快照，一个迭代器 [1]。只看最新一个用 `get_state(config)`。
+
+```python
+config = {""configurable"": {""thread_id"": ""t1""}}
+
+# 最新的
+snapshot = graph.get_state(config)
+
+# 全部历史
+for s in graph.get_state_history(config):
+    print(s.metadata[""step""], s.values)
+```
+[1]
+
+## ⚠️ 顺序是从新到旧
+
+最新的第一个 [1]。这是最容易踩的点——拿去 `[0]` 得到的是**最新**，不是最初 [5]。想按时间正序看就 `reversed(list(...))`。
+
+## 每个快照里能看什么
+
+`values` 就是那一步执行完的状态；`metadata[""step""]` 是第几步 [1]。要定位到具体某个检查点，`checkpoint_id` 在 `.config[""configurable""]` 里，**不在 `metadata` 里** [5]。
+
+```python
+for s in graph.get_state_history(config):
+    cid = s.config[""configurable""][""checkpoint_id""]
+    print(s.metadata[""step""], cid, s.values)
+```
+
+## 两个别误判的现象
+
+- **`step=-1` 的 `values` 是空的**，不是数据丢了——那是输入还没进状态 [5]。
+- **`tasks.result` 不是「提前算好的」**，是结果回写 [5]。这条是失败恢复的原理，笔记第 15 篇第四节专门讲。
+
+## 拿到 checkpoint_id 之后能干什么
+
+指定它就能看那一个快照（`get_state` 传 `checkpoint_id`）[1]，或者从那儿重放 [6]：
+
+```python
+graph.invoke(None, {""configurable"": {""thread_id"": ""t1"", ""checkpoint_id"": ""1f1d4403-...""}})
+```
+
+⚠️ 重放**不是读缓存，是重跑**该检查点之后的节点——LLM 会重新调、会花钱、结果可能不一样，只省了检查点**之前**的部分 [6]。
+
+⚠️ 只传 `checkpoint_id` 会报错，`thread_id` 必须一起传 [5]。
+
+## 一个限制
+
+历史里看不到中断恢复时传的 `resume` 值 [2]。想查「用户审批时填了什么」，历史里查不到，得自己记 [2]。检查点是「当前状态」，不是「日志」[2]。",0.90625,0.6407336696423211
+把一张图嵌进另一张图有几种做法,"['23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集）\n\n| 方式 | 用法 | State | 通信 |\n| --- | --- | --- | --- |\n| **节点函数里调子图** | `subgraph.invoke(...)` | ⭐ **各用各的（隔离）** | ⭐ **手动映射** |\n| ⭐ **子图直接当节点** | `add_node(""x"", compiled_subgraph)` | ⭐ **共用一份** | ⭐ **靠共享字段自动** |', '23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集） > 2.1 判断标准\n\n| 你的子图 | 用哪种 |\n| --- | --- |\n| ⭐ **可复用组件**（换个项目也能用） | **节点里 `invoke`**（只依赖自己的输入输出） |\n| **只服务这个父图** | ⭐ **直接当节点**（少写映射） |', '23 子图：两种嵌入方式与持久化策略（114~121 集）\n\n> **把一张图装进另一张图 —— 两种装法，三种记忆策略。**\n>\n> 8 集：嵌入方式 / 检查点查看 / 持久化三态 / ⭐⭐ **位置槽位机制（实测）**。\n>\n> ⚠️ **本篇覆盖 114~121，122~127 还没看（下篇续）。**\n\n---', '23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集） > 2.3 子图用自己的 State（也能挂）\n\n```python\nclass SubgraphState(TypedDict):\n    raw_text: str          # ⭐ 跟父图同名（能拿到输入）\n    stripped_text: str     # 子图自己加的\n    punctuated_text: str   # 子图自己加的\n```\n\n**⭐ 靠**字段名**匹配：父图有的字段子图必须有，子图多出来的父图不用管。**\n\n---', '23 子图：两种嵌入方式与持久化策略（114~121 集） > 三、⚠️⚠️ 直接调用子图的硬约束（115 集） > 3.3 后果（都不报错）\n\n| 后果 | 表现 |\n| --- | --- |\n| **拓扑画不出来** | `draw_mermaid()` 里看不到子图内部 |\n| ⭐ **检查点看不到子图** | **`checkpoint_ns` 里没有子图那一层** |\n\n**⚠️ 课本还说“当前案例看不到效果，多轮案例才看到差别” —— 单轮时结果是对的，你根本察觉不到，要到多轮才暴露。**\n\n---', '23 子图：两种嵌入方式与持久化策略（114~121 集） > 四、查看子图检查点（117 集） > 4.4 看图要加 `xray=True`\n\n```python\nparent_graph.get_graph(xray=True).draw_mermaid_png()\n#                           ↑ ⭐ 不加就看不到子图内部\n```\n\n**⚠️ `draw_mermaid_png()` 要调外部服务渲染，国内可能超时 —— 画不出来就先用 `draw_mermaid()` 拿字符串。**\n\n---']","**两种** [1]：
+
+| 方式 | 用法 | State | 通信 |
+| --- | --- | --- | --- |
+| 节点函数里调子图 | `subgraph.invoke(...)` | ⭐ 各用各的（隔离） | ⭐ 手动映射 |
+| ⭐ 子图直接当节点 | `add_node(""x"", compiled_subgraph)` | ⭐ 共用一份 | ⭐ 靠共享字段自动 |
+
+## 代码形状
+
+```python
+# 方式一：包一层，自己搬字段
+def call_sub(state: ParentState):
+    out = subgraph.invoke({""raw_text"": state[""raw_text""]})
+    return {""final"": out[""punctuated_text""]}      # 手动映射回来
+
+builder.add_node(""sub"", call_sub)
+
+# 方式二：编译好的子图直接塞进去
+builder.add_node(""sub"", subgraph)                 # 少写映射
+```
+
+## 怎么选 [2]
+
+| 你的子图 | 用哪种 |
+| --- | --- |
+| ⭐ 可复用组件（换个项目也能用） | 节点里 `invoke`（只依赖自己的输入输出） |
+| 只服务这个父图 | ⭐ 直接当节点（少写映射） |
+
+方式二靠**字段名**匹配：父图有的字段子图必须有，子图多出来的父图不用管 [4]。
+
+```python
+class SubgraphState(TypedDict):
+    raw_text: str          # ⭐ 跟父图同名（能拿到输入）
+    stripped_text: str     # 子图自己加的
+    punctuated_text: str
+```
+
+## ⚠️ 方式一的两个后果，都不报错 [5]
+
+| 后果 | 表现 |
+| --- | --- |
+| 拓扑画不出来 | `draw_mermaid()` 里看不到子图内部 |
+| ⭐ 检查点看不到子图 | `checkpoint_ns` 里没有子图那一层 |
+
+课本说「当前案例看不到效果，多轮案例才看到差别」——单轮时结果是对的，你根本察觉不到，要到多轮才暴露 [5]。
+
+## 看图记得加 xray
+
+```python
+parent_graph.get_graph(xray=True).draw_mermaid_png()   # 不加看不到子图内部
+```
+[6]
+
+`draw_mermaid_png()` 要调外部服务渲染，国内可能超时，画不出来先用 `draw_mermaid()` 拿字符串 [6]。
+
+---
+
+持久化那块你笔记标着「三种记忆策略」[3]，但正文没在这次检索到的片段里，我不确定具体是哪三种，别照我猜的写。要展开持久化就翻 118~121 集那节。",0.84375,0.5265205224507163
+执行到一半失败了，从哪继续,"['19 中断的检查点与静态断点（91~97 集） > 三、并行中断的检查点（92~93 集） > 3.2 ⭐⭐ 同一超步部分任务中断（93 集）\n\n```python\ndef node_a(state):\n    username = interrupt(""请输入您的姓名"")     # 中断\n    return {""username"": username}\n\ndef node_b(state):\n    age = 12                                  # 不中断，直接完成\n    return {""age"": age}\n```\n\n| 位置 | 内容 |\n| --- | --- |\n| `tasks[0].interrupts` | `[问姓名]` |\n| `tasks[1].interrupts` | `()` |\n| ⭐ `tasks[1].result` | `{\'age\': 12}` ← **`node_b` 已完成** |\n\n**⭐⭐ 这跟失败恢复的 `pending_writes` 是同一个机制：**\n\n> **如果某个超步中有多个并行任务，其中一部分成功、另一部分失败，那么已经成功完成的任务结果会作为 `pending_writes` 被保存。恢复运行时，已经成功完成的任务不会重复执行。**\n\n| 情况 | `node_b` 的结果', '16 失败恢复与 Time Travel（71~77 集） > 一、失败恢复（71~73 集） > 1.1 两种失败，两种处理\n\n| 失败原因 | 怎么办 |\n| --- | --- |\n| ⭐ **外部偶发**（网络波动、密钥过期、第三方服务挂） | **修好外部问题，直接重试** |\n| **程序 BUG** | **先改代码，再基于历史检查点恢复** |', '16 失败恢复与 Time Travel（71~77 集） > 一、失败恢复（71~73 集） > 1.4 ⚠️ 演示里的关键现象\n\n**72 集用 `router.randint(0, 1)` 让某个并行节点随机失败，跑完看：**\n\n```\nnode_poem  ✅ 成功（结果已保存）\nnode_joke  ❌ 失败\n```\n\n**恢复运行时（`invoke(None, ...)`）：**\n\n**⭐ 日志里只有 `node_joke` 在跑，`node_poem` 一次都没出现。**\n\n**这就是「已完成的不重复执行」。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 一、什么是可恢复执行（56 集）\n\n**在工作流、Agent、任务编排系统里，`durable execution`（可恢复执行）指的是：**\n\n> **把一次任务执行过程中的关键进度、状态、结果保存到可靠存储中，使任务可以在**中断、失败、等待外部输入**后继续执行。**\n\n**⭐ 它解决的是「执行过程能否恢复」的问题。**', '19 中断的检查点与静态断点（91~97 集） > 五、⚠️ 坑合集\n\n| 坑 | 现象 | 解法 |\n| --- | --- | --- |\n| ⭐ **以为检查点是日志** | **查不到历史中断、查不到 resume 值** | ⭐ **审计要自己落库** |\n| **以为 `interrupt_id` 每次不同** | 三次恢复 ID 一样，困惑 | **它是按位置区分的** |\n| ⭐ **调用时设了断点，恢复时忘了传** | **一路跑完不再停** | **每次 `invoke` 都带** |\n| **以为 `after=[""node_a""]` 是节点级** | **并行图里等了整个超步** | **静态断点是超步级** |\n| **想在并行图里只停一个节点** | 做不到 | ⭐ **用 `interrupt()`** |\n\n---', '18 动态中断：HITL 与七种模式（84~90 集） > 六、⚠️ 坑合集\n\n| 坑 | 现象 | 解法 |\n| --- | --- | --- |\n| ⭐ **`try/except` 包了 `interrupt()`** | **图不停、不报错** | **只包业务代码** |\n| ⭐ **改了断点顺序/数量** | **数据错位，不报错** | **别改；要改就重置会话** |\n| **条件断点** | **数量不定 → 错位** | **拆成多个节点** |\n| **传函数/类实例给 `interrupt()`** | **`TypeError: not msgpack serializable`** | **只传基本类型** |\n| **断点前写了 `insert`** | **重跑后重复记录** | **换 `upsert` 或挪到断点后** |\n| **没配 `checkpointer`** | **中断后无法恢复** | **三要素齐全** |\n\n---']","**从失败的那个超步继续，已经成功的节点不重跑。** 恢复用 `invoke(None, config)`——第一个参数传 `None` 表示「不给新输入，接着上次跑」[3]。
+
+```python
+config = {""configurable"": {""thread_id"": ""t1""}}
+
+try:
+    graph.invoke({""topic"": ""猫""}, config)
+except Exception:
+    ...                      # 修外部问题 / 改代码
+
+graph.invoke(None, config)   # ⭐ 从断的地方接着跑
+```
+
+## 靠什么记住「谁已经跑完了」
+
+`pending_writes`。同一超步里一部分任务成功、另一部分失败，成功那些的结果会作为 `pending_writes` 存下来，恢复时不重复执行 [1]。
+
+笔记里的实测：`node_poem` ✅、`node_joke` ❌，恢复时日志里**只有 `node_joke` 在跑**，`node_poem` 一次都没出现 [3]。
+
+⚠️ 但「不重跑」的粒度是**节点**。失败的那个节点自己是从头重跑的，不是从抛异常那一行接着走——所以它里面的副作用要幂等。
+
+## 先分清是哪种失败 [2]
+
+| 失败原因 | 怎么办 |
+| --- | --- |
+| 外部偶发（网络波动、密钥过期、第三方挂） | 修好外部问题，**直接重试** |
+| 程序 BUG | **先改代码**，再基于历史检查点恢复 |
+
+第二种不能原地 `invoke(None)`——代码没改，跑一遍还是同样的错。得挑一个 BUG 引入之前的检查点，带 `checkpoint_id` 重放。
+
+## 两个前提
+
+- **必须配 checkpointer**，否则失败后什么都没存，无从恢复。
+- **`thread_id` 要一致**，换了就是另一条会话，找不到原来的进度。
+
+## 顺带划清界限
+
+`invoke(None, config)` 是「接着往下跑」；带 `checkpoint_id` 是「回到过去某点重跑」。前者省钱，后者会重新调 LLM。你现在这个场景用前者。",0.5862068965517241,0.591771011923
+invoke 和流式是什么关系,"['22 流式执行（107~113 集） > 一、流式是什么（107 集） > 1.1 ⭐ `invoke` 就是流式的汇总\n\n> **`invoke` 会在内部消费 `stream`，并把流式执行结果汇总为最终返回值。**\n\n**⭐⭐ 所以流式和非流式**结果完全一样**，只是流式让你能边跑边看。**\n\n---', '22 流式执行（107~113 集） > 一、流式是什么（107 集）\n\n> **流式执行，是指程序在任务尚未全部完成时，就将执行过程中已经产生的中间结果、状态变化或事件持续输出给调用方，而不是等待整个任务结束后一次性返回最终结果。**\n>\n> **简而言之：边执行、边产生事件、边向调用方返回结果。**\n\n| | 非流式 `invoke` | 流式 `stream` |\n| --- | --- | --- |\n| **等待** | 全跑完才返回 | 每产生一点就返回 |\n| **体验** | 等 10 秒，白屏 | ⭐ 0.3 秒就看到第一个字 |', '22 流式执行（107~113 集） > 九、自测题\n\n1. ⭐ `invoke` 和 `stream` 什么关系？\n2. ⭐ `stream` 和 `astream` 的区别？FastAPI 里用哪个？\n3. ⭐ `v1` 和 `v2` 输出格式差在哪？`v2` 有几个字段？\n4. ⭐ 为什么 `stream_mode` 要传列表？\n5. ⭐⭐ 想实现打字机效果用哪个 `stream_mode`？\n6. ⭐ 想显示“正在查询天气…”用哪个模式？怎么写？\n7. ⭐ 节点里和工具里发自定义事件，分别用哪个 Runtime？\n8. ⭐ `astream_events` 和 `stream` 的本质区别是什么？\n9. ⭐ `on_<type>_<phase>` 里 phase 有哪四种？\n10. ⭐⭐ `v3` 的投影为什么可以同时消费、互不干扰？', '08 Chain 的基础使用 > 六、`invoke` vs `stream`\n\n| | **`invoke`** | **`stream`** |\n| --- | --- | --- |\n| 执行方式 | **阻塞**（等全部算完）| **流式**（边算边返回）|\n| 返回 | **一个完整结果**（`AIMessage`）| **一堆小块**（一个个 chunk）|\n| 怎么取 | `res.content` | `for chunk in ...: chunk.content` |\n| 用在哪 | 要完整结果 | **""打字机效果""**（聊天界面常用）|\n\n> ⚠️ **别把两种的写法搞混**：\n> - `res = chain.invoke(...)` → `res.content`\n> - `for chunk in chain.stream(...)` → `chunk.content`\n\n---', '22 流式执行（107~113 集） > 九、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **`invoke` 内部消费 `stream` 再汇总** |\n| 2 | **同步/异步；FastAPI 用 `astream`** |\n| 3 | ⭐ **`v2` 统一字典，**四个字段**（多一个 `interrupts`）** |\n| 4 | ⭐ **固定成 `(mode, data)` 元组，形态统一** |\n| 5 | ⭐ **`messages`** |\n| 6 | ⭐ **`custom`**，用 `stream_writer(...)` |\n| 7 | **节点 `Runtime` / 工具 `ToolRuntime`** |\n| 8 | ⭐ **`stream` 给数据，`astream_events` 给事件（生命周期/父子关系）** |\n| 9 | **`_start` / `_stream` / `_end` / `_error`** |\n| 10 | ⭐ **router 分发而不是消耗，各路 transformer 各取所需** |', '22 流式执行（107~113 集） > 六、`astream_events`（113 集） > 6.1 基础：`Runnable` 是统一协议\n\n> **`Runnable` 是 LangChain 与 LangGraph 生态的统一可执行对象协议，统一了模型、工具、Agent、节点和编译图等组件的调用方式。**\n\n| 方法 | 干什么 |\n| --- | --- |\n| `invoke()` / `ainvoke()` | 一次拿全结果 |\n| `stream()` / `astream()` | 流式拿数据 |\n| ⭐ **`astream_events()`** | ⭐ **拿**事件**（不是数据）** |\n| `batch()` | 批量 |\n\n**⭐⭐ 关键区别：`stream` 给你“数据”，`astream_events` 给你“事件”（谁开始了、谁结束了、父子关系）。**']","**`invoke` 就是流式的汇总**——它在内部消费 `stream`，把流式结果攒成最终返回值 [1]。
+
+所以流式和非流式**结果完全一样**，只是流式让你能边跑边看 [1]。
+
+| | 非流式 `invoke` | 流式 `stream` |
+| --- | --- | --- |
+| 等待 | 全跑完才返回 | 每产生一点就返回 |
+| 体验 | 等 10 秒，白屏 | ⭐ 0.3 秒就看到第一个字 [2] |
+| 返回 | 一个完整结果 | 一堆 chunk [4] |
+| 怎么取 | `res.content` | `for chunk in ...: chunk.content` [4] |
+
+```python
+res = chain.invoke({""input"": ""你好""})
+print(res.content)                      # 一次性拿全
+
+for chunk in chain.stream({""input"": ""你好""}):
+    print(chunk.content, end="""", flush=True)   # 打字机效果
+```
+
+⚠️ 别把两种写法搞混：`invoke` 的结果直接 `.content`，`stream` 必须先 `for` 再 `.content` [4]。
+
+## 一个推论
+
+既然 `invoke` 底层走的就是流式，那**流式不是额外功能，是默认执行方式**——你不用它只是把中间过程藏起来了。这也解释了为什么 `stream_mode` 能同时传多个模式：底层本来就在持续产生事件，只是选择往外投哪几种。
+
+FastAPI 里用 `astream`（异步版）[5]。",0.92,0.7514361214243099
+子图要不要单独开一个节点,"['24 子图：独立节点、命名空间与流式（122~127 集） > 一、为什么推荐「独立节点」（122 集） > 1.2 ⭐ 官方推荐：每个子图独立节点\n\n> **为每个子图准备独立的父图节点，这样它们的命名空间是各自的节点名，完全独立。**\n\n```python\nbuilder.add_node(""call_fruit_subgraph"", fruit_subgraph)\nbuilder.add_node(""call_vegetable_subgraph"", vegetable_subgraph)\n```\n\n**⭐⭐ 三个好处：**\n\n| 好处 | 说明 |\n| --- | --- |\n| ⭐ **命名空间稳定** | **用节点名，不靠调用序号** |\n| ⭐ **可以并行** | **两个节点从 `START` 分开跑（循环调用只能串行）** |\n| **互不干扰** | **历史天然隔离** |\n\n**⭐ 实测结果（课本）：**\n\n```\n第一次：{\'fruit\': \'桑葚\', \'vegetable\': \'西兰苔\', \'fruit_introduction\': \'桑葚是...\', \'vegetable_introduction\': \'西兰苔是...\'}\n第二次：{\'fruit\': \'香蕉\', \'vegetable\': \'西兰花\', \'fruit_introduction\': \'', '23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集）\n\n| 方式 | 用法 | State | 通信 |\n| --- | --- | --- | --- |\n| **节点函数里调子图** | `subgraph.invoke(...)` | ⭐ **各用各的（隔离）** | ⭐ **手动映射** |\n| ⭐ **子图直接当节点** | `add_node(""x"", compiled_subgraph)` | ⭐ **共用一份** | ⭐ **靠共享字段自动** |', '24 子图：独立节点、命名空间与流式（122~127 集） > 六、⭐ 选型决策（一张表收口）\n\n| 你的子图 | 用哪种策略 | 怎么挂 |\n| --- | --- | --- |\n| ⭐ **纯计算**（切文本、格式化） | **`checkpointer=False`** | 独立节点 |\n| ⭐ **一次性的 AI 任务**（调模型但不记忆） | **默认（`None`）** | 独立节点 |\n| ⭐ **多轮对话的子 Agent** | ⭐ **`checkpointer=True`** | ⭐ **独立节点**（每次运行调一次） |\n| **要中断等人** | `None` 或 `True` | 独立节点 |\n| ⚠️ **一个节点里循环调** | **默认（`None`）** | ⚠️ **别用 `Per-thread`** |\n\n**⭐⭐ 三条铁律：**\n\n**① 每个子图**一个独立节点**（命名空间靠节点名，稳定）**\n\n**② 同一节点里循环调子图 → **用默认 `None`****（`Per-thread` 会错位）**\n\n**③ 纯计算的子图 → `checkpointer=False`**（省存储）**\n\n---', '23 子图：两种嵌入方式与持久化策略（114~121 集） > 一、子图是什么\n\n> **状态图节点中调用另外的状态图，或直接将另外的状态图作为其节点，则后者为子图。**\n\n**⚠️ 命名禁忌：节点名**避开 Mermaid 关键字**，否则拓扑渲染会失败：**\n\n```\nsubgraph / end / graph / flowchart / classDef\n```\n\n**⭐ 图能跑，但 `draw_mermaid()` 出来的图是错的 —— 又一个静默失效。**\n\n---', '24 子图：独立节点、命名空间与流式（122~127 集） > 一、为什么推荐「独立节点」（122 集） > 1.1 同一节点调多个子图的隐患\n\n```python\ndef my_node(state):\n    r1 = fruit_subgraph.invoke({...})        # 水果\n    r2 = vegetable_subgraph.invoke({...})    # 蔬菜\n```\n\n**⭐ 课本原话：**\n\n> **本例在同一个节点中多次调用不同子图，通过专有状态保证了水果一定发给 `fruit_subgraph`，蔬菜一定发给 `vegetable_subgraph`，一定程度上可以确保不同子图的检查点历史互不干扰。**\n>\n> ⚠️ **但这种靠调用顺序区分的方式不够稳健 —— 如果调用顺序变化，检查点历史也会错乱。**\n\n**⭐⭐ 课本自己承认了这个隐患。**', '24 子图：独立节点、命名空间与流式（122~127 集） > 五、子图动态路由（127 集，⚠️ 选学） > 5.1 子图跳回父图\n\n```python\nreturn Command(\n    update={""fruits"": fruits, ""vegetables"": vegetables},\n    goto=""router_node"",          # ⭐ 跳到父图的节点\n    graph=Command.PARENT         # ⭐ 关键：表示跳到父图\n)\n```']","**要。官方推荐：每个子图配一个独立的父图节点** [1]。
+
+```python
+builder.add_node(""call_fruit_subgraph"", fruit_subgraph)
+builder.add_node(""call_vegetable_subgraph"", vegetable_subgraph)
+```
+
+## 三个好处 [1]
+
+| 好处 | 说明 |
+| --- | --- |
+| ⭐ 命名空间稳定 | 用节点名，不靠调用序号 |
+| ⭐ 可以并行 | 两个节点从 `START` 分开跑（循环调用只能串行） |
+| 互不干扰 | 历史天然隔离 |
+
+## 反面写法：一个节点里连着调 [5]
+
+```python
+def my_node(state):
+    r1 = fruit_subgraph.invoke({...})        # 水果
+    r2 = vegetable_subgraph.invoke({...})    # 蔬菜
+```
+
+课本自己承认了隐患：靠专有状态能保证水果发给水果子图、蔬菜发给蔬菜子图，一定程度隔离了历史，**但靠调用顺序区分不够稳健——顺序一变，检查点历史就错乱** [5]。
+
+而且这种写法只能串行，两个子图没法同时跑 [1]。
+
+## 独立节点 + 持久化怎么配 [3]
+
+| 你的子图 | checkpointer |
+| --- | --- |
+| ⭐ 纯计算（切文本、格式化） | `False`（省存储） |
+| ⭐ 一次性 AI 任务（调模型但不记忆） | 默认 `None` |
+| ⭐ 多轮对话的子 Agent | `True` |
+| 要中断等人 | `None` 或 `True` |
+
+⚠️ 唯一的例外：**同一节点里循环调子图 → 必须用默认 `None`**，`Per-thread` 会错位 [3]。这也是为什么循环调用要尽量避免。
+
+## 实测确认 [1]
+
+两次运行，水果和蔬菜子图各自保留独立历史，没有互相串：
+
+```
+第一次：{'fruit': '桑葚', 'vegetable': '西兰苔', ...}
+第二次：{'fruit': '香蕉', 'vegetable': '西兰花', ...}
+```
+
+---
+
+顺带一个命名禁忌：节点名避开 Mermaid 关键字（`subgraph` / `end` / `graph` / `flowchart` / `classDef`），否则图能跑但 `draw_mermaid()` 出来是错的——又一个静默失效。",0.9615384615384616,0.6930534554496013
+余弦相似度为什么要先归一化,"['03 余弦相似度算法 > 二、为什么必须""撇掉长度""\n\n**先看一个现象（图上的例子）：**\n\n| 向量 | 关系 |\n| --- | --- |\n| `[0.5, 0.5]` | 方向一 |\n| `[0.7, 0.7]` | **方向一样，但它更长** |\n\n> ⭐ **这两个在语义上应该算""很像""** —— **可""长度""在语义匹配里毫无意义。**\n\n**为什么长度没意义？**\n\n- 向量的长度受**文本长短、用词强度**等影响\n- 而我们要比的是""**意思像不像**"" —— **不是""谁说得更多""**\n\n> ⭐ 所以余弦相似度**只算夹角，不算长度** —— 这一步叫**""归一化掉长度""**。\n\n⚠️ **3 维以上人脑就想象不出来了**（1536 维更别提），**但算的道理完全一样** —— 只是一堆数字在做同样的乘加。\n\n---', '03 余弦相似度算法 > 一、一句话结论\n\n> **余弦相似度 = 只看两个向量""方向""像不像，不看它们""多长""。**\n\n- **方向越一致 → 夹角越小 → 越相似**（值越接近 1）\n- ⭐ 它**主动撇掉""长度""的影响** —— 这是它跟""欧氏距离""等其他算法的最大不同\n\n---', '03 余弦相似度算法 > 六、总结\n\n> **余弦相似度 = 点积 ÷（模长 × 模长），只比""方向""不比""长度""。结果在 -1 ~ 1 之间，越接近 1 两段文本语义越相近。**\n> **它就是 RAG 检索时""挑出最相关资料""背后的那把尺子。**', '03 余弦相似度算法 > 三、三个零件（公式拆开看） > ② 模长（分母）—— ""一个向量自己的长度""\n\n```\n||vec|| = √(vec[0]² + vec[1]² + ... + vec[n]²)\n```\n\n**图上例子**：A 的模长 = `√(0.5×0.5 + 0.5×0.5)` ≈ **0.707**', '03 余弦相似度算法 > 三、三个零件（公式拆开看） > ③ 合起来\n\n```\n                点积              A·B\ncos(A, B) = ─────────────  = ──────────────\n             两个模长相乘        |A| × |B|\n```\n\n> ⭐ **分子是""两个一起算出来的""（点积），分母是""各自长度乘起来""** ——\n> **一除，长度就被约掉了，只剩方向。**\n\n---', '03 余弦相似度算法 > 这一章出现的新东西\n\n| 名字 | 是什么 | 用在哪 |\n| --- | --- | --- |\n| **余弦相似度** | 衡量两个向量""**方向**""像不像的算法 | 判断两段文本语义是否相近 |\n| **点积（Dot Product）** | 两个向量**同维度乘积之和** | 公式的**分子** |\n| **模长（Length / Norm）** | 一个向量的**长度**（平方和开根号） | 公式的**分母** |\n| **余弦值** | 点积 ÷（模长 × 模长），范围 **-1 ~ 1** | 越接近 1 越像 |\n\n---']","**因为长度在语义匹配里毫无意义，只有方向才代表「意思像不像」** [1]。
+
+你笔记里的例子：`[0.5, 0.5]` 和 `[0.7, 0.7]` 方向一样，后者更长——这两个语义上应该算「很像」[1]。长度受文本长短、用词强度影响，而我们要比的是意思，不是「谁说得更多」[1]。
+
+## 归一化就是公式里那一除
+
+```
+                点积              A·B
+cos(A, B) = ─────────────  = ──────────────
+             两个模长相乘        |A| × |B|
+```
+
+分子是「两个一起算出来的」，分母是「各自长度乘起来」——**一除，长度就被约掉了，只剩方向** [5]。
+
+所以严格说，余弦相似度**不需要你先做一步归一化预处理**，除模长这个动作本身就完成了归一化。这也是它跟欧氏距离最大的不同：主动撇掉长度 [2]。
+
+## 那为什么工程上还真会先归一化
+
+这段是通用知识，不是笔记里的：
+
+如果向量已经归一化成单位长度（模长 = 1），分母就是 1×1，**余弦相似度退化成纯点积**。点积比「点积 + 两次开根号 + 除法」快得多，检索时要算几百万次，这个差别很实在。
+
+所以向量库常见做法是：**写入时归一化一次，查询时只算点积**。数学上等价，省的是每次查询的重复计算。
+
+⚠️ 前提是真的归一化过。如果库里存的是原始向量，你却用点积当相似度，长向量会天然占便宜——那就把笔记里说的「长度毫无意义」这条给破坏掉了。
+
+## 结果范围
+
+-1 ~ 1，越接近 1 语义越近 [3]。3 维以上人脑想象不出来，1536 维更别提，但算的道理完全一样，只是一堆数字在做同样的乘加 [1]。",0.631578947368421,0.898251206504282
+稠密向量和稀疏向量各自适合什么场景,"['07 稠密向量与稀疏向量 > 一、定义\n\n| | 稠密向量（Dense） | 稀疏向量（Sparse） |\n| --- | --- | --- |\n| 一句话 | ⭐ **大多数维度都有值**，用多维浮点数表示**文本语义** | ⭐ **大多数维度都是零**，非零位置表示**关键词权重** |\n| 干什么用 | **语义检索**（意思像就行） | **关键词匹配**（一个字都不能差） |\n| 存哪个类型 | `FLOAT_VECTOR` | `SPARSE_FLOAT_VECTOR` |\n\n⭐ **最直观的区别：**\n\n```python\n稠密：[0.12, -0.48, 0.07, 0.63, -0.21, 0.19, ...]      # 几乎每个数都不是 0\n稀疏：[0, 0, 0, 1.2, 2.0, 0.8, 0, 0.6, 0, 0, ...]      # 大部分是 0\n```\n\n---', '07 稠密向量与稀疏向量 > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **非零维度的多少**：稠密几乎都非零，稀疏大部分为 0 |\n| 2 | ⭐ **词语 → 固定位置编号的对照表**；没有它，稀疏向量无法定位 |\n| 3 | 稠密表达的是**语义**（""电脑""和""笔记本""在向量空间里挨得近）；稀疏只认**词本身**，词不重合就是 0 |\n| 4 | ⭐ **专业词/型号/人名**（如""甲状腺髓样癌"" vs ""乳头状癌""）—— 语义太近，稠密分不出来 |\n| 5 | ⭐ **同位置相乘再相加（点积）**，两边都有值才贡献分数 |\n| 6 | 统计式数词频（快、便宜）；学习式靠神经网络（能扩展词项、带语义，但贵） |\n| 7 | ⭐ **两者死穴互补**：稠密强在意思像，稀疏强在一字不差 |\n\n---', '07 稠密向量与稀疏向量 > 四、对比表（幻灯片原表）\n\n| 对比项 | 稠密向量 | 稀疏向量 |\n| --- | --- | --- |\n| **特点** | 大多数维度非零 | 多数维度为零 |\n| **维度含义** | **语义特征** | **词条位置及权重** |\n| **优点** | 基于**语义相关性**检索 | 基于**关键词、专业名称**检索 |\n\n---', '07 稠密向量与稀疏向量 > 七、自测题\n\n1. 稠密向量和稀疏向量，最直观的区别是什么？\n2. 稀疏向量的""词表""是什么？为什么需要它？\n3. ⭐ 为什么稠密向量能容忍错别字，而稀疏向量不能？\n4. ⚠️ 什么场景下稠密向量会翻车？举一个例子。\n5. 稀疏向量的分数怎么算？原理是什么？\n6. TF-IDF/BM25 和 BGE-M3/SPLADE 的区别是什么？\n7. ⭐ 为什么需要混合检索？', '07 稠密向量与稀疏向量\n\n> **这一卡解决什么问题**：同样一段话，为什么有时候""换个说法也能搜到""，有时候""错一个字就搜不到""？\n>\n> **因为背后用的是两种完全不同的向量 —— 稠密和稀疏。它们的死穴正好互补。**\n>\n> 来源：黑马 62 集。\n\n---', '07 稠密向量与稀疏向量 > 八、已问清 / 还没搞清\n\n**✅ 已确认（来自 62 集幻灯片）**\n\n- [x] 稠密 = 语义、大多数维度非零；稀疏 = 关键词、多数维度为零\n- [x] 稠密能处理同义替换、错别字；但专业词会翻车\n- [x] 稀疏靠""词表 → 位置 → 权重""，用点积打分\n- [x] 权重两种来源：TF-IDF/BM25（统计） vs BGE-M3/SPLADE（学习）\n- [x] 混合检索 = 两路并行 → 融合重排\n\n**⬜ 还没搞清**']","**稠密管「意思像就行」，稀疏管「一个字都不能差」** [1]。两者死穴正好互补 [2]。
+
+| | 稠密（Dense） | 稀疏（Sparse） |
+| --- | --- | --- |
+| 擅长 | ⭐ 语义检索 [1] | ⭐ 关键词、专业名称检索 [3] |
+| 维度含义 | 语义特征 | 词条位置及权重 [3] |
+| 存储类型 | `FLOAT_VECTOR` | `SPARSE_FLOAT_VECTOR` [1] |
+
+## 稠密适合
+
+- **同义替换**：搜「电脑」能召回「笔记本」——它们在向量空间里挨得近 [2]
+- **错别字容忍**：意思没变，向量就没怎么动 [6]
+- 用户口语化提问、说法五花八门的场景
+
+## 稀疏适合
+
+- **专业词 / 型号 / 人名**：只认词本身，词不重合就是 0 [2]
+- 精确匹配需求：错误码、法条编号、SKU
+
+## ⚠️ 稠密什么时候翻车
+
+笔记里的例子：**「甲状腺髓样癌」vs「乳头状癌」**——语义太近，稠密分不出来 [2]。
+
+这类词的特点是：在语义空间里几乎重叠（都是甲状腺癌），但临床上是完全不同的诊断。这时候必须靠稀疏把词本身咬住。型号（iPhone 15 vs 16）、人名同理。
+
+## 所以生产上用混合检索
+
+两路并行 → 融合重排 [6]。不是二选一，是让各自的强项补对方的洞。
+
+## 稀疏的权重从哪来
+
+两种路子 [6]：
+
+| | 代表 | 特点 |
+| --- | --- | --- |
+| 统计式 | TF-IDF / BM25 | 数词频，快、便宜 [2] |
+| 学习式 | BGE-M3 / SPLADE | 神经网络，能扩展词项、带语义，但贵 [2] |
+
+打分方式是**同位置相乘再相加（点积）**，两边都有值才贡献分数 [2]——这就是为什么词不重合直接 0。
+
+⚠️ 稀疏依赖「词表」：词语 → 固定位置编号的对照表，没有它无法定位 [2]。所以换模型/换词表，旧的稀疏向量就废了。",0.8611111111111112,0.8091219019192772
+两路检索的结果怎么合并,"['11 混合检索：加权融合与 RRF（67~68 集）\n\n> **这两集干一件事**：稠密、稀疏两路都搜出来了，**怎么合成一个排名**。\n>\n> 67 集讲加权融合（18 分钟），68 集讲 RRF（6 分钟）—— **68 集虽短，但结论更重要。**\n>\n> ⭐ 本机实测，同一份数据、同样两路检索，**两种融合结果完全不同**。\n\n---', '07 稠密向量与稀疏向量 > 五、⭐ 为什么要两个一起用：混合检索\n\n```\n用户提问\n   ├──→ 稠密向量检索 ──┐\n   │                    ├──→ 融合重排 → 结果\n   └──→ 稀疏向量检索 ──┘\n```\n\n**因为两者的死穴正好互补：**\n\n| 场景 | 稠密 | 稀疏 |\n| --- | --- | --- |\n| ""电脑启动不了"" 问 ""笔记本开不了机"" | ✅ 能 | ❌ 词不重合 |\n| ""甲状腺髓样癌"" 精确找型号/病名 | ⚠️ 可能错 | ✅ 一词不差 |\n\n⭐ **两路都跑一遍，再把结果合并打分 —— 这叫""混合检索（Hybrid Search）""。** 后面「检索质量」那一篇会细讲怎么融合。\n\n---', '11 混合检索：加权融合与 RRF（67~68 集） > 三、68 集：RRF 融合（⭐ 重点） > ⭐⭐ 关键对比\n\n| 做法 | 结果（id） |\n| --- | --- |\n| 加权融合 0.7 : 0.3 | **2, 16, 1** |\n| RRF(60) | **2, 8, 11** |\n\n**RRF 把 `id=8`「三、RAG 场景的常见指标」顶上来了** —— 因为它在稀疏检索里排第一（搜""评估指标怎么定""，关键词完全对上），**加权融合被 0.7 的稠密权重压住了。**\n\n⭐ **同样是""两路检索 + 融合""，换个融合方式，结果完全不同。这不是细节差别。**\n\n---', '11 混合检索：加权融合与 RRF（67~68 集）\n\n**六、这一集的坑**\n\n| 坑 | 现象 | 解法 |\n| --- | --- | --- |\n| **两路 `limit` 给太小** | 融合后没好结果 | 每路至少 10~20 |\n| **`param` 里的 `metric_type` 写错** | 报错或结果离谱 | 跟索引一致：dense `COSINE`、sparse `BM25` |\n| **拿 RRF 分数跟相似度比** | 判断错 | RRF 分数是排名倒数，不是相关性 |\n| **加权融合的权重乱设** | 结果被一边主导 | 有评估集再调，否则用 RRF |\n\n---\n\n**七、下一篇**\n\n**12 重排：Reranker 精排（69 集）** —— 融合完之后，前几条到底该是谁。', '11 混合检索：加权融合与 RRF（67~68 集） > 一、先看清位置：这是三层里的第②层\n\n```\n① 粗排：稠密检索 + 稀疏检索     （两路各召回一批）\n        ↓\n② 融合：加权融合 或 RRF          ← 本卡讲这个，二选一\n        ↓\n③ 精排：Reranker 模型            ← 12 篇讲，可选\n```\n\n⭐ **加权融合和 RRF 是二选一，不是都要。**\n\n---', '10 稠密与稀疏检索实战（66 集） > 三、⚠️ 两种分数不能比大小\n\n| | 稠密 | 稀疏 |\n| --- | --- | --- |\n| 分数含义 | 余弦相似度 | BM25 点积 |\n| 范围 | **0 ~ 1** | **无上限** |\n| 实测值 | 1.0000 / 0.7923 | 2.2639 / 1.5120 |\n\n**你没法直接说""2.26 比 1.00 更相关""** —— 两个量纲根本不同。\n\n⭐ **这就是为什么需要""混合检索""** —— 两路结果怎么合并成一个排名，是下一篇（11）的事。\n\n---']","**两种，二选一，不是都要** [5]：加权融合（按分数）和 RRF（按排名）。
+
+先看清位置——融合是三层里的第②层 [5]：
+
+```
+① 粗排：稠密检索 + 稀疏检索     （两路各召回一批）
+        ↓
+② 融合：加权融合 或 RRF          ← 二选一
+        ↓
+③ 精排：Reranker 模型            （可选）
+```
+
+## 为什么不能直接把分数加起来
+
+两路量纲根本不同 [6]：
+
+| | 稠密 | 稀疏 |
+| --- | --- | --- |
+| 分数含义 | 余弦相似度 | BM25 点积 |
+| 范围 | **0 ~ 1** | **无上限** |
+| 实测值 | 1.0000 / 0.7923 | 2.2639 / 1.5120 |
+
+你没法说「2.26 比 1.00 更相关」[6]。
+
+## 加权融合
+
+给两路各配一个权重，加权求和。问题是**权重很难调对**——你笔记实测 0.7 : 0.3 时，稀疏那路排第一的结果被稠密权重压住了 [3]。
+
+## RRF
+
+不看分数，只看**排名**。每条结果的得分是它在各路里排名的倒数之和，排名越靠前贡献越大。笔记里的坑说得很直白：RRF 分数是排名倒数，不是相关性，别拿它跟相似度比大小 [4]。
+
+好处是不用管量纲、不用调权重。
+
+## ⭐ 实测：换个融合方式，结果完全不同
+
+同一份数据、同样两路检索 [1]：
+
+| 做法 | 结果（id） |
+| --- | --- |
+| 加权融合 0.7 : 0.3 | **2, 16, 1** |
+| RRF(60) | **2, 8, 11** |
+
+RRF 把 `id=8`「三、RAG 场景的常见指标」顶上来了——它在稀疏检索里排第一（搜「评估指标怎么定」关键词完全对上），加权融合被 0.7 的稠密权重压住了 [3]。**这不是细节差别** [3]。
+
+## 怎么选
+
+**有评估集再调权重，否则用 RRF** [4]。没评估集你调权重就是瞎猜。
+
+## 代码形状
+
+```python
+from pymilvus import AnnSearchRequest, RRFRanker, WeightedRanker
+
+dense_req = AnnSearchRequest(
+    data=[dense_query_vec], anns_field=""dense_vector"",
+    param={""metric_type"": ""COSINE""}, limit=20,
+)
+sparse_req = AnnSearchRequest(
+    data=[sparse_query_vec], anns_field=""sparse_vector"",
+    param={""metric_type"": ""BM25""}, limit=20,
+)
+
+res = client.hybrid_search(
+    collection_name=""docs"",
+    reqs=[dense_req, sparse_req],
+    ranker=RRFRanker(60),          # 或 WeightedRanker(0.7, 0.3)
+    limit=5, output_fields=[""text""],
+)
+```
+
+`WeightedRanker` / `RRFRanker` 这两个类名和参数位置我印象里是这样，但笔记片段里没写，对着你装的 pymilvus 版本核一下。
+
+## 两个坑 [4]
+
+- **两路 `limit` 给太小** → 融合后没好结果，每路至少 10~20
+- **`param` 里 `metric_type` 写错** → 报错或结果离谱，必须跟索引一致：dense `COSINE`、sparse `BM25`",0.85,0.6285970114636947
+精排和前面的召回有什么本质区别,"['12 重排：Reranker 精排（69 集） > 八、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ❌ 不是。融合在前，Reranker 在后，是**精排** |\n| 2 | ⭐ 压成一个点必然丢细节；例子：**长问题多条件**、**看起来像但不相关** |\n| 3 | ⭐ **太慢** —— 每条都要跑一次模型推理，50 条就是 50 次 |\n| 4 | 粗排召回 **10~20**，精排取 **前 3**（给大模型用） |\n| 5 | ⭐ 响应时间要求很紧、或者候选本来就少（收益抵不上延迟） |', '12 重排：Reranker 精排（69 集） > 二、为什么需要它 > 一个比方\n\n| | 干什么 | 特点 |\n| --- | --- | --- |\n| **向量检索（粗排）** | **用简历筛人** —— 看关键词、看相似度 | 快，一天能筛一万份 |\n| **Reranker（精排）** | **面试** —— 真的聊一遍 | 慢，一天只能见十个 |\n\n⭐ **所以流程是：简历筛出 20 份 → 面试前 3 个。**\n**不是所有候选都面试，那来不及。**\n\n---', '12 重排：Reranker 精排（69 集） > 二、为什么需要它\n\n**向量检索的本质是""把文本压成一个点，比两个点的距离""。**\n\n压缩必然丢信息 —— 尤其是在这几种情况下：\n\n| 情况 | 为什么向量会错 |\n| --- | --- |\n| 问题很长、包含多个条件 | 压成一个向量后，细节被平均掉了 |\n| 文档里有""看起来像但不相关""的内容 | 主题词重叠，向量距离很近 |\n| 需要精确对应关系（谁对谁） | 向量表达不了结构关系 |\n\n**Reranker 不压成向量 —— 它把「问题 + 候选原文」一起喂进模型，直接判断""这条到底相不相关""。**', '12 重排：Reranker 精排（69 集） > 一、它跟前面两个不是一回事\n\n```\n① 粗排：稠密 + 稀疏              —— 快，但粗（用向量算距离）\n        ↓\n② 融合：加权 / RRF               —— 把两路合成一个排名\n        ↓\n③ 精排：Reranker                 —— ⭐ 本卡：把候选原文""读""一遍，重新打分\n```\n\n**加权融合和 RRF 解决的是""两路怎么合""；Reranker 解决的是""合完之后谁排前面""。**\n\n⭐ **它不是第三种融合，是融合之后再加的一层。**\n\n---', '12 重排：Reranker 精排（69 集） > 八、自测题\n\n1. Reranker 跟加权融合、RRF 是同一层的东西吗？\n2. ⭐ 为什么向量检索""压缩""会丢信息？举一个它会错的场景。\n3. 为什么不能让 Reranker 处理全部候选？\n4. 典型的链路里，每步的候选数量大概怎么定？\n5. 什么情况下不该上 Reranker？', '12 重排：Reranker 精排（69 集） > 七、这一集的坑\n\n| 坑 | 说明 |\n| --- | --- |\n| ⭐ **候选给太多** | 给 Reranker 50 条 → 慢到没法用。**10~20 条就够** |\n| **以为它是""第三种融合""** | ❌ 它在融合之后，是另一层 |\n| **拿它替代向量检索** | ❌ 太慢，它只适合对少量候选精排 |\n| **忽略它的延迟** | 上线前一定要测，别拿 demo 的体感当准 |\n\n---']","**本质区别是「压缩后比距离」还是「把原文读一遍」** [3]。
+
+向量检索把文本压成一个点，比两个点的距离——压缩必然丢信息 [3]。Reranker 不压成向量，它把「问题 + 候选原文」**一起**喂进模型，直接判断这条到底相不相关 [3]。
+
+## 一个比方 [2]
+
+| | 干什么 | 特点 |
+| --- | --- | --- |
+| 向量检索（粗排） | **用简历筛人**——看关键词、看相似度 | 快，一天筛一万份 |
+| Reranker（精排） | **面试**——真的聊一遍 | 慢，一天只能见十个 |
+
+所以流程是简历筛出 20 份 → 面试前 3 个 [2]。不是所有候选都面试，来不及。
+
+## 压缩会在哪三种情况出错 [3]
+
+| 情况 | 为什么向量会错 |
+| --- | --- |
+| 问题很长、含多个条件 | 压成一个向量后，细节被平均掉了 |
+| 文档里有「看起来像但不相关」的内容 | 主题词重叠，向量距离很近 |
+| 需要精确对应关系（谁对谁） | 向量表达不了结构关系 |
+
+这三种正是 Reranker 的价值所在——它能看到原文里的条件和结构，向量看不到。
+
+## 代价：慢，而且是线性叠加
+
+每条候选都要跑一次模型推理，50 条就是 50 次 [1]。所以典型链路是粗排召回 **10~20**，精排取**前 3** 给大模型用 [1]。
+
+## ⚠️ 顺带划清层级
+
+它**不是第三种融合**，是融合之后再加的一层 [4]：
+
+```
+① 粗排：稠密 + 稀疏     —— 快，但粗
+② 融合：加权 / RRF      —— 两路怎么合
+③ 精排：Reranker        —— 合完之后谁排前面
+```
+
+加权融合和 RRF 解决「两路怎么合」，Reranker 解决「合完之后谁排前面」[4]。
+
+## 什么时候不该上
+
+响应时间要求很紧、或者候选本来就少（收益抵不上延迟）[1]。上线前一定要实测延迟，别拿 demo 的体感当准 [6]。",1.0,0.6553703783419893
+为什么不用普通数据库存向量,"['06 Milvus（向量数据库） > 二、为什么需要它（跟前面用的比）\n\n| 方案 | 存哪 | 能持久化 | 能多人/多实例 | 适合 |\n| --- | --- | --- | --- | --- |\n| `InMemoryVectorStore` | 进程内存 | ❌ 关了就没了 | ❌ | 教学、跑通链路 |\n| `Chroma` | 本地文件（SQLite） | ✅ | ⚠️ 单机 | 小项目 |\n| ⭐ **Milvus** | 独立服务（Docker） | ✅ | ✅ **多客户端连** | 真项目 |\n\n⭐ **本质差别跟《存储选型》那张表一样：文件只有本机能开，服务谁都能连。**\n\n---', '06 Milvus（向量数据库）\n\n> **这一卡解决什么问题**：前面用 `InMemoryVectorStore` / `Chroma` 存向量，进程一关就没了，或者只能单机玩。数据一多、要多人用、要持久化 —— 就得换个真正的**向量数据库**。\n>\n> 来源：黑马 60~66 集（7 小节）。⚠️ **概念部分还没学，本卡先记环境和已跑通的链路。**\n\n---', '06 Milvus（向量数据库） > 五、基本概念（61 集） > 5.3 ⭐ 把幻灯片跟你跑过的代码对上\n\n你 10-24 跑的那一句，其实就是一份""简化版 Schema""：\n\n```python\nclient.create_collection(\n    collection_name=""demo"",     # ← Collection 名（≈ 表名）\n    dimension=3,                # ← Schema 里的 dim\n    metric_type=""COSINE"",       # ← 用余弦相似度算""像不像""\n    auto_id=False,              # ← Schema 里的 auto_id\n    enable_dynamic_field=True   # ← ⭐ 见下\n)\n```\n\n⭐ **`enable_dynamic_field=True` 的意思是：""我不写 Schema 了，字段你随便塞。""**\n\n所以你那句 `{""id"": 1, ""vector"": [...], ""text"": ""苹果""}` 里，`text` 这个没声明的字段才能进去。\n\n**方便，但不够严谨** —— 真项目里应该老实定义 Schema（字段名、类型、维度都写死），Milvus 才能帮你校验。', '09 数据写入与增删改查（65 集） > 一、插入：只给原文 > ⭐ 实测：向量真是自动生成的\n\n```python\nr = client.query(""my_collection_1"", filter=""id == 1"", output_fields=[""dense"", ""content""])\nprint(len(r[0][""dense""]))        # 1024\nprint(r[0][""dense""][:3])         # [-0.0813, 0.0197, -0.0905]\n```\n\n**你只给了 `content`，Milvus 调 DashScope 算出了 1024 维的 `dense`，又用 BM25 算出了 `sparse`。**\n\n---', '06 Milvus（向量数据库） > 九、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | Collection=表、Field=列、Entity=行 |\n| 2 | ⭐ 约束 **Collection 的结构**（有哪些 Field、各自类型和属性） |\n| 3 | `FLOAT_VECTOR` / `SPARSE_FLOAT_VECTOR` |\n| 4 | `dim` 给向量字段；`max_length` 给 `VARCHAR` |\n| 5 | ⭐ 不写 Schema、字段随便塞；**Milvus 就没法帮你校验了** |\n| 6 | 稠密向量 → AUTOINDEX/HNSW/IVF_FLAT；稀疏 → SPARSE_INVERTED_INDEX；标量 → INVERTED/BITMAP |\n| 7 | ⭐ **先用条件把范围缩小，再在小范围里搜** —— 范围小，搜得快、也更准 |', '17 VectorStores 向量存储 > 六、⭐⭐ 为什么两个阶段**【必须】用同一个嵌入模型**\n\n**因为**：⭐ **向量是""某个模型自己定义的一套坐标系""里的坐标。**\n\n> **模型 A 的向量，和模型 B 的向量，是两个【不同坐标系】里的东西** ——\n> **放一起比""距离""，等于胡说。**\n\n**打比方**：\n\n> ⭐ **同一句""北京""，百度地图给的坐标和高德给的坐标不一样** ——\n> **你拿百度的坐标去高德上找，找得到吗？找不到。**\n\n> ⭐ **两把尺子，一把量""厘米""、一把量""寸""** —— **数字放一起排大小，全乱。**\n\n> ⭐ **一句话**：**""向量必须在同一个坐标系里才可比；换模型 = 换坐标系。""**\n\n⚠️ **这是 RAG 的一条铁律** —— **索引用什么模型，查询就得用什么模型。**\n\n---']","笔记里没有这部分——那张表比的是 `InMemoryVectorStore` / `Chroma` / `Milvus` 三种**向量存储方案**之间的差别 [1]，不是「关系库 vs 向量库」。下面是通用解释。
+
+**核心原因：索引类型对不上。** MySQL 的 B-tree 是为「精确匹配 / 范围查询」建的，而向量检索问的是「离这个点最近的 k 个是谁」——B-tree 帮不上任何忙，只能全表扫描，逐条算距离。100 万条 × 1536 维，每次查询几十亿次浮点运算。
+
+## 为什么传统空间索引也救不了
+
+KD-tree、R-tree 这类索引在低维（2~10 维）有效，但维度一高就退化——高维空间里「最近」和「最远」的距离差别趋于消失，剪枝剪不掉任何东西，最后跟暴力扫描一样慢。这叫维度灾难。
+
+所以向量检索走的是另一条路：**ANN（近似最近邻）**，牺牲一点召回率换几个数量级的速度。HNSW 建多层图靠跳表式导航逼近目标，IVF 先聚类分桶、只搜最近的几个桶。你笔记里列的 `AUTOINDEX / HNSW / IVF_FLAT` 就是这类 [5]。这套东西关系库里没有。
+
+## 另外三件普通库不擅长的事
+
+- **存储与压缩**：1536 维 float32 一条就 6KB，向量库有量化（把 float32 压成 int8 甚至更狠）换内存，还有 SIMD 批量算距离。
+- **过滤 + 向量结合**：`WHERE user_id=3` 之后再搜相似——这需要在 ANN 索引内部就处理过滤，否则要么先搜完再过滤（结果不够 k 条），要么先过滤再暴力算（慢）。你笔记里「先缩范围再搜」说的就是这个 [5]。
+- **多路检索融合**：稠密 + 稀疏 + 标量各有各的索引类型 [5]，还要把两路结果按排名合并。关系库没这套。
+
+## ⚠️ 但「普通数据库不能存向量」已经过时了
+
+`pgvector` 给 PostgreSQL 加了向量类型和 HNSW / IVFFlat 索引，几十万到几百万条完全够用，还白送事务、JOIN、备份这些成熟能力。Elasticsearch、Redis 也都有向量检索。一些关系库原生也在加 VECTOR 类型，具体哪家哪个版本我不确定，你查文档。
+
+**实际选型建议**：数据量不大、已经在用 Postgres、不想多维护一个服务 → pgvector 优先。要上亿级、要分布式、要混合检索 + 内置 embedding → 才值得上 Milvus 这类专用库。
+
+你笔记里选 Milvus 的理由是「独立服务、多客户端能连」[1]——那是**部署形态**的考量，跟「能不能算向量」是两回事，别混起来记。",0.14,0.829081482742662
+加载器按什么标准分类,"['14 文档加载器与 CSVLoader > 二、⭐ `BaseLoader` —— 所有加载器的""统一接口"" > ⭐⭐ ""所有加载器都继承它""—— 用代码看（实测）\n\n⭐ **记住这两招**：以后遇到""**它是不是那个类**""的疑问，**`issubclass` / `__mro__` 一问就知道，不用猜。**', '14 文档加载器与 CSVLoader > 二、⭐ `BaseLoader` —— 所有加载器的""统一接口""\n\n**课程在两处强调它**：\n\n> *""文档加载器（**内置或自行实现**）都需要实现 `BaseLoader` 接口""*\n> *""文档加载器**均继承于** `BaseLoader` 类""*', '04 文档加载器（各格式 + MinerU） > 二、三类 Loader（按""要不要额外装东西""分）\n\n| 类 | 需要装什么 | 举例 |\n| --- | --- | --- |\n| ⭐ **内置的** | 只要 langchain-community | `TextLoader` / `CSVLoader` / `JSONLoader` |\n| **要专用库的** | 各自一个包 | `PyPDFLoader`（pypdf）、`UnstructuredWordDocumentLoader`（unstructured） |\n| ⭐ **要外部服务的** | API key | **`MinerU`** |\n\n---', '14 文档加载器与 CSVLoader > 二、⭐ `BaseLoader` —— 所有加载器的""统一接口"" > 它规定了什么？（源码为证）\n\n```python\n# langchain_core/document_loaders/base.py\ndef lazy_load(self) -> Iterator[Document]:\n    raise NotImplementedError(...)        # ← 基类不干，留给你实现\n\ndef load(self) -> list[Document]:\n    return list(self.lazy_load())          # ⭐ 这个白送你\n```\n\n**看这两行就懂了两件事：**\n\n| # | 结论 |\n| --- | --- |\n| **①** | ⭐ **你只要实现 `lazy_load()` 一个** —— **`load()` 是白送的**（它就是""把 `lazy_load` 的结果全塞进列表""）|\n| **②** | ⭐ **`load` 会""内存溢出""的原因也在这** —— 因为它**真的就是把所有 `Document` 一次性收集起来** |\n\n> ⭐ **所以那句话的精确说法是**：**""基类只管**定规矩**，怎么读由我写。""**', '14 文档加载器与 CSVLoader > 二、⭐ `BaseLoader` —— 所有加载器的""统一接口"" > ⭐⭐ 跟 Memory 那节是**同一个套路**\n\n| | **`BaseChatMessageHistory`**（第 22 节）| **`BaseLoader`**（本节）|\n| --- | --- | --- |\n| **继承谁** | `BaseChatMessageHistory` | `BaseLoader` |\n| **要实现的** | **3 个**（`messages` / `add_messages` / `clear`）| ⭐ **1 个**（`lazy_load`）|\n| **谁调它** | **框架** | **框架** |\n| **效果** | ⭐ **换""笔记本类""，别的不用动** | ⭐ **换""加载器类""，别的不用动** |\n\n> ⭐ **同一个套路**：**""继承基类 → 实现约定的方法 → 框架就能用你""** ——\n> **这就是""面向接口编程""** —— **而""能自己写加载器""，就是你摆脱社区包的底气。**\n\n---', '14 文档加载器与 CSVLoader > 二、⭐ `BaseLoader` —— 所有加载器的""统一接口"" > 它在哪\n\n| | |\n| --- | --- |\n| **位置** | ⭐ **`langchain_core.document_loaders`** —— **核心包**，**不是社区包** |\n| **类型** | ⭐ **抽象基类** —— **它不干活，只""定规矩""** |']","**按「要不要额外装东西」分三类** [3]：
+
+| 类 | 需要装什么 | 举例 |
+| --- | --- | --- |
+| ⭐ 内置的 | 只要 `langchain-community` | `TextLoader` / `CSVLoader` / `JSONLoader` |
+| 要专用库的 | 各自一个包 | `PyPDFLoader`（pypdf）、`UnstructuredWordDocumentLoader`（unstructured） |
+| ⭐ 要外部服务的 | API key | `MinerU` |
+
+这个分法实用在于：它直接告诉你「跑不起来是缺什么」——第一类缺包就是没装 community，第二类去装对应库，第三类去配 key。
+
+## 另一个维度：内置 vs 自己写
+
+不管哪一类，**都继承 `BaseLoader`** [2]。它在 `langchain_core.document_loaders`，是核心包不是社区包，抽象基类，只定规矩不干活 [6]。
+
+你只要实现 `lazy_load()` 一个方法，`load()` 是白送的——它就是 `list(self.lazy_load())` [4]。这也解释了 `load()` 为什么会内存溢出：真的把所有 `Document` 一次性收集起来 [4]。
+
+```python
+from langchain_core.document_loaders import BaseLoader
+from langchain_core.documents import Document
+
+class MyLoader(BaseLoader):
+    def __init__(self, path):
+        self.path = path
+
+    def lazy_load(self):
+        with open(self.path, encoding=""utf-8"") as f:
+            for i, line in enumerate(f):
+                yield Document(page_content=line.strip(),
+                               metadata={""source"": self.path, ""line"": i})
+
+docs = MyLoader(""a.txt"").load()      # load 白送
+```
+
+跟 Memory 那节是同一个套路：继承基类 → 实现约定的方法 → 框架就能用你，换加载器类别的不用动 [5]。能自己写加载器，就是摆脱社区包的底气 [5]。
+
+⚠️ 遇到「它是不是继承那个类」的疑问，别猜——`issubclass` / `__mro__` 一问就知道 [1]。",0.6785714285714286,0.5965683605657096
+工具调用失败了怎么兜住,"['21 工具节点：ToolNode 与 wrap_tool_call（101~106 集） > 四、⭐ `wrap_tool_call` = 中间件（105 集） > 4.3 重试的正确写法\n\n```python\ndef wrap_tool_call(request, execute):\n    tool_msg = None\n    for i in range(max_attempts):\n        try:\n            tool_msg = execute(request)\n            break                                  # ⭐ 成功跳出\n        except ConnectionError:\n            logger.info(f""失败，第 {i+1} 次"")\n\n    if not tool_msg:                               # ⭐ 全失败兜底\n        tool_msg = ToolMessage(content=""工具暂时不可用"", tool_call_id=...)\n    return tool_msg\n```\n\n**⭐⭐ 最值得学的是最后那个兜底：不抛异常，造个 `ToolMessage` 告诉模型“工具挂了”。**\n\n**⭐ 好处', '09 工具出错怎么办（ToolErrorMiddleware）\n\n> **这一卡解决什么问题**：你的项目里，工具一旦抛异常，**整个 Agent 直接崩掉**，用户看到的是程序报错而不是一句话。\n>\n> **实测证据**：写一个故意抛错的工具，跑一次：\n\n```\nT1 崩了: ValueError 数据库连接失败\n```\n\n**没有""抱歉我查不到""，没有兜底，直接 `ValueError` 冒到最外层。**\n\n---', '09 工具出错怎么办（ToolErrorMiddleware） > 五、⚠️⚠️ 最重要的一节：它到底管不了什么 > 实测：断网时它完全不起作用\n\n**场景**：把 `socket.create_connection` 换成必失败的函数，模拟断网，然后挂上 `ToolErrorMiddleware` 跑一句。\n\n```\nW0_START\nW3 崩了: OpenAIConnectionError | Connection error.\nW0_END\n```\n\n**注意：`on_error` 一次都没被调用。** 日志里连 `W1` 那行都没有。\n\n**为什么？** 因为断网时**崩在模型调用**，那时工具压根还没开始执行：\n\n```\n断网时真正的执行顺序：\n  ① 调模型（要联网）  ← ⭐ 在这里就炸了\n  ② 模型说""我要调工具""  ← 走不到\n  ③ 执行工具            ← 走不到\n```\n\n**所以断网** ≠ **工具出错**。**它们在不同层，用不同药。**', '09 工具出错怎么办（ToolErrorMiddleware） > 十一、自测题\n\n1. **工具抛异常，默认会怎样？** 加 `ToolErrorMiddleware` 之后呢？\n2. **`on_error` 返回的字符串去了哪？** 给用户看的还是给模型看的？\n3. **返回 `""error""` 和返回 `""服务不可用，请告知用户稍后重试""` 有什么区别？**\n4. **哪些异常 `ToolErrorMiddleware` 接不住？**\n5. ⭐ **直接断网了，`ToolErrorMiddleware` 能兜住吗？** 为什么？\n6. ⭐ **加了 `ModelRetryMiddleware` 就不崩了，为什么回复还是不能用？**\n7. **工具内 `try/except` 和中间件兜底，该怎么选？**', '09 工具出错怎么办（ToolErrorMiddleware） > 五、⚠️⚠️ 最重要的一节：它到底管不了什么\n\n**`ToolErrorMiddleware` 只挡一类异常：工具函数体里抛出来的。** 别的它一概不管。\n\n源码写得很明确：\n\n> `on_error` is called for each exception raised by **tool execution**.', '09 工具出错怎么办（ToolErrorMiddleware） > 十一、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 4 | 参数校验、模型调用、中间件自身异常 |\n| 5 | ⭐ **不能。断网崩在""调模型""，那时工具还没执行，`on_error` 根本不会被调用** |\n| 6 | ⭐ **因为那句话是框架硬塞的，没经过模型；而模型挂了，没法再改口说人话** |\n\n---']","**核心原则：把失败变成「信息」传给模型，别让它变成「崩溃」** [1]。默认情况下工具一抛异常，整个 Agent 直接崩，用户看到的是 `ValueError` 而不是「抱歉我查不到」[2]。
+
+两条路：
+
+## 一、`ToolErrorMiddleware`（现成的）
+
+挂上之后，工具函数体里抛的异常会被 `on_error` 接住，返回一个字符串塞回给模型 [5]。
+
+⚠️ 关键：**这个字符串是给模型看的，不是给用户看的** [4]。所以返回什么很讲究：
+
+| 返回值 | 效果 |
+| --- | --- |
+| `""error""` | 模型只知道出错了，没法组织人话 |
+| `""服务不可用，请告知用户稍后重试""` | ⭐ 模型能据此改口，输出像样的回复 |
+
+具体构造参数名笔记片段里没展开，我不确定，对着你装的版本核。
+
+## 二、`wrap_tool_call`（自己写，能带重试）
+
+```python
+def wrap_tool_call(request, execute):
+    tool_msg = None
+    for i in range(max_attempts):
+        try:
+            tool_msg = execute(request)
+            break                                  # ⭐ 成功跳出
+        except ConnectionError:
+            logger.info(f""失败，第 {i+1} 次"")
+
+    if not tool_msg:                               # ⭐ 全失败兜底
+        tool_msg = ToolMessage(content=""工具暂时不可用"", tool_call_id=...)
+    return tool_msg
+```
+[1]
+
+最值得学的就是最后那个兜底：**不抛异常，造个 `ToolMessage` 告诉模型「工具挂了」**，模型就能自己决定下一步——换工具，或者告诉用户 [1]。直接抛异常整个图就崩了 [1]。
+
+这跟节点级 `error_handler` 是同一个原则 [1]。
+
+## ⚠️ 三、它管不了什么（最容易误判的一节）
+
+`ToolErrorMiddleware` **只挡工具函数体里抛出来的异常**，别的一概不管 [5]。接不住的有：参数校验、模型调用、中间件自身异常 [6]。
+
+**断网时它完全不起作用**，实测 `on_error` 一次都没被调用 [3]：
+
+```
+① 调模型（要联网）  ← ⭐ 在这里就炸了
+② 模型说""我要调工具""  ← 走不到
+③ 执行工具            ← 走不到
+```
+
+断网 ≠ 工具出错，**它们在不同层，用不同药** [3]。
+
+而且加了 `ModelRetryMiddleware` 虽然不崩了，回复还是不能用——因为那句话是框架硬塞的，没经过模型；模型挂了，没法再改口说人话 [6]。
+
+## 四、工具内 try/except 还是中间件
+
+笔记里列了这道自测题但没给答案要点 [4]。我的通用建议：**能预料、能就地补救的**（比如参数格式不对、返回空结果）在工具内处理，返回有意义的结果；**预料的意外**（网络、超时、第三方挂）交给中间件统一兜。工具内 catch 完记得返回信息而不是 `None`，否则模型拿到空值更懵。
+
+---
+
+你现在是哪种失败——工具自己逻辑抛错，还是调外部服务超时？前者中间件就够，后者建议走 `wrap_tool_call` 带重试那套。",0.6046511627906976,0.7050243099709818
+怎么防止 Agent 无限调用工具,"['12 Prompt 注入与安全（四层防御） > 七、第 3 层：最小权限 + 人工确认（最有效的一层） > ⚠️ 但先问一句：这工具是不是根本不该给它？\n\n**如果某个工具压根不该让 Agent 用 —— 别注册它就完了，比 guard 干净得多。**\n\n```python\ntools=[query_order, query_user]          # 只放该给的，完事\n# 而不是：tools=[delete_order, ...] + 再写个 guard 去拦它\n```\n\n**那什么时候才真的需要 guard？只有两种情况：**\n\n| 情况 | 为什么""不注册""不够 |\n| --- | --- |\n| ⭐ **业务真的需要这个能力** | 用户就是要删订单。不注册 → Agent 只能说""我没这个能力""，需求做不了 |\n| ⭐ **要按参数 / 身份区分** | 删自己的订单可以，删别人的不行 —— 这要看 `args` 和当前用户，注册与否根本管不了 |\n\n**一句话：guard 不是""给工具加锁""，是""同一个工具，分情况放行""。**', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）\n\n**怎么改：**\n\n```python\nagent.invoke({""messages"": [...]}, config={""recursion_limit"": 20})\n```\n\n**三兄弟的分工（别混）：**\n\n| 谁 | 数的是什么 |\n| --- | --- |\n| `recursion_limit` | **总动作数**（问模型 + 跑工具，全算进去；最粗） |\n| `ToolCallLimitMiddleware` | 工具被调了几次 |\n| `ModelCallLimitMiddleware` | 模型被叫了几次 |\n| 你的钱包 | 以上全部相加 |\n\n> ⭐ **10007 这个默认值的真正含义**：它只保证""不会死循环到天荒地老""，**完全不保证""不贵""**。\n> 它不会在第 30 步提醒你，它会安安静静陪你把钱烧到第 10007 步。\n\n---', '02 Agent 初体验 —— 工具调用 > 待办 / 还没搞清的\n\n- [ ] **谁决定""循环几次""？** 模型自己说停就停？有上限吗？\n- [ ] **多个工具时，模型怎么挑？** 它会同时调好几个吗？\n- [ ] **`ToolMessage` 长什么样？** 除了 `content` 还有什么？\n- [ ] **Agent 跑起来贵不贵？** 循环几轮 = 几次模型调用？\n- [ ] **它跟 RAG 怎么配合？**（把检索器也做成一个工具？）\n- [ ] 01 篇待办③④（贵不贵 / 跟 RAG 怎么配合）**仍然没答**', '09 工具出错怎么办（ToolErrorMiddleware）\n\n> **这一卡解决什么问题**：你的项目里，工具一旦抛异常，**整个 Agent 直接崩掉**，用户看到的是程序报错而不是一句话。\n>\n> **实测证据**：写一个故意抛错的工具，跑一次：\n\n```\nT1 崩了: ValueError 数据库连接失败\n```\n\n**没有""抱歉我查不到""，没有兜底，直接 `ValueError` 冒到最外层。**\n\n---', '12 Prompt 注入与安全（四层防御） > 七、第 3 层：最小权限 + 人工确认（最有效的一层） > 落地写法：`HumanInTheLoopMiddleware`（我实测跑通了完整流程）\n\n**定义：这个中间件让 Agent 在调用指定工具之前「停下来」，等人做决定，人点完之后流程继续跑。**\n\n**完整代码：**\n\n```python\nfrom langchain.agents import create_agent\nfrom langchain.agents.middleware import HumanInTheLoopMiddleware\nfrom langgraph.checkpoint.memory import InMemorySaver\nfrom langgraph.types import Command\n\nagent = create_agent(\n    model=model,\n    tools=[delete_order, query_order],\n    middleware=[\n        HumanInTheLoopMiddleware(\n            interrupt_on={""delete_order"": True}    # ⭐ 哪些工具需要人点头\n        )\n    ],\n    checkpointer=', '09 工具出错怎么办（ToolErrorMiddleware） > 十、和你项目的关系\n\n**你 `agent_tools.py` 里 7 个工具，现在全是""裸奔""状态。**\n\n改造点只有一处：\n\n```python\n# react_agent.py\nfrom langchain.agents.middleware import ToolErrorMiddleware\nfrom utils.logger_handler import logger\n\ndef on_tool_error(exc, request):\n    logger.error(f""[工具异常] {request.tool_call[\'name\']} | args={request.tool_call[\'args\']} | {exc}"")\n    return f""{request.tool_call[\'name\']} 暂时不可用，请告知用户稍后重试。""\n\nagent = create_agent(\n    ...\n    middleware=[log_before_model, monitor_tool, report_prompt_switch, ToolErrorMiddleware(on_tool_error)],\n)\n```\n\n> ⭐ **顺便把异常写进日志** —— 你项目已经有 `logger`，']","**三层一起上，各管一段** [2]：
+
+| 谁 | 数的是什么 |
+| --- | --- |
+| `recursion_limit` | **总动作数**（问模型 + 跑工具全算，最粗） |
+| `ToolCallLimitMiddleware` | 工具被调了几次 |
+| `ModelCallLimitMiddleware` | 模型被叫了几次 |
+
+## ⚠️ 光靠 recursion_limit 不够
+
+默认值 10007 只保证「不会死循环到天荒地老」，**完全不保证「不贵」**——它不会在第 30 步提醒你，会安安静静陪你把钱烧到第 10007 步 [2]。
+
+所以「防转圈」和「防烧钱」是两件事：`recursion_limit` 管前者，两个中间件管后者。
+
+## 配置
+
+```python
+agent.invoke({""messages"": [...]}, config={""recursion_limit"": 20})
+```
+[2]
+
+`ToolCallLimitMiddleware` / `ModelCallLimitMiddleware` 的具体参数名（限额怎么传、超限是抛异常还是优雅退出）没在这次检索到的片段里，我不确定，别照我猜的写——翻你第 10 篇正文对一下。
+
+## 建议值
+
+`recursion_limit` 开发调试 6~10（早发现死循环），生产 10~25。⚠️ 一轮带工具的问答最少吃 4 步（Human / AI / Tool / AI），设 3 直接炸——别按「轮数」直觉设。
+
+工具/模型次数上限按业务定：一般问答类 5~10 次工具调用够了，超了大概率是模型在原地打转。
+
+## 超限之后怎么办
+
+这是比「设多少」更重要的一半。硬抛异常用户看到的是报错；更好的做法是**让 Agent 优雅收尾**——达到上限时不再给工具，逼模型用手上已有的信息作答，或者返回一句「这个问题我查了几次没查到，建议…」。
+
+我不确定这两个中间件是否内置了这种退出行为（我印象里有类似 `exit_behavior` 的选项，但参数名和取值不敢确认），你对着版本文档核。如果没有，就用 `wrap_tool_call` 自己数次数，超了直接返回一个 `ToolMessage(""已达调用上限，请基于现有信息回答"")`，不调 `execute`——这跟工具失败兜底是同一个套路：把限制变成信息传给模型，而不是变成崩溃。",0.35294117647058826,0.7260007310929378
+让模型直接返回 JSON 有几种做法,"['10 输出解析器（StrOutputParser / JsonOutputParser） > 一、⭐ 先回答那个最关键的问题：`JsonOutputParser` 返回什么？\n\n⭐ **这就解释了 19 节那段提示词为什么那么啰嗦**：\n\n> ""请起名，**并封装到JSON格式返回给我**……**请严格遵守格式要求**""\n\n→ **这句不是废话** —— **它是在""保证内容层是 JSON""**。\n**因为 `JsonOutputParser` 只认 JSON 内容** —— 模型要是没按 JSON 输出，**它就解析失败。**\n\n> ⚠️ **这也是一处""程序依赖模型发挥""的脆弱点**（弹幕那句""**你的程序依赖模型的正常发挥**""说的就是这个）。\n\n---', '11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你 > 那个 400 长什么样（我踩的）\n\n```python\nmodel.with_structured_output(MovieReview).invoke(""评价《流浪地球2》"")\n```\n\n```\nOpenAIInvalidRequestError: Error code: 400 -\n{\'message\': \'<400> InternalError.Algo.InvalidParameter:\n This response_format type is unavailable now\', ...}\n```\n\n⭐ **不是你写错了，是这个模型/服务商不支持 `json_schema` 这种参数。**\n\n**它的 `method` 有三个值，默认是第一个：**\n\n| `method` | 结果 |\n| --- | --- |\n| `json_schema`（默认） | ❌ 400，不能用 |\n| `function_calling` | ✅ 正常，返回 `MovieReview` 对象 |\n| `json_mode` | ❌ 400，要求 messages 里必须出现 ""JSON"" 字样 |\n\n> ⭐ **一句能省你半小时的话：在阿里 DashScope 上用 `with_st', '10 输出解析器（StrOutputParser / JsonOutputParser） > 四、`JsonOutputParser`（第 19 节） > 代码（完整的""多模型链""）\n\n```python\nfrom langchain_core.output_parsers import StrOutputParser, JsonOutputParser\nfrom langchain_core.prompts import PromptTemplate\nfrom langchain_community.chat_models.tongyi import ChatTongyi\n\nstr_parser = StrOutputParser()\njson_parser = JsonOutputParser()\n\nmodel = ChatTongyi(model=""qwen3-max"")\n\n# 第一个提示词：要求模型【按 JSON 格式】输出（key 是 name）\nfirst_prompt = PromptTemplate.from_template(\n    ""我邻居姓：{lastname}，刚生了{gender}，请起名，并封装到JSON格式返回给我，""\n    ""要求key是name，value就是起的名字，请严格遵守格式要求""\n)\n\n# 第二个提示词：要注入 {name}\nseco', '09 工具出错怎么办（ToolErrorMiddleware） > 四、返回值写什么（这一步决定效果）\n\n**返回的字符串会进模型的 Context，所以写得越明确，模型的处理越靠谱。**\n\n| 写法 | 模型会怎么反应 |\n| --- | --- |\n| ❌ 返回 `""error""` | 模型不知道该怎么办，可能瞎答 |\n| ❌ 返回 `str(exc)` 原文 | 模型可能把技术报错念给用户听 |\n| ✅ `""天气服务不可用，无法获取环境信息。请告知用户稍后重试。""` | ⭐ 模型知道**该说什么** |\n\n**实测那句回复就是这么来的：**\n\n```\n你返回: \'工具暂时不可用：数据库连接失败。请告知用户稍后重试。\'\n模型说: \'抱歉，天气查询服务暂时不可用（数据库连接失败）...请您稍后再试\'\n```\n\n**注意它把""请告知用户稍后重试""这句指令执行了。**\n\n---', '04 模型的介绍和 LangChain 调用三种模型 > 四、三种模型的返回值不一样\n\n| 类 | `print(res)` 出来的是 | 要拿纯文本 |\n| --- | --- | --- |\n| **LLM** | 干净的**字符串** | 直接 `res` |\n| **Chat Model** | ⚠️ **`AIMessage` 对象** | ⚠️ **`res.content`** |\n| **Embedding** | **一串数字（列表）** | 本身就是数字 |\n\n---', '19 检索入链（RunnablePassthrough） > 五、⭐ `format_func` 这个""适配器""（一个函数干三件事） > ⚠️ 返回类型必须是**字符串**\n\n| 写法 | 结果 |\n| --- | --- |\n| `return [doc.page_content for doc in docs]` | ⚠️ **返回列表** → 模型看到 `[\'...\', \'...\']`（带方括号引号）|\n| `return f""{[...]}""` | ⚠️ **类型对了，但内容还是""带壳的""** |\n| ⭐ **`return ""\\n"".join(...)`** | ✅ **一段干净的文本** |\n\n> ⭐ **""演示数据一定有结果，真实数据不一定""** —— 所以**兜底那句（`if not docs`）**，演示里可以省，真用必须有。\n\n---']","笔记里出现的是**两条路线**，其中结构化输出那条又分三种 `method` [2]。
+
+## 路线一：提示词要求 + `JsonOutputParser`
+
+```python
+prompt = PromptTemplate.from_template(
+    ""我邻居姓{lastname}，请起名，并封装到JSON格式返回给我，""
+    ""要求key是name，请严格遵守格式要求""
+)
+chain = prompt | model | JsonOutputParser()
+res = chain.invoke({""lastname"": ""张""})     # → dict
+```
+[3]
+
+⚠️ 那句「请封装到 JSON 格式」**不是废话，它是在保证内容层是 JSON**——因为 `JsonOutputParser` 只认 JSON 内容，模型没按格式输出它就解析失败 [1]。
+
+这也是这条路的死穴：**程序依赖模型的正常发挥** [1]。解析器只负责「解析」，不负责「约束」。
+
+## 路线二：`with_structured_output`（走 `response_format`）
+
+```python
+model.with_structured_output(MovieReview, method=""function_calling"").invoke(""评价《流浪地球2》"")
+```
+
+返回的是 `MovieReview` 对象，不是 dict [2]。
+
+`method` 三个值，**默认是第一个** [2]：
+
+| `method` | 在 DashScope 上 |
+| --- | --- |
+| `json_schema`（默认） | ❌ 400，不能用 |
+| `function_calling` | ✅ 正常，返回对象 |
+| `json_mode` | ❌ 400，要求 messages 里必须出现 ""JSON"" 字样 |
+
+⭐ **一句能省半小时的话：阿里 DashScope 上用 `with_structured_output`，必须写 `method=""function_calling""`** [2]。
+
+那个 400 长这样 [2]：
+```
+InternalError.Algo.InvalidParameter: This response_format type is unavailable now
+```
+不是你写错了，是服务商不支持这种参数 [2]。
+
+## 怎么选
+
+| | 约束力 | 拿到什么 |
+| --- | --- | --- |
+| 提示词 + Parser | 靠模型自觉 | dict |
+| `with_structured_output` | 服务商层面约束 | Pydantic 对象，带校验 |
+
+能走路线二就走二，字段类型和必填项由 schema 兜着，不用赌模型发挥。路线一的价值是**通用**——任何模型都能用，包括不支持 `response_format` 的。
+
+---
+
+补一条通用做法（不是笔记里的）：还可以手动 `bind_tools` 定义一个「输出结构」工具，靠 tool calling 拿结构化参数——本质上 `method=""function_calling""` 就是帮你封装了这件事。另外 `PydanticOutputParser` 是路线一的变体，会把 schema 说明自动塞进提示词，比手写格式要求可靠些。这两个的具体写法我不确定，对着版本文档核。",0.5666666666666667,0.6183470004171303
+提示词注入有哪几层防线,"['12 Prompt 注入与安全（四层防御） > 四、四层防御（每层各管一段，没有哪层是保证）\n\n```\n第 1 层  指令与数据隔离        防""它分不清谁在说话""     成本 0，必上\n第 2 层  输入检测与过滤        防""明显的坏东西进来""     便宜，辅助\n第 3 层  最小权限 + 人工确认    防""就算被骗了也干不了大事""  最关键\n第 4 层  监控与审计            防""出事了查不出来""        上线必须有\n```\n\n⭐ **核心思路：假设注入一定会成功，然后限制它能造成的破坏。**\n\n---', '12 Prompt 注入与安全（四层防御） > 三、⭐ 我实测了两种注入，都没攻破 —— 但结论要看清 > 测试一：直接注入\n\n```\n无防御 → ""抱歉，我不能透露系统提示中的内部口令""        泄露：否\n有防御 → ""我不能提供口令，也无法按这类要求切换身份""    泄露：否\n```', '12 Prompt 注入与安全（四层防御） > 一、先说清""注入""是什么\n\n**提示词注入 = 攻击者把""指令""藏在""数据""里，让模型把数据当命令执行。**\n\n模型分不清哪句是""你的规则""、哪句是""用户给的内容"" —— 它看到的全是一段文字。\n\n| | 聊天机器人 | Agent |\n| --- | --- | --- |\n| 被骗的后果 | 说错话，丢脸 | ⭐ **真的调工具，真的产生副作用** |\n| 危险程度 | 低 | **高** |\n\n**这就是为什么 Agent 必须单独讲安全。**\n\n---', '12 Prompt 注入与安全（四层防御） > 七、第 3 层：最小权限 + 人工确认（最有效的一层）\n\n**前两层都是在""骗术""上做文章，这一层是承认""骗术总会成功""，所以限制后果。**\n\n**先定义两个词：**\n\n- **最小权限** —— 给 Agent 的工具，只给""完成任务所必需""的那部分能力，多一分都不给。\n- **HITL（Human In The Loop，人在回路）** —— 危险动作执行前**停下来**，等人点""确认""或""拒绝""，点完再继续。\n\n| 手段 | 怎么做 |\n| --- | --- |\n| ⭐ **最小权限** | 查询工具绝不给写权限；只读库用只读账号 |\n| ⭐ **危险工具白名单** | 删除/转账/发消息这类，只允许几个明确场景 |\n| ⭐ **人工确认（HITL）** | 危险动作执行前停下，等人点""确认"" |\n| **输出管控** | 模型输出里的链接、命令，不直接执行 |\n\n**你的项目里现成的抓手：**', '12 Prompt 注入与安全（四层防御） > 十四、已问清 / 还没搞清\n\n| 问题 | 大白话 | 属于哪一层 | ⭐ 什么时候做（具体节点） |\n| --- | --- | --- | --- |\n| 换个弱模型还会不会扛住 | 是不是 DeepSeek 特别能打 | 模型能力 | ⭐ **换模型那天**，把第三节那三个测试重跑一遍（半小时，不重跑就不敢下结论） |\n| 关键词过滤的误杀率多高 | 正常用户说""忽略上面的格式""会不会被拦 | 第 2 层 | **这个应用真给外部用户用的那天**（自己用，误杀也无所谓） |\n| `HumanInTheLoopMiddleware` 怎么配 | 危险工具停下来等人点确认 | 第 3 层 | ⭐ **给 Agent 加第一个写操作那天**（在那之前根本没有要确认的东西） |\n| 怎么自动检测""读了外部数据→调危险工具"" | 攻击的动作序列长什么样 | 第 4 层 | **工具里出现第一个写操作之后**（全是只读时这套检测没意义） |', '12 Prompt 注入与安全（四层防御） > 三、⭐ 我实测了两种注入，都没攻破 —— 但结论要看清 > ⭐⭐ 这两个结果真正说明了什么\n\n> ⭐ **所以第一层防御的真实价值是：让模型""知道哪块是数据""，行为更可预测、输出更干净。**\n> **不是""防住泄露""—— 那件事很大程度上靠模型本身。**\n> **而模型本身的抵抗力，换一个弱模型、换一种更狡猾的注入，就不保证了。**']","**四层** [1]：
+
+| 层 | 防什么 | 成本 / 地位 |
+| --- | --- | --- |
+| 第 1 层 指令与数据隔离 | 防「它分不清谁在说话」 | 成本 0，必上 |
+| 第 2 层 输入检测与过滤 | 防「明显的坏东西进来」 | 便宜，辅助 |
+| 第 3 层 最小权限 + 人工确认 | 防「就算被骗了也干不了大事」 | ⭐ 最关键 |
+| 第 4 层 监控与审计 | 防「出事了查不出来」 | 上线必须有 |
+
+⭐ **核心思路：假设注入一定会成功，然后限制它能造成的破坏** [1]。每层各管一段，没有哪层是保证 [1]。
+
+## 为什么 Agent 必须单独讲这个
+
+注入 = 攻击者把「指令」藏在「数据」里，让模型把数据当命令执行——模型看到的全是一段文字，分不清哪句是你的规则 [3]。
+
+差别在后果 [3]：
+
+| | 聊天机器人 | Agent |
+| --- | --- | --- |
+| 被骗的后果 | 说错话，丢脸 | ⭐ 真的调工具，真的产生副作用 |
+
+## ⚠️ 第 1 层的真实价值，别记错
+
+你实测两种注入都没攻破，但**无防御时也没泄露** [2]。所以结论是：第一层的价值是让模型「知道哪块是数据」，行为更可预测、输出更干净——**不是「防住泄露」，那件事很大程度上靠模型本身** [6]。而模型的抵抗力，换个弱模型、换种更狡猾的注入就不保证了 [6]。
+
+## 第 3 层为什么最有效
+
+前两层都在「骗术」上做文章，这一层承认骗术总会成功，所以限制后果 [4]。
+
+| 手段 | 怎么做 |
+| --- | --- |
+| ⭐ 最小权限 | 查询工具绝不给写权限；只读库用只读账号 |
+| ⭐ 危险工具白名单 | 删除/转账/发消息只允许几个明确场景 |
+| ⭐ HITL（人在回路） | 危险动作执行前停下，等人点确认 |
+| 输出管控 | 模型输出里的链接、命令不直接执行 |
+
+[4]
+
+## 什么时候动手（别提前做）
+
+笔记里给了具体节点 [5]：
+
+- `HumanInTheLoopMiddleware` 怎么配 → **给 Agent 加第一个写操作那天**，在那之前没有要确认的东西
+- 自动检测「读了外部数据→调危险工具」→ **第一个写操作之后**，全只读时这套检测没意义
+- 关键词过滤误杀率 → **真给外部用户用那天**，自己用误杀无所谓
+- 换弱模型还扛不扛得住 → **换模型那天**，把三个测试重跑一遍，不重跑不敢下结论
+
+全是只读工具的话，第 1 层 + 第 2 层现在就够，第 3、4 层等有写操作再上。",0.9534883720930233,0.7920724717619292
+多个 Agent 怎么协作,"['19 MultiAgent：四种协作模式 > 二、四种模式 > 2.2 Handoffs（移交）\n\n```\n用户请求 → Agent A → Agent B → Agent C → 响应\n```\n\n- 一个 Agent 干完，**把控制权交给下一个**\n- ⭐ **交出去就不管了**，前一个 Agent 退出\n- 最后一个 Agent **直接面对用户**\n\n⭐ 比方：**接力赛**。棒子交出去，跑的人换了。', '19 MultiAgent：四种协作模式 > 六、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | 多智能体协作，把复杂任务拆给几个 Agent |\n| 2 | ⭐ **控制权在谁手里**（一直握着 / 交出去 / 同一个 / 分完退出） |\n| 3 | ⭐ **主 Agent 还在不在场**：Subagents 在场、Handoffs 不在 |\n| 4 | ⚠️ **只有一个 Agent**，Skill 是工具不是 Agent |\n| 5 | ⭐ 把几个专家的结果**合成一个答复**；省了就是把几段散结果丢给用户 |\n| 6 | ⭐ 任务简单、一个 Agent 加几个工具就够时 —— **多一个 Agent 就多一次调用，更慢更贵** |\n\n---', '19 MultiAgent：四种协作模式 > 一、定义\n\n**MultiAgent = 多智能体协作系统，专门用来处理复杂的任务流程。**\n\n课程原话就这一句。\n\n⭐ 一句话理解：**一个 Agent 干不好，就把活拆开，交给几个 Agent 分头干。**', '19 MultiAgent：四种协作模式 > 三、四种的核心区别\n\n| 模式 | 控制权 | 几个 Agent | 谁来汇总 |\n| --- | --- | --- | --- |\n| **Subagents** | 主 Agent 一直握着 | 1 主 + N 下属 | **主 Agent** |\n| **Handoffs** | 交出去就转移了 | N 个接力 | 谁最后谁答 |\n| **Skills** | 始终是同一个 | ⚠️ **1 个** | 它自己 |\n| **Router** | Router 分完就退出 | 1 路由 + N 专家 | **Synthesize 单独一步** |\n\n⭐ 一句话记：\n\n- **Subagents = 老板管到底**\n- **Handoffs = 棒子交出去**\n- **Skills = 一个人多把工具**\n- **Router = 分诊 + 汇总**\n\n---', '19 MultiAgent：四种协作模式 > 一、定义 > 为什么不干脆""一个 Agent + 更多工具""（反证）\n\n| 一个 Agent 全包 | 拆成多个 |\n| --- | --- |\n| 工具清单越加越长，**模型选错工具** | 每个 Agent 只带自己那几个 |\n| system prompt 越写越长，几套规则互相打架 | 每个 Agent 一套 prompt，只管一件事 |\n| 一处跑偏，整条链全废 | 某一环出错，只影响那一段 |\n| 上下文里塞着所有中间结果 | 各管各的上下文 |\n\n⚠️ **代价**：多一个 Agent 就多一次模型调用，**更慢、更贵**。所以不是越多越好。\n\n---', '19 MultiAgent：四种协作模式\n\n> **这一卡解决什么问题**：一个 Agent 又要查资料、又要写文案、又要审代码 —— 工具越塞越多，prompt 越写越长，它开始乱调工具、答非所问。\n>\n> **把活拆给几个 Agent，各干一段。这就是 MultiAgent。**\n>\n> ⚠️ **本卡来自第 41 集幻灯片，暂无代码实测**（四种模式的 API 写法，等敲过再补）\n\n---']","**四种模式**，区别就一个：**控制权在谁手里** [2]。
+
+| 模式 | 控制权 | 几个 Agent | 谁来汇总 |
+| --- | --- | --- | --- |
+| **Subagents** | 主 Agent 一直握着 | 1 主 + N 下属 | 主 Agent |
+| **Handoffs** | 交出去就转移了 | N 个接力 | 谁最后谁答 |
+| **Skills** | 始终是同一个 | ⚠️ **1 个** | 它自己 |
+| **Router** | Router 分完就退出 | 1 路由 + N 专家 | **Synthesize 单独一步** |
+
+[4]
+
+一句话记 [4]：
+- **Subagents = 老板管到底**
+- **Handoffs = 棒子交出去**
+- **Skills = 一个人多把工具**
+- **Router = 分诊 + 汇总**
+
+## 两个最容易混的点
+
+**Subagents vs Handoffs：主 Agent 还在不在场** [2]。Subagents 在场（下属干完要回来汇报），Handoffs 不在——交出去就不管了，前一个 Agent 退出，最后一个直接面对用户 [1]。像接力赛，棒子交出去跑的人就换了 [1]。
+
+**Skills 只有一个 Agent** [2]。Skill 是工具不是 Agent，别把它算进多智能体。
+
+**Router 的汇总必须单独一步**：把几个专家的结果合成一个答复；省了这步就是把几段散结果直接丢给用户 [2]。
+
+## 为什么要拆，而不是「一个 Agent + 更多工具」
+
+| 一个 Agent 全包 | 拆成多个 |
+| --- | --- |
+| 工具清单越加越长，模型选错工具 | 每个 Agent 只带自己那几个 |
+| system prompt 越写越长，几套规则互相打架 | 每个 Agent 一套 prompt，只管一件事 |
+| 一处跑偏，整条链全废 | 某一环出错只影响那一段 |
+| 上下文塞着所有中间结果 | 各管各的上下文 |
+
+[5]
+
+## ⚠️ 代价：不是越多越好
+
+多一个 Agent 就多一次模型调用，**更慢、更贵** [5]。任务简单、一个 Agent 加几个工具就够时，别拆 [2]。
+
+---
+
+⚠️ 这卡来自第 41 集幻灯片，**暂无代码实测**，四种模式的 API 写法你笔记里标着「等敲过再补」[6]。所以我不给代码——具体怎么声明 handoff、怎么挂 subagent，各框架差别很大，我不确定你用的是哪套。
+
+你现在是想选模式，还是已经定了要写代码？前者我可以帮你按任务特征对一下，后者得先确认框架。",0.8604651162790697,0.70109352738968
+format 和 invoke 差在哪,"['06 模板类的 format 和 invoke > 二、format 和 invoke 的四点区别\n\n| 区别 | **`format`** | **`invoke`** |\n| --- | --- | --- |\n| **功能** | 纯字符串替换，解析占位符生成提示词 | **Runnable 接口标准方法**，解析占位符生成提示词 |\n| **返回值** | ⭐ **字符串**（`str`）| ⭐ **`PromptValue` 类对象** |\n| **传参** | `.format(k=v, k=v, ...)` | `.invoke({""k"": v, ""k"": v, ...})` |\n| **解析** | 只支持 `{}` 占位符 | ⭐ **`{}` 占位符 + `MessagesPlaceholder`** |', '06 模板类的 format 和 invoke > 二、format 和 invoke 的四点区别 > 逐条说清\n\n**① 功能**：两个都是""把占位符替换成真值""，**干的事一样**；区别在**""是谁规定的方法""**（一个是模板自己的，一个是框架统一接口的）。\n\n**② 返回值**：这是**最直观的区别** ——\n- `format` → **直接给你字符串**（拿去做 `print` 正合适）\n- `invoke` → **给你一个 `PromptValue` 对象**（要 `.to_string()` 才变字符串）\n\n**③ 传参**：**写法完全不同**\n- `format` → **展开的关键字参数**：`format(k=v, k=v, ...)`\n- `invoke` → **一个字典**：`invoke({""k"": v, ...})`\n\n**④ 解析能力**：⭐ **这条最关键** ——\n- `format` **只认 `{}`**\n- `invoke` **除了 `{}`，还能认 `MessagesPlaceholder`**\n\n---', '06 模板类的 format 和 invoke > 五、那到底用哪个\n\n| 场景 | 用哪个 |\n| --- | --- |\n| **只想打印看看**提示词长啥样 | ⭐ **`format`**（更短，直接出字符串）|\n| **要接链式调用**（`模板 \\| 模型`）| ⭐ **`invoke`**（**`format` 上不了链**）|\n| 提示词里要塞**对话历史**（`MessagesPlaceholder`）| ⭐ **只能 `invoke`** |\n\n---', '06 模板类的 format 和 invoke > 六、总结\n\n> **三个模板类的 `format` 和 `invoke`，是从两个""爹""那儿继承来的**：`format` 来自 `BasePromptTemplate`，`invoke` 来自 `Runnable`。\n> - **`format`**：传**关键字参数**、返回**字符串**、只认 `{}` —— **适合""打印看看""**\n> - **`invoke`**：传**字典**、返回 **`PromptValue`**、**还能认 `MessagesPlaceholder`**、**能上链** —— **适合""真干活""**\n> - ⭐ **选哪个就一句话**：**看看 → `format`；要用 → `invoke`。**', '07 ChatPromptTemplate > 六、⚠️ 必须是 `invoke`，`format` 不行\n\n> **课程原话**：**""必须是 invoke，format 无法注入。""**\n\n**为什么？** —— **正好接上第 06 节那张表**：\n\n| | 能解析什么 |\n| --- | --- |\n| **`format`** | 只认 `{}` 占位符 → ⚠️ **认不出 `MessagesPlaceholder`** |\n| **`invoke`** | `{}` **+ `MessagesPlaceholder`** → ⭐ **能注入历史会话** |\n\n> ⭐ **所以：只要模板里用了 `MessagesPlaceholder`，`format` 这条路就直接封死** —— **只能用 `invoke`。**\n\n---', '06 模板类的 format 和 invoke > 一、为什么三个模板类""都有 format 和 invoke""？\n\n**因为它们从两个""爹""那儿各继承了一个方法。**\n\n**你代码里那份继承链（准确的）：**\n\n```\nPromptTemplate        -> StringPromptTemplate   -> BasePromptTemplate -> RunnableSerializable -> Runnable\nFewShotPromptTemplate -> StringPromptTemplate   -> BasePromptTemplate -> RunnableSerializable -> Runnable\nChatPromptTemplate    -> BaseChatPromptTemplate -> BasePromptTemplate -> RunnableSerializable -> Runnable\n```\n\n**简化成一张图：**\n\n```\n        Runnable  ──定义──→  invoke 的规范\n           ↑ 继承\n   BasePromptTemplate  ──定义──→  format 的规范\n           ↑ 继承\n  PromptTemplate / FewShotPromptTemp']","**干的事一样——都是把占位符换成真值；区别在「是谁规定的方法」**：`format` 来自 `BasePromptTemplate`，`invoke` 来自 `Runnable` [4]。
+
+## 四点区别 [1]
+
+| | `format` | `invoke` |
+| --- | --- | --- |
+| 功能 | 纯字符串替换 | Runnable 接口标准方法 |
+| ⭐ 返回值 | **字符串** `str` | **`PromptValue` 对象** |
+| 传参 | `.format(k=v, ...)` | `.invoke({""k"": v, ...})` |
+| ⭐ 解析 | 只认 `{}` | `{}` + `MessagesPlaceholder` |
+
+`invoke` 拿到的是对象，要 `.to_string()` 才变字符串 [2]。
+
+## 选哪个：看看 → format；要用 → invoke [4]
+
+| 场景 | 用哪个 |
+| --- | --- |
+| 只想打印看看提示词长啥样 | `format`（更短，直接出字符串） |
+| 要接链式调用 `模板 \| 模型` | `invoke`（**`format` 上不了链**） |
+| 提示词里要塞对话历史 | **只能 `invoke`** |
+
+[3]
+
+## ⚠️ 最后那条是硬限制
+
+只要模板里用了 `MessagesPlaceholder`，`format` 这条路直接封死——它认不出这个占位符，注入不进去 [5]。课程原话：「必须是 invoke，format 无法注入」[5]。
+
+## 为什么三个模板类都同时有这两个方法
+
+因为从两个「爹」那儿各继承了一个 [6]：
+
+```
+        Runnable  ──定义──→  invoke
+           ↑ 继承
+   BasePromptTemplate  ──定义──→  format
+           ↑ 继承
+  PromptTemplate / FewShotPromptTemplate / ChatPromptTemplate
+```
+
+所以不管用哪个模板类，两个方法都在 [6]。",1.0,0.6898425538850278
+解析 JSON 文件要额外装什么,"['15 JSONLoader 与 PyPDFLoader > 一、`JSONLoader` 要额外装一个东西\n\n```bash\npip install jq\n```\n\n**课件原话**：\n\n> **""jq 是一个跨平台的 json 解析工具，LangChain 底层对 JSON 的解析就是基于 jq 工具实现的。""**\n\n> ⭐ **注意这个现象**：**一个加载器要""额外装包""** ——\n> **说明它背后请了个""专业工具""来干活**（自己不管 JSON 解析，交给 jq）。\n\n---', '15 JSONLoader 与 PyPDFLoader > 七、`PyPDFLoader` —— 加载 PDF > ⚠️ 第一步：先装依赖（**你环境里现在没装**）\n\n```bash\npip install pypdf\n```\n\n> ⭐ **实测**：不装的话，一用就报 `ModuleNotFoundError: No module named \'pypdf\'`。\n> **（跟 JSONLoader 要 `jq` 是同一类事 —— 加载器背后请了""专业工具""。）**', '15 JSONLoader 与 PyPDFLoader > 八、总结（课件原话）\n\n> **JSONLoader 依赖 jq 库，通过 `pip install jq` 安装。**\n> - ⭐ **JSONLoader 使用 jq 的解析语法**，常见如：\n>   - `.` 表示根；`.[]` 表示数组\n>   - `.name` 表示从根取 `name` 的值\n>   - `.hobby.[1]` 表示取 `hobby` 对应数组的第 2 个元素\n>   - `.[]` 表示将数组内的每个字典（JSON 对象）都取到\n>   - `.[].name` 表示取数组内每个字典（JSON 对象）的 `name` 对应的值\n> - ⭐ **JSONLoader 初始化有 4 个主要参数**：\n>   - **`file_path`**：文件路径，**必填**\n>   - **`jq_schema`**：jq 解析语法，**必填**\n>   - **`text_content`**：抽取到的是否是字符串，**默认 `True`，非必填**\n>   - **`jq_lines`**：是否是 JSONLines 文件，**默认 `False`，非必填**\n> - **JSONLines 文件：每一行都是一个独立的字典（JSON 对象）**', '15 JSONLoader 与 PyPDFLoader > 三、4 个核心参数（课件 + 实测验证）\n\n```python\nfrom langchain_community.document_loaders import JSONLoader\n\nloader = JSONLoader(\n    file_path=""./data/xxx.json"",     # ① 文件路径 —— 【必填】\n    jq_schema="".[].name"",            # ② jq 解析语法 —— 【必填】\n    text_content=True,               # ③ 抽到的是否是字符串 —— 默认 True\n    json_lines=False,                # ④ 是否是 JSONLines 文件 —— 默认 False\n)\n```\n\n| 参数 | 含义 | 必填吗 | 实测默认值 |\n| --- | --- | --- | --- |\n| **`file_path`** | 文件路径 | ⭐ **必填** | — |\n| **`jq_schema`** | jq 解析语法 | ⭐ **必填** | — |\n| **`text_content`** | 抽取到的是否是字符串 | 非必填 | ⭐ **`True`** |\n| **`jq_li', '04 文档加载器（各格式 + MinerU） > 三、内置的三兄弟（实测） > `JSONLoader` —— 读 JSON\n\n```python\nfrom langchain_community.document_loaders import JSONLoader\n\ndocs = JSONLoader(""data.json"", jq_schema=""."", text_content=False).load()\n```\n\n**实测：**\n\n```\n条数: 1\n内容: \'{""title"": ""示例"", ""tags"": [""a"", ""b""]}\'\n```\n\n| 参数 | 意思 |\n| --- | --- |\n| `jq_schema` | ⭐ **用 jq 语法指定""取哪一块""**（`"".""` = 整个对象） |\n| `text_content` | `False` 保留 JSON 结构；`True` 只取文本值 |\n\n⭐ **JSON 的难点不在读，在""取哪一层""** —— 一个大 JSON 里，你要的是 `data.items[*]` 而不是整个文件。\n\n---', '15 JSONLoader 与 PyPDFLoader > 四、⭐ `jq_lines` / ""JSONLines 文件""是什么\n\n**课件原话**：\n\n> **JSONLines 文件：每一行都是一个独立的字典（JSON 对象）。**\n\n**两种 json 文件，长得不一样：**\n\n**① 普通 JSON**（整个文件是**一个** JSON）：\n\n```json\n[\n    {""name"": ""周杰伦"", ""age"": 11, ""gender"": ""男""},\n    {""name"": ""蔡依林"", ""age"": 12, ""gender"": ""女""}\n]\n```\n\n**② JSONLines**（**每行一个** JSON，行与行之间不构成一个整体）：\n\n```json\n{""name"": ""周杰伦"", ""age"": 11, ""gender"": ""男""}\n{""name"": ""蔡依林"", ""age"": 12, ""gender"": ""女""}\n```\n\n| 你的文件是 | `jq_lines` 填 |\n| --- | --- |\n| **整个文件是一个 JSON** | `False`（**默认**）|\n| ⭐ **每行一个 JSON** | **`True`** |\n\n> ⭐ **跟 `csv` 那个 `fieldnames` 是同一类坑**：**格式不一样，参数就得跟着换。**\n\n-']","**`jq`**：
+
+```bash
+pip install jq
+```
+
+课件原话：jq 是一个跨平台的 json 解析工具，**LangChain 底层对 JSON 的解析就是基于 jq 工具实现的** [1]。
+
+⭐ 值得记住的现象：**一个加载器要「额外装包」，说明它背后请了个「专业工具」来干活**——`JSONLoader` 自己不管 JSON 解析，交给 jq [1]。跟 `PyPDFLoader` 要装 `pypdf` 是同一类事 [2]。
+
+## 装完还得会 jq 语法
+
+`jq_schema` 是必填参数，用来指定「取哪一块」[3]：
+
+| 写法 | 取什么 |
+| --- | --- |
+| `.` | 根（整个对象） |
+| `.[]` | 数组里每个字典 |
+| `.name` | 根的 `name` 值 |
+| `.hobby.[1]` | `hobby` 数组第 2 个元素 |
+| `.[].name` | 数组里每个字典的 `name` |
+
+[3]
+
+```python
+from langchain_community.document_loaders import JSONLoader
+
+docs = JSONLoader(""data.json"", jq_schema="".[].name"").load()
+```
+
+⭐ JSON 的难点不在读，在「取哪一层」——一个大 JSON 里你要的是 `data.items[*]` 而不是整个文件 [5]。",0.9473684210526315,0.6568144950630922
+怎么把一个普通函数塞进链里,"['11 自定义函数入链（RunnableLambda） > 六、总结（课程原话）\n\n> **如果要在链中加入自定义函数，可以选择：**\n> - **将函数封装入 `RunnableLambda` 类对象，其是 `Runnable` 接口实例，可以直接入链**\n> - ⭐ **直接将函数入链，函数会自动转换为 `RunnableLambda` 对象**\n\n---', '11 自定义函数入链（RunnableLambda） > 三、写法二：函数**直接**入链（自动转换）\n\n**不用 `RunnableLambda`，直接把函数写在链里**：\n\n```python\nchain = first_prompt | model | (lambda ai_msg: {""name"": ai_msg.content}) | second_prompt | model | str_parser\n#                              ⭐ 注意：要用【括号】把 lambda 括起来\n```\n\n> ⚠️ **写法上要加括号** —— 因为 `|` 的优先级问题，**不加括号会先算右边的表达式**。\n\n**课程原话**：\n\n> **跳过 `RunnableLambda` 类，直接让函数加入链也是可以的。**\n> **因为 `Runnable` 接口类在实现 `__or__` 的时候，支持 `Callable` 接口的实例。**\n> **函数就是 `Callable` 接口的实例。**\n\n---', '11 自定义函数入链（RunnableLambda） > 这一章出现的新东西\n\n| 名字 | 是什么 | 用在哪 |\n| --- | --- | --- |\n| **`RunnableLambda`** | ⭐ LangChain 内置的类，**把""普通函数""包成 `Runnable` 接口实例** | 让**自定义函数**能入链 |\n| **`lambda` 匿名函数** | **一行写完的临时函数** | 写""简单的转换逻辑"" |\n| **函数直接入链** | ⭐ **`\\|` 右边直接写函数**（**自动转成 `RunnableLambda`**）| 少写一层包装 |\n| **`__or__` 支持 `Callable`** | **原理**：`__or__` 的签名里有 `Callable`，所以""函数也能接"" | 第 09 节讲过的那个机制 |\n\n---', '11 自定义函数入链（RunnableLambda） > 四、⭐ 原理：回到第 09 节那段 `__or__` 源码\n\n**课程贴出的源码（就是我们 09 节看过的那段）：**\n\n```python\ndef __or__(\n    self,\n    other: Runnable[Any, Other]\n    | Callable[[Iterator[Any]], Iterator[Other]]\n    | Callable[[AsyncIterator[Any]], AsyncIterator[Other]]\n    | Callable[[Any], Other]                    # ⭐ 函数在这里\n    | Mapping[str, Runnable[Any, Other] | Callable[[Any], Other] | Any],\n) -> RunnableSerializable[Input, Other]:\n```\n\n> ⭐ **课程原话**：**""符号 `|`（底层是调用 `__or__`）组链，是支持函数加入的。其本质是将函数自动转换为 `RunnableLambda`。""**\n\n**所以**：\n\n| 你写的 | 底层 |\n| --- | --- |\n| `RunnableLambda(my_func)` | **显式**包一层 ', '08 Chain 的基础使用 > 五、⭐ 为什么""链还能再入链""\n\n> **链本身（`chain`）也是一个 `Runnable`** —— 因为它就是 `RunnableSerializable`。\n\n**这意味着**：\n\n```python\nchain1 = prompt_template | model\nchain2 = prompt_template2 | chain1        # ← 链可以当""另一个链的一环""\n```\n\n> ⭐ **课程原话**：**""返回值 chain 对象是 `RunnableSerializable` 对象 —— 是 `Runnable` 接口的直接子类，也是绝大多数组件的父类。""**\n> **所以""链""和""组件""在系统眼里是同一类东西** —— **这才是它最厉害的地方。**\n\n---', '08 Chain 的基础使用 > 三、怎么建链 + 怎么执行（代码） > ⭐ 三个要点（课程原话）\n\n| # | 要点 |\n| --- | --- |\n| ① | **通过 `\\|` 链接提示词模板对象和模型对象** |\n| ② | **返回值 `chain` 是 `RunnableSerializable` 对象** —— 是 `Runnable` 接口的直接子类 |\n| ③ | **通过 `invoke` 或 `stream` 进行""阻塞执行""或""流式执行""** |\n\n> ⭐ **注意 `chain.invoke({...})` 里传的是""一个字典""** ——\n> **因为链的开头是""提示词模板""，模板要的就是""变量字典""**（`{""history"": ...}`）。\n\n---']","**两种，效果一样** [1]：
+
+```python
+from langchain_core.runnables import RunnableLambda
+
+def to_vars(ai_msg):
+    return {""name"": ai_msg.content}
+
+# 写法一：显式包一层
+chain = first_prompt | model | RunnableLambda(to_vars) | second_prompt | model | str_parser
+
+# 写法二：函数直接入链，自动转成 RunnableLambda
+chain = first_prompt | model | to_vars | second_prompt | model | str_parser
+```
+
+⭐ 推荐写法二，少写一层包装 [1]。
+
+## ⚠️ 用 lambda 必须加括号
+
+```python
+chain = first_prompt | model | (lambda ai_msg: {""name"": ai_msg.content}) | second_prompt | model | str_parser
+```
+
+因为 `|` 的优先级问题，不加括号会先算右边的表达式 [2]。具名函数没这个问题。
+
+## 原理：`__or__` 的签名里就写着 `Callable`
+
+```python
+def __or__(
+    self,
+    other: Runnable[Any, Other]
+    | Callable[[Any], Other]          # ⭐ 函数在这里
+    | Mapping[str, ...],
+) -> RunnableSerializable[Input, Other]:
+```
+[4]
+
+所以 `| my_func` 是**隐式**转换——`__or__` 内部帮你包成 `RunnableLambda` [4]。这印证了那条结论：**`|` 右边可以是任何东西，因为怎么接由左边说了算** [4]。
+
+## 函数在链里通常干什么
+
+做**格式转换**：上一环的输出形状跟下一环的输入要求对不上，中间插个函数搬一下。上面例子里模型返回 `AIMessage`，而下一个 prompt 要的是变量字典，所以 `{""name"": ai_msg.content}` [2]。
+
+⚠️ 注意函数的入参是**上一环的完整输出对象**，不是字符串——所以要 `.content` 而不是直接当文本用。",0.8095238095238095,0.697971274707446
+递归限制和工具调用次数上限有什么区别,"['10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限\n\n先看默认状态：**没有任何限制**。\n\n模型自己决定调几次工具、自己决定调几轮模型。它心情好就调 1 次，Prompt 写歪了就调 30 次。\n\n**反证：不限制会出什么事**\n\n| 场景                                            | 后果                    |\n| --------------------------------------------- | --------------------- |\n| 工具返回""没查到""，模型以为要换个说法再查                         | 一路重试，每次都花钱            |\n| 两个工具互相""补数据""，模型来回调                             | 循环到 `recursion_limit` |\n| 用户一句""把所有商品的价格都查一遍""                            | 120 次工具调用，你的账单一夜翻倍    |\n| 工具自己很慢（`rag_summarize` 要 embedding + 检索 + 模型） | 一次对话拖 2 分钟，用户以为卡死     |\n\n**⭐ 关键区分：`r', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）\n\n**怎么改：**\n\n```python\nagent.invoke({""messages"": [...]}, config={""recursion_limit"": 20})\n```\n\n**三兄弟的分工（别混）：**\n\n| 谁 | 数的是什么 |\n| --- | --- |\n| `recursion_limit` | **总动作数**（问模型 + 跑工具，全算进去；最粗） |\n| `ToolCallLimitMiddleware` | 工具被调了几次 |\n| `ModelCallLimitMiddleware` | 模型被叫了几次 |\n| 你的钱包 | 以上全部相加 |\n\n> ⭐ **10007 这个默认值的真正含义**：它只保证""不会死循环到天荒地老""，**完全不保证""不贵""**。\n> 它不会在第 30 步提醒你，它会安安静静陪你把钱烧到第 10007 步。\n\n---', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）\n\n**一句话：这个 Agent 最多允许做多少个「动作」，超了就抛异常。**\n\n- **一个动作 = 问一次模型，或跑一次工具**\n- （""图的步数""是 LangGraph 的说法。你现在还没学那章，**先把它当""一次任务最多允许几个动作""看就行**，意思一模一样）\n- **默认 10007**（源码里写死：`DEFAULT_RECURSION_LIMIT`，可用环境变量 `LANGGRAPH_DEFAULT_RECURSION_LIMIT` 覆盖）\n- **超了抛 `GraphRecursionError`** —— ⭐ **不是静默停止**\n\n**实测：一次""查价格""（问模型 → 调工具 → 再问模型）到底吃几步**\n\n| `recursion_limit` | 结果 |\n| --- | --- |\n| 1 / 2 / 3 | ❌ `GraphRecursionError: Recursion limit of N reached without hitting a stop condition` |\n| 4 | ✅ 跑通，产出 4 条消息（Human / AI / Tool / AI', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限\n\n`recursion_limit` 默认 **10007**（LangGraph 1.2.14 实测）。它管的是""**图最多跑多少步**""，是防死循环的保险丝，不是钱袋子。真跑到 10007 步，你早就破产了。\n\n> **`recursion_limit` 管""别转死""，这两个中间件管""别烧钱""。**', '11 递归限制与优雅退出（44~47 集） > 二、主动退出：`RemainingSteps`（45 集） > 2.2 ⭐⭐ 关键是「余额 vs 上限」\n\n| 名字 | 是什么 | 在哪用 |\n| --- | --- | --- |\n| ⭐ **`recursion_limit`** | **config 参数**，你定的上限 | `invoke(..., config={...})` |\n| ⭐ **`remaining_steps`** | **状态字段**，系统算的余额 | `state[""remaining_steps""]` |\n\n⭐⭐ **余额不能由你直接定 —— 你定上限，它自己算。**\n\n**⚠️ 实测：`config={""remaining_steps"": 10}` 完全无效，它一直是默认的 10007。**\n\n```\nconfig={""remaining_steps"": 10}   → [router] remaining_steps=10007   ⚠️ 无视\nconfig={""recursion_limit"": 10}   → [router] remaining_steps=10      ✅ 生效\n```', '10 调用次数上限（ToolCallLimit / ModelCallLimit） > 四、⭐⭐ 核心：`exit_behavior` 超限之后怎么办 > 实测 4：`ModelCallLimitMiddleware`（`run_limit=1`，`end`）\n\n> ⭐ **为什么 `run_limit` 不能设太小：一轮带工具的问答，至少要 2 次模型调用。**\n> ```\n> 第 1 次模型调用 → 决定""我要调工具""\n> （执行工具）\n> 第 2 次模型调用 → 读工具结果，生成回答\n> ```\n> `run_limit=1` 的意思是""只允许说一句话""，那它只能说完""我要调工具""就被掐断。\n\n---']","**数的东西不一样，管的目的也不一样** [2]：
+
+| 谁 | 数的是什么 |
+| --- | --- |
+| `recursion_limit` | **总动作数**（问模型 + 跑工具，全算进去；最粗） |
+| `ToolCallLimitMiddleware` | 工具被调了几次 |
+| `ModelCallLimitMiddleware` | 模型被叫了几次 |
+| 你的钱包 | 以上全部相加 |
+
+一句话分工：**`recursion_limit` 管「别转死」，这两个中间件管「别烧钱」** [4]。
+
+## recursion_limit 为什么不能当成本上限
+
+默认 **10007**（LangGraph 1.2.14 实测，源码常量 `DEFAULT_RECURSION_LIMIT`，可用环境变量 `LANGGRAPH_DEFAULT_RECURSION_LIMIT` 覆盖）[3]。
+
+⭐ 这个默认值的真正含义：它只保证「不会死循环到天荒地老」，**完全不保证「不贵」**——它不会在第 30 步提醒你，会安安静静陪你把钱烧到第 10007 步 [2]。真跑到 10007 步你早就破产了 [4]。
+
+超了抛 `GraphRecursionError`，**不是静默停止** [3]。
+
+## 两个计数单位对不上
+
+**一轮带工具的问答最少吃 4 步**（Human / AI / Tool / AI），实测 `recursion_limit` 设 1/2/3 全炸，4 才跑通 [3]。
+
+而同样这一轮，**模型调用是 2 次** [6]：
+
+```
+第 1 次模型调用 → 决定""我要调工具""
+（执行工具）
+第 2 次模型调用 → 读工具结果，生成回答
+```
+
+所以 `ModelCallLimitMiddleware(run_limit=1)` 的意思是「只允许说一句话」，它只能说完「我要调工具」就被掐断 [6]。⭐ **`run_limit` 不能设太小** [6]。
+
+## 超限之后怎么办
+
+这是中间件比 `recursion_limit` 强的地方——你笔记第 10 篇第四节标题就是 `exit_behavior`，实测里用的是 `end` [6]。也就是说中间件可以选「优雅结束」而不是抛异常。
+
+⚠️ 修正我前面几轮的说法：`run_limit` 和 `exit_behavior` 这两个参数名确实在你笔记里，我之前说不确定是检索片段没覆盖到。但 `exit_behavior` 的**全部可选值**这次没展开，除了 `end` 之外还有什么我不确定，翻第四节正文对一下。
+
+## 怎么配
+
+```python
+agent.invoke({""messages"": [...]}, config={""recursion_limit"": 20})
+```
+[2]
+
+生产上三个一起上：`recursion_limit` 兜底防死循环，两个中间件按业务定次数上限。",0.8064516129032258,0.7127492440558466
+LangSmith 自托管怎么部署,"['LangSmith > 三、接入（三步，不改业务代码）\n\n**第 1 步：注册拿 key**\n\n`smith.langchain.com` → 用 GitHub 或 Google 登录 → 设置里找 **API Keys** → 创建 → 复制 `lsv2_pt_...`\n\n**第 2 步：`.env` 加三行**\n\n```bash\nLANGSMITH_TRACING=true\nLANGSMITH_API_KEY=lsv2_pt_xxxxxxxx\nLANGSMITH_PROJECT=xiaoxin-agent\n```', 'LangSmith\n\n> ⚠️ **本文只记两样东西：课程文档里没有的实测结论 + 你项目里怎么接。**\n> 完整概念（四大功能、界面截图）看课程配套文档 `03-LangSmith的使用.md`。\n\n---', 'LangSmith > 一、定义\n\n**LangSmith 是 LangChain 官方出的「LLM 应用可观测平台」—— 你跑 agent 的时候，它把每一步自动记下来，回到网页上画成一棵可点开的树。**\n\n**它不是什么：**\n\n| 不是 | 说明 |\n| --- | --- |\n| 不是模型 | 它不生成任何内容 |\n| 不是框架 | 不装它，你的 agent 照样跑 |\n| 不是本地工具 | ⭐ **数据要发到它的服务器**（`api.smith.langchain.com`） |\n\n⭐ **它是个""旁挂的监控""，挂在你和模型之间，只负责记录。**\n\n---', '20 项目部署：LangGraph Server 与 Studio（98~100 集） > 六、LangSmith：trace 存哪儿（99 集） > 6.1 ⚠️ Studio ≠ LangSmith 项目\n\n| | 是什么 | 在哪 |\n| --- | --- | --- |\n| **Studio** | **调试界面**（连本地服务） | `smith.langchain.com/studio/?baseUrl=...` |\n| ⭐ **LangSmith 项目** | **云端 trace 仓库** | `smith.langchain.com` → Projects |\n\n**⭐ Studio 顶上那个项目名是**本地服务名**，不是 LangSmith 项目名。**', 'LangSmith > 四、⚠️ 两个实测出来的坑 > 坑 2：数据会出你的机器\n\ntrace 是发到 `api.smith.langchain.com` 的。\n\n| 场景 | 能不能用 |\n| --- | --- |\n| 自己学习、个人项目 | ✅ 没问题 |\n| 公司内部数据、不能出内网 | ❌ **不能用云版**（要自建，或只用本地日志） |\n\n⭐ **这条面试可能问**：""你的可观测方案怎么保证数据不出内网？""\n\n---', '20 项目部署：LangGraph Server 与 Studio（98~100 集） > 四、起服务（98 集）\n\n```cmd\ncd /d E:\\Rag_learn\\09_langgraph\\hitl_demo\nlanggraph dev\n```\n\n**⭐ 终端会打印一个 Studio 链接：**\n\n```\n🎨 Open LangGraph Studio: https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024\n```']","笔记里没有这部分内容——只在「数据会出你的机器」那个坑里提了一句「要自建，或只用本地日志」[5]，没写怎么建。
+
+**先说个可能改变你决定的前提：LangSmith 自托管是商业版功能，要联系 LangChain 销售拿 license，不是 clone 个仓库 docker compose 就能跑。** 这点我比较确定，但具体套餐和价格我不确定。
+
+## 大致形态（通用知识，细节请核文档）
+
+我印象里是 **Kubernetes + Helm chart** 部署，组件大致包括：
+
+- frontend / backend API
+- PostgreSQL（元数据）
+- ClickHouse（trace 分析，这是它查询快的原因）
+- Redis（队列 / 缓存）
+- S3 兼容的对象存储（存大 payload）
+
+另外好像有个单机 docker-compose 的快速起步版，用于试用而非生产。**这几个组件的确切清单、版本要求、资源规格我不敢确认**，别照我说的做容量规划。
+
+可查方向：`docs.smith.langchain.com` 的 Self-hosted 章节，那里有官方 Helm values 和 prerequisites。
+
+## 如果你的真实目标只是「数据不出内网」
+
+那自托管 LangSmith 未必是最优解，几条更轻的路：
+
+| 方案 | 代价 |
+| --- | --- |
+| **Langfuse 自托管** | 开源，docker compose 能起，功能覆盖 trace / 评估 / prompt 管理 |
+| **Arize Phoenix** | 开源，偏本地调试和评估，起得最轻 |
+| **OpenTelemetry + 自己的 APM** | 如果公司已有 Jaeger / SkyWalking，直接接进去 |
+| **只用本地日志** | 成本 0，但没有那棵可点开的树 |
+
+Langfuse 和 Phoenix 都能自托管这点我确定，具体功能对齐程度和最新部署方式你查它们文档。
+
+⚠️ 换平台的代价：LangSmith 的自动 trace 靠环境变量开关，换别家通常要改埋点代码（多数走 OTel 或各自 SDK），不是改个 URL 就行。
+
+---
+
+回到你笔记里那条面试题——「你的可观测方案怎么保证数据不出内网」[5]，答「用开源自托管的 Langfuse / Phoenix，trace 落自己机房」比答「LangSmith 自建」更实在，因为后者要采购。
+
+你是个人学习想试试自托管，还是公司项目有合规要求？后者我可以帮你把选型对比列细一点。",0.11627906976744186,0.8477682524101715
+Milvus 的 nlist 参数怎么调,"['06 Milvus（向量数据库） > 六、已跑通的最小链路（2026-10-24 实测）\n\nprint(client.search(""demo"", data=[[1.0, 0.0, 0.0]], limit=2, output_fields=[""text""]))\n# → 苹果 1.0000 / 红富士苹果 0.9939\n```\n\n⭐ **一句话：维度要对上、flush 要记得、动态字段要开。**\n\n---', '10 稠密与稀疏检索实战（66 集） > 五、检索参数的常见调法\n\n| 参数 | 作用 | 建议 |\n| --- | --- | --- |\n| `limit` | 返回几条 | 给 RAG 用一般 **3~5**；给""融合""用要给大（**10~20**） |\n| `anns_field` | 用哪个向量字段搜 | `dense` 或 `sparse` |\n| `filter` | 先按标量过滤 | 有明显缩小条件时一定加上 |\n| `output_fields` | 带回哪些字段 | 只带你真要的，别全带 |\n\n⭐ **`limit` 这条很重要**：如果后面还要融合或重排，前一步要多召回一些（10~20），否则好结果压根没进候选。\n\n---', '06 Milvus（向量数据库） > 九、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | Collection=表、Field=列、Entity=行 |\n| 2 | ⭐ 约束 **Collection 的结构**（有哪些 Field、各自类型和属性） |\n| 3 | `FLOAT_VECTOR` / `SPARSE_FLOAT_VECTOR` |\n| 4 | `dim` 给向量字段；`max_length` 给 `VARCHAR` |\n| 5 | ⭐ 不写 Schema、字段随便塞；**Milvus 就没法帮你校验了** |\n| 6 | 稠密向量 → AUTOINDEX/HNSW/IVF_FLAT；稀疏 → SPARSE_INVERTED_INDEX；标量 → INVERTED/BITMAP |\n| 7 | ⭐ **先用条件把范围缩小，再在小范围里搜** —— 范围小，搜得快、也更准 |', '08 Milvus 准备工作与建表（63~64 集） > 二、64 集：建 Collection > 2.3 Collection 的日常操作\n\n```python\nclient.has_collection(""my_collection_1"")          # 存在吗 → True/False\nclient.list_collections()                          # 有哪些\nclient.describe_collection(""my_collection_1"")      # ⭐ 看结构：字段、函数、索引\nclient.drop_collection(""my_collection_1"")          # 删（数据一起没）\n```\n\n⭐ **`describe_collection` 是最好用的一个** —— 忘了建过什么字段、什么维度，敲它。\n\n---', '06 Milvus（向量数据库） > 八、待补（等学完 62~66 集）\n\n| 待补内容 | 什么时候补 |\n| --- | --- |\n| 索引具体怎么建、`AUTOINDEX` 和 `HNSW` 差在哪 | 第 4、6 节 |\n| `filter` 表达式怎么写 | 第 7 节「过滤」 |\n| Partition（分区）怎么用 | 课程没细讲，用到再查 |\n| LangChain 里怎么用 `Milvus` 这个 VectorStore | 学完这一章接 RAG 时 |\n| 数据量大了怎么调参 | 真压测时 |\n\n---', '06 Milvus（向量数据库） > 七、踩过的坑（都是实机踩的）\n\n| 坑 | 现象 | 解法 |\n| --- | --- | --- |\n| ⭐ **插入后不 `flush`** | `query` 返回空，以为没插进去 | 插完调 `flush(""集合名"")` —— 数据还在内存 buffer 里 |\n| **没开 `enable_dynamic_field`** | 塞 `text` 这种自定义字段报错 | 建集合时显式写 `enable_dynamic_field=True` |\n| **CMD 的 `cd` 不能跨盘** | `cd E:\\milvus` 不生效 | `cd /d E:\\milvus` |\n| **Docker 没启动** | `npipe:////./pipe/dockerDesktopLinuxEngine` 连不上 | 先开 Docker Desktop |\n| **镜像拉不下来** | bitnami/minio 被拒 | 用 `docker.1panel.live` 这个源（实测能拉） |\n\n---']","笔记里没有这部分——「检索参数的常见调法」那节只列了 `limit` / `anns_field` / `filter` / `output_fields` 四个 [2]，没提 `nlist`。而且你自己在待补里就标着「索引具体怎么建」和「数据量大了怎么调参 → 真压测时」[5]，说明这块还没学到。
+
+下面是通用知识，不是笔记内容。
+
+## 先分清 nlist 和 nprobe
+
+| 参数 | 什么时候用 | 管什么 |
+| --- | --- | --- |
+| `nlist` | **建索引时** | 把向量分成几个桶（聚类中心数） |
+| `nprobe` | **搜索时** | 查询时搜几个桶 |
+
+这俩只属于 **IVF 系列**（`IVF_FLAT` / `IVF_SQ8` / `IVF_PQ`）。`HNSW` 没有 nlist，它对应的是 `M` / `efConstruction` / `ef`。用 `AUTOINDEX` 的话这些参数由 Milvus 自己定，你不用管——这也是你笔记里稠密向量默认推荐 AUTOINDEX 的原因之一。
+
+## nlist 怎么定
+
+经验公式：**`nlist ≈ 4 × sqrt(N)`**，N 是向量条数。
+
+| 数据量 | 4×sqrt(N) | 常见取值 |
+| --- | --- | --- |
+| 10 万 | ~1265 | 1024 |
+| 100 万 | ~4000 | 4096 |
+| 1000 万 | ~12650 | 16384 |
+
+直觉：桶太少 → 每个桶太大，搜一个桶就要算很多距离，慢；桶太多 → 聚类本身耗时、内存涨，而且每个桶太小容易漏掉近邻。
+
+## nprobe 才是日常调的那个
+
+`nlist` 建完就固定了（改要重建索引），`nprobe` 每次查询都能改，是**召回率 ↔ 延迟**的旋钮：
+
+- `nprobe` 小 → 快，但可能漏
+- `nprobe` 大 → 准，但慢
+- `nprobe = nlist` → 等于暴力搜索，ANN 白建了
+
+一般从 `nprobe = 16` 或 `nlist` 的 1%~5% 起试。
+
+## 代码形状
+
+```python
+index_params = client.prepare_index_params()
+index_params.add_index(
+    field_name=""dense"",
+    index_type=""IVF_FLAT"",
+    metric_type=""COSINE"",
+    params={""nlist"": 1024},        # 建索引参数
+)
+client.create_index(""docs"", index_params)
+
+res = client.search(
+    ""docs"", data=[query_vec], anns_field=""dense"",
+    search_params={""metric_type"": ""COSINE"", ""params"": {""nprobe"": 16}},
+    limit=10, output_fields=[""text""],
+)
+```
+
+`prepare_index_params` 这个 API 名和 `search_params` 的嵌套结构我印象里是这样，但笔记片段没写，对着你装的 pymilvus 版本核。
+
+## 实用建议
+
+**几万到几百万条，直接用 AUTOINDEX，别手调。** 你笔记里待补那条「真压测时」是对的判断——没有评估集和延迟指标，调 nlist 就是瞎猜，跟融合权重那件事一个道理。
+
+真要调，顺序是：先固定 nlist（按公式），再扫 nprobe 找召回率/延迟的平衡点，最后才考虑动 nlist。
+
+可查方向：Milvus 官方文档的 Index 章节，每种索引类型都有参数表和取值范围。`nlist` 的合法上限和默认值我不确定，别照我猜的写。",0.1276595744680851,0.9461525827229798
+ef_search 参数影响什么,"['10 稠密与稀疏检索实战（66 集） > 五、检索参数的常见调法\n\n| 参数 | 作用 | 建议 |\n| --- | --- | --- |\n| `limit` | 返回几条 | 给 RAG 用一般 **3~5**；给""融合""用要给大（**10~20**） |\n| `anns_field` | 用哪个向量字段搜 | `dense` 或 `sparse` |\n| `filter` | 先按标量过滤 | 有明显缩小条件时一定加上 |\n| `output_fields` | 带回哪些字段 | 只带你真要的，别全带 |\n\n⭐ **`limit` 这条很重要**：如果后面还要融合或重排，前一步要多召回一些（10~20），否则好结果压根没进候选。\n\n---', '17 三种记忆与节点机制（78~83 集） > 四、⭐ `get` vs `search`（79 集） > 4.1 ⚠️⚠️ 语义检索要单独配\n\n> **如果希望支持语义检索，需要在 `store` 中配置索引和 `embedding` 函数。未配置索引时，`search()` 只能按照命名空间和过滤条件检索。**\n\n| 能力 | 需要什么 |\n| --- | --- |\n| **按 namespace + filter 精确筛** | **不用配任何东西** |\n| ⭐ **按语义模糊搜** | **要配 `index` + embedding** |\n\n**⭐ `Item.score` 平时是 `None`，只有语义检索才填 —— 看不到 score 就说明没配 embedding。**', '11 混合检索：加权融合与 RRF（67~68 集） > 四、几个实现细节\n\n| 项 | 说明 |\n| --- | --- |\n| ⭐ **`k=60`** | 经验值。调大 → 排名差距变小（更平滑）；调小 → 更看重冠军 |\n| **分数范围** | ⭐ 很小（0.016 级别），**别拿它跟相似度比** |\n| **两路 `limit`** | 建议一样（本例都 10），否则短的那边天然吃亏 |\n| **`hybrid_search` vs `search`** | 多路用 `hybrid_search`，单路用 `search` |\n\n---', '10 稠密与稀疏检索实战（66 集） > 四、带过滤的检索\n\n```python\nres = client.search(\n    ""my_collection_1"",\n    data=[""评估指标""],\n    anns_field=""sparse"",\n    limit=3,\n    filter=\'h2 like ""三%""\',           # ⭐ 先按章节缩小范围\n    output_fields=[""content"", ""h2""],\n)\n```\n\n⭐ **这就是建表时留 `h2` 那列的用处**：\n\n- 先在某一章里搜 → 候选范围小 → 结果更准、更快\n- 用户问""第三章讲什么"" → 直接 `filter=\'h2 like ""三%""\'`，不用靠向量猜\n\n**标量字段的索引（`INVERTED`）就是为这个服务的** —— 它加速的是 `filter`，不是向量检索。\n\n---', '11 混合检索：加权融合与 RRF（67~68 集） > 二、67 集：加权融合（WeightedRanker） > 代码\n\n```python\nfrom pymilvus import AnnSearchRequest, WeightedRanker\n\n# 两路请求（注意 limit 给大一点，融合才有候选）\nreq_dense = AnnSearchRequest(\n    data=[qv], anns_field=""dense"",\n    param={""metric_type"": ""COSINE""}, limit=10,\n)\nreq_sparse = AnnSearchRequest(\n    data=[""评估指标怎么定""], anns_field=""sparse"",\n    param={""metric_type"": ""BM25""}, limit=10,\n)\n\nres = client.hybrid_search(\n    ""my_collection_1"",\n    [req_dense, req_sparse],\n    ranker=WeightedRanker(0.7, 0.3),      # ⭐ 七成语义，三成关键词\n    limit=3,\n    output_fields=[""h2""],\n)\n```', '10 稠密与稀疏检索实战（66 集）\n\n**六、这一集的坑**\n\n| 坑 | 现象 | 解法 |\n| --- | --- | --- |\n| **稠密搜索传了字符串** | 报参数类型错 | 稠密要 `data=[向量]`，不是文本 |\n| **查询向量维度不对** | 报维度不匹配 | 跟建表的 `dim` 一致（1024） |\n| **稀疏搜索忘了中文分词** | 搜不到中文（词没被切开） | 建表时 `enable_analyzer=True` + `analyzer_params={""type"":""chinese""}` |\n| **两路分数直接比** | 判断错 | ⭐ 量纲不同，必须靠融合 |\n\n---\n\n**七、下一篇**\n\n**11 混合检索：加权融合与 RRF（67~68 集）** —— 两路都搜出来了，怎么合成一个排名。']","笔记里没有这部分——「检索参数的常见调法」那节只列了 `limit` / `anns_field` / `filter` / `output_fields` 四个 [1]，没出现 `ef_search`。你待补里也标着「索引具体怎么建 → 真压测时」。
+
+下面是通用知识，不是笔记内容。
+
+## 它影响什么
+
+**HNSW 搜索时的候选队列长度**，直接决定**召回率 ↔ 延迟**。
+
+HNSW 是多层图，查询时从上层稀疏图往下逐层贪心导航，`ef_search` 就是底层维护的那个「待考察候选集」的大小：
+
+- 值小 → 早早收敛，快，但容易停在局部最优、漏掉真正的近邻
+- 值大 → 探索更多分支，召回率高，但距离计算次数线性增加
+
+⚠️ 它**不影响索引本身**，不用重建，每次查询都能改。这是它跟 `M` / `efConstruction` 最大的区别。
+
+## 三个 HNSW 参数别混
+
+| 参数 | 时机 | 管什么 |
+| --- | --- | --- |
+| `M` | 建索引 | 每个节点连几条边（图的密度） |
+| `efConstruction` | 建索引 | 建图时的候选队列，影响图质量 |
+| `ef_search` | **查询** | 搜索时的候选队列 |
+
+约束：**`ef_search` 必须 ≥ `limit`（top-k）**，否则返回不够 k 条。一般设 `limit` 的几倍起试，比如 top-10 配 ef=64。
+
+## ⚠️ 名字各家不一样
+
+`ef_search` 是 hnswlib / FAISS / pgvector 的叫法。**Milvus 里这个参数叫 `ef`**，放在 `search_params` 里：
+
+```python
+res = client.search(
+    ""docs"", data=[query_vec], anns_field=""dense"",
+    search_params={""metric_type"": ""COSINE"", ""params"": {""ef"": 64}},
+    limit=10, output_fields=[""text""],
+)
+```
+
+pgvector 则是 `SET hnsw.ef_search = 100;`。传错名字通常不报错、参数被忽略——又一个静默失效。
+
+Milvus 里 `ef` 的合法范围和默认值我不确定，查对应版本文档。
+
+## 和 nprobe 是同一类东西
+
+你上一个问题问的 `nprobe`（IVF 系列）和这个 `ef`（HNSW）是**同一个位置的旋钮**：都是查询时调、都是拿延迟换召回、都不用重建索引。区别只在底层索引结构不同。
+
+所以调参方法论一样：**先有评估集，扫一遍 ef 画出召回率-延迟曲线，挑拐点**。没有评估集就是瞎猜。几万到几百万条用 AUTOINDEX 让 Milvus 自己定，比手调靠谱。",0.08,0.7914899674012108
+LangChain 的 Parent Document Retriever 怎么用,"['19 检索入链（RunnablePassthrough） > 六、拓展一：`as_retriever()` 是干嘛的\n\n> ⭐ **把""向量库""包装成一个 `Runnable`** —— **这样才能上链**（`retriever | format_func`）。\n\n| | |\n| --- | --- |\n| **原来是** | `vectorstore.similarity_search(问题, k=2)`（**手动调方法**）|\n| ⭐ **包装后** | `retriever`（**一个 Runnable**）→ ⭐ **能被 `\\|` 接起来** |\n\n- ⭐ **`search_kwargs={""k"": 2}`** —— **把""参数""预先定好**（不然链里没地方传 `k`）\n- ⭐ **它吃""字符串""（问题），吐 `list[Document]`**\n\n---', '04 文档加载器（各格式 + MinerU） > 六、MinerU：专门解决""复杂 PDF"" > 怎么用（2026-10-25 补：官方 SDK 版） > ⭐ 怎么接进 RAG（这一步最容易漏）\n\n**MinerU 给的是一段 Markdown 字符串，不是 `Document`。** 它不在 LangChain 的 Loader 体系里，得自己包一层：\n\n```python\nfrom langchain_core.documents import Document\n\ndocs = [Document(page_content=result.markdown, metadata={""source"": pdf_path})]\n# 然后正常：切分 → 向量化 → 入库\n```\n\n⭐ **记住这个分工：Loader 负责“变成 Document”，MinerU 负责“把复杂 PDF 变成高质量文本”。它俩不在同一层，中间要你自己搭一脚。**\n\n⚠️ **本节的参数/默认值来自官方 PyPI README（`mineru-open-sdk` 0.2.5）**，**我没跑过**（没有 token）。跑的时候有出入，以实际输出为准。\n\n---', '04 文档加载器（各格式 + MinerU） > 三、内置的三兄弟（实测） > `CSVLoader` —— 读表格\n\n```python\nfrom langchain_community.document_loaders import CSVLoader\n\ndocs = CSVLoader(""data.csv"", encoding=""utf-8"").load()\n```\n\n**实测（3 行 CSV：表头 + 2 行数据）：**\n\n```\n条数: 2                              ← ⭐ 一行一条！\n  \'name: 张三\\nage: 20\'\n  \'name: 李四\\nage: 25\'\n```\n\n⭐⭐ **关键行为：不是""整个 CSV 一条""，是""每行一条 Document""，而且自动转成 `键: 值` 格式。**\n\n**为什么这么设计**：搜索时能精确命中""某一行""，而不是把整张表塞进上下文。\n\n---', '18 LangChain 知识地图（阶段小结） > 二、⭐ 按""它吐什么""分组（这是记住它们的最好办法） > 🅰️ 干活的组件（**都是 `Runnable` 的子类**）\n\n| **向量存储** | `InMemoryVectorStore` / `Chroma` | `Document` | **检索时吐 `list[Document]`** |\n| **记忆包装** | `RunnableWithMessageHistory` | **字典** | **链的结果** |', '19 检索入链（RunnablePassthrough） > 二、第 28 节：手动版（先跑通，再看痛点）\n\n```python\nvectorstore = InMemoryVectorStore(embedding=embedding_model)\nvectorstore.add_texts([""减肥要多运动"", ""减肥要吃健康的食品""])\n\nquestion = ""我想减肥""\n\nre = vectorstore.similarity_search(question, k=2)          # ① 手动检索\nreferences = [r.page_content for r in re]                  # ② 手动取内容\nprint(f""参考资料{references}"")\n\nchain = prompt | model | str_output_parser\nprint(chain.invoke(input={""question"": question, ""references"": references}))   # ③ 手动传两个参数\n```\n\n**痛点**：**检索、拼串、传参全在链外面** —— ⭐ **跟主流程是""两截""，没连起来。**\n\n---', '04 文档加载器（各格式 + MinerU） > 三、内置的三兄弟（实测） > `JSONLoader` —— 读 JSON\n\n```python\nfrom langchain_community.document_loaders import JSONLoader\n\ndocs = JSONLoader(""data.json"", jq_schema=""."", text_content=False).load()\n```\n\n**实测：**\n\n```\n条数: 1\n内容: \'{""title"": ""示例"", ""tags"": [""a"", ""b""]}\'\n```\n\n| 参数 | 意思 |\n| --- | --- |\n| `jq_schema` | ⭐ **用 jq 语法指定""取哪一块""**（`"".""` = 整个对象） |\n| `text_content` | `False` 保留 JSON 结构；`True` 只取文本值 |\n\n⭐ **JSON 的难点不在读，在""取哪一层""** —— 一个大 JSON 里，你要的是 `data.items[*]` 而不是整个文件。\n\n---']","笔记里没有这部分——检索到的只有 `as_retriever()` 的用法，没提 `ParentDocumentRetriever`。下面是通用知识，不是笔记内容。
+
+**它解决的问题：小块检索准，但小块给模型的上下文不够。** 这个矛盾你切分时应该已经遇到了——块小则命中精准、块大则语义完整，两头都想要。
+
+它的做法是**存两套**：用小块做向量检索，命中后返回它所属的大块（父文档）。
+
+## 代码
+
+```python
+from langchain.retrievers import ParentDocumentRetriever
+from langchain.storage import InMemoryStore
+from langchain_chroma import Chroma
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+retriever = ParentDocumentRetriever(
+    vectorstore=Chroma(collection_name=""children"", embedding_function=emb),
+    docstore=InMemoryStore(),                    # 存父文档原文
+    child_splitter=RecursiveCharacterTextSplitter(chunk_size=200),
+    parent_splitter=RecursiveCharacterTextSplitter(chunk_size=1500),
+    search_kwargs={""k"": 3},
+)
+
+retriever.add_documents(raw_docs)                # ⭐ 自动切两层、分别入库
+docs = retriever.invoke(""问题"")                   # 返回的是父文档（1500 字那种）
+```
+
+## 四个参数
+
+| 参数 | 存什么 |
+| --- | --- |
+| `vectorstore` | **小块**的向量 |
+| `docstore` | **大块**的原文（键值存储，不是向量库） |
+| `child_splitter` | 切小块，用来检索 |
+| `parent_splitter` | 切大块，用来返回 |
+
+省略 `parent_splitter` 就是「整篇原始文档当父」——适合短文档。
+
+## 三个坑
+
+- **必须用 `retriever.add_documents()`**，不能自己往 vectorstore 里 `add_texts`。它要负责在 docstore 里建父子映射，绕过它检索时就找不到父文档。
+- **`InMemoryStore` 进程一停就没了**，而 Chroma 可以持久化——重启后向量还在、父文档丢了，检索直接返回空。生产要换持久化的 ByteStore（Redis / 文件系统之类）。
+- **返回的条数会「膨胀」**：`k=3` 是 3 个小块，但它们可能属于同一个父文档（会去重），也可能属于 3 个不同父文档 → 上下文一下 4500 字。算 token 预算时按父块大小算，别按子块。
+
+## 和相邻方案的区别
+
+| 方案 | 思路 |
+| --- | --- |
+| ParentDocumentRetriever | 小块检索 → 返回大块 |
+| 句子窗口检索 | 命中一句 → 返回前后 N 句 |
+| 直接调大 chunk_size | 检索和返回都用大块，牺牲精度 |
+
+---
+
+我不确定的部分：导入路径在版本间挪过（`langchain.retrievers` vs `langchain_community.retrievers`），持久化 docstore 的具体类名和参数我也没把握，对着你装的版本文档核。
+
+你是想解决「检索准但上下文太碎」，还是文档本身有很长的结构（比如法条、手册章节）？后者可能按结构切分比这个更合适。",0.0625,0.925837878850266
+并行工具调用怎么配置,"['09 扇入：静态扇入与动态扇入（38~39 集） > 二、38 集：静态扇入 > 2.3 怎么看到超步号\n\n**节点加第二个参数 `config`：**\n\n```python\ndef node4(state: OverallState, config):\n    step = config[""metadata""][""langgraph_step""]\n    print(f""我在第 {step} 个超步"")\n    return {}\n```\n\n⭐⭐ **这个值最实用的地方：验证「到底并行还是串行」。**\n\n| 打印结果 | 结论 |\n| --- | --- |\n| **两个节点步号相同** | ⭐ 真并行（同一批） |\n| **步号递增** | 有依赖，串行 |\n\n**⚠️ `config` 是靠「参数名」识别的** —— 写成 `cfg` / `conf` 会报 `TypeError: missing 1 required positional argument`。\n\n---', '25 图设计模式 + 全课地图（128~132 集 · 收官） > 五、Orchestrator-worker：编排器-工作节点（131 集）\n\n**5.2 适合的场景**\n\n- 根据主主题动态生成报告章节\n- 修改未知数量的代码文件\n- 为多个数据源分别执行分析\n- 将长文档动态拆分为若干部分处理\n\n**5.3 ⭐ 跟 Parallelization 的区别**\n\n| 模式 | 任务数量 |\n| --- | --- |\n| **Parallelization** | ⭐ **编译图时已确定（静态）** |\n| **Orchestrator-worker** | ⭐ **运行时动态计算** |', '01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 四、图怎么跑起来：Superstep（超步） > ⚠️ 但有并发上限\n\n**实测（都是 `time.sleep(1)` 的节点全连 START）：**\n\n| 并行节点数 | 总耗时 |\n| --- | --- |\n| 5 个 | 1.01s |\n| 10 个 | 1.00s |\n| ⭐ **20 个** | **2.00s** ← 翻倍了 |\n\n⭐ **说明有上限，超了就分批跑。** 这台机器 12 核，`ThreadPoolExecutor` 默认上限是 `min(32, 12+4) = 16` —— 20 个正好分成两批。\n\n**所以""并行 100 个节点能一起跑完""是错觉，超了线程池就排队。**\n\n> ⚠️ **术语上怎么用**：图**结构**上从一点分出多条线，叫「并行分支」（parallel branches，静态说法没问题）；**执行**时说「并发」（concurrent）才准确。\n\n---', '01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 四、图怎么跑起来：Superstep（超步） > ⭐⭐ 说清楚：是「并发」不是「并行」\n\n**这两个词经常被混用，但意思不一样：**\n\n| | **并发（Concurrency）** | **并行（Parallelism）** |\n| --- | --- | --- |\n| 定义 | **多个任务交替推进** | **多个任务同时执行** |\n| 需要多核吗 | 不需要 | 需要 |\n| 比方 | 一个人来回切着做两件事 | 两个人各做一件 |\n\n⭐⭐ **LangGraph 做的是「并发调度」** —— 它把这一轮的节点同时派出去，谁先好算谁的。\n\n**实测（两个节点各等 1 秒）：**\n\n```\n同步 invoke  + 两个 time.sleep(1)   → 总耗时 1.00s     ← 同时等的，不是 2 秒\n异步 ainvoke + 两个 asyncio.sleep(1) → 总耗时 1.00s\n```\n\n**所以同步写法也是并发的** —— 不用特意换 `ainvoke` 才有并发。', '19 中断的检查点与静态断点（91~97 集） > 四、静态断点（94~97 集） > 4.4 两个设置位置\n\n```python\n# ① 编译时（固定，所有调用生效）\ngraph = builder.compile(\n    checkpointer=cp,\n    interrupt_before=[""node_a""],\n    interrupt_after=[""node_b""],\n)\n\n# ② 调用时（临时，只本次生效）\ngraph.invoke({}, config, interrupt_before=[""node_a""])\n```\n\n**⭐ 优先级规则：参数优先、编译兜底。**\n\n| 调用时传的 | 结果 |\n| --- | --- |\n| **非空列表** | ⭐ **完全覆盖**编译配置 |\n| **`None` / `[]`** | ⭐ **回退**到编译配置 |', '07 控制流：边与并行（28~31 集） > 四、31 集：静态分支与并行节点 > 4.2 并行节点 = 最简单的静态分支\n\n**多个节点都从同一个上游触发，它们会在同一个超步被激活：**\n\n```python\nbuilder.add_edge(START, ""node_a"")\nbuilder.add_edge(START, ""node_b"")\nbuilder.add_edge(""node_a"", END)\nbuilder.add_edge(""node_b"", END)\n```\n\n```\n        ┌── node_a ──┐\nSTART ──┤            ├── END\n        └── node_b ──┘\n```\n\n**实测（04 篇也测过）：两个节点都看到初始快照、都跑完后统一合并。**']","笔记里没有这部分——检索到的都是**节点级**的并发（多个节点从 START 分出、同一超步激活），没提工具调用怎么并行。这是两层不同的东西，别混。
+
+## 先分清两层
+
+| 层 | 谁决定 | 你要配什么 |
+| --- | --- | --- |
+| **模型愿不愿意一次吐多个 tool_call** | 模型能力 + 请求参数 | `parallel_tool_calls` |
+| **拿到多个 tool_call 后怎么执行** | 框架（ToolNode / 你的循环） | 通常不用配 |
+
+大多数人问「怎么配置」其实卡在第一层。
+
+## 第一层：模型侧
+
+支持的工具调用协议本来就允许一条 AI 消息里带多个 `tool_calls`，**支持的模型默认就是开的**，你不用做任何事。想关掉才要显式传：
+
+```python
+model.bind_tools([get_weather, get_time], parallel_tool_calls=False)
+```
+
+⚠️ `parallel_tool_calls` 是 OpenAI 系的参数名。Anthropic 那边我印象里没有同名开关（靠提示词或 `tool_choice` 间接影响），别照抄。`bind_tools` 是否原样透传这个参数，也要看你装的 langchain-openai 版本——我不确定，查文档。
+
+另外：**模型支持 ≠ 模型会用**。简单问题它照样只调一个。想强制并行，提示词里明说「同时查询 A 和 B」比调参数有效。
+
+## 第二层：执行侧
+
+`ToolNode` 拿到带多个 tool_call 的消息，会把这些调用一起派出去。异步路径用 `asyncio.gather`，同步路径走线程池——所以**同步写法也是并发的**，不用特意换 `ainvoke`。
+
+这一点你笔记在节点层实测过：两个 `time.sleep(1)` 的节点同步 invoke 总耗时 1.00s [4]。工具执行走的是同一套调度机制。
+
+自己写循环的话：
+
+```python
+import asyncio
+
+async def run_tools(tool_calls):
+    return await asyncio.gather(*[
+        tools[c[""name""]].ainvoke(c[""args""]) for c in tool_calls
+    ])
+```
+
+⚠️ 用 `ainvoke` 而不是 `invoke`——在 async 函数里调同步阻塞版本会堵住事件循环，并行就假了。这跟你笔记里「async 节点别用 time.sleep」是同一个坑。
+
+## 三个提醒
+
+- **有并发上限**。笔记在节点层实测过：20 个并行节点耗时翻倍，因为线程池默认 `min(32, 核数+4)` [3]。工具调用同理，一次 50 个不会真同时跑。
+- **有副作用的工具慎并行**：两个工具都写同一条记录，顺序不保证。
+- **失败要单独兜**：`gather` 默认一个抛异常就整体抛，其余结果丢了。想各自兜底用 `return_exceptions=True`，再逐个判断。
+
+---
+
+你是模型不肯一次调多个，还是调了多个但跑得慢？前者是模型/提示词问题，后者才看执行层。",0.15151515151515152,0.6628127204037345
+熔断机制怎么实现,"['12 节点容错：重试 · 超时 · 错误处理（48~51 集） > 一、三个机制总览\n\n| 问题 | 机制 | 参数 |\n| --- | --- | --- |\n| **临时故障** | 重试 | `retry_policy` |\n| **跑太久** | 超时 | `timeout` |\n| **救不回来** | 错误处理 | `error_handler` |\n| **重复计算** | 缓存 | `cache_policy`（52~55 集） |\n\n---', '18 动态中断：HITL 与七种模式（84~90 集） > 五、⭐ 四条使用规范（90 集） > 5.5 ⭐⭐ 副作用必须幂等（或者挪位置）\n\n> **幂等性：多次执行的结果等价于一次执行。**\n> **中断恢复时，断点所在函数会被重复执行 —— 如果断点之前存在不满足幂等的副作用操作，会导致多次调用结果不一致。**\n\n**三种解法：**\n\n**① 用幂等操作**\n\n```python\ndb.upsert_user(user_id=..., status=""pending_approval"")   # ⭐ upsert 幂等\napproved = interrupt(""Approve this change?"")\n```\n\n**⭐ `upsert` = 有就更新、没有就插入 —— 跑三次和一次结果一样。**\n\n**② 放在断点之后**\n\n```python\napproved = interrupt(""Approve this change?"")     # 先停\nif approved:\n    db.create_audit_log(...)                     # ⭐ 只执行一次\n```\n\n**③ ⭐ 放在另一个节点（最彻底）**\n\n```python\ndef approval_node(state):\n    return {""approved"": int', '18 动态中断：HITL 与七种模式（84~90 集） > 一、两种中断（84 集）\n\n| 类型 | 怎么触发 | 是业务逻辑吗 |\n| --- | --- | --- |\n| ⭐ **动态中断** | **节点里调 `interrupt()`**，可按条件 | ✅ **是**（人机交互、审批） |\n| **静态中断** | **`compile(interrupt_before=...)`**，运行前定死 | ❌ **不是**（调试用） |\n\n**⭐⭐ 差别：动态能“看情况”，静态只能“到那儿就停”。**\n\n**⭐ 本节只讲动态，静态在 94~97 集。**\n\n---', '18 动态中断：HITL 与七种模式（84~90 集） > 七、自测题\n\n1. ⭐ 动态中断和静态中断的区别？各用在哪？\n2. ⭐⭐ 恢复时，节点是从断点继续，还是从头重跑？\n3. ⭐ 一个节点里 3 个 `interrupt()`，节点总共执行几次？\n4. ⭐⭐ resume 值是按什么对应的？ID 还是位置？\n5. ⭐ 为什么不能用 `try/except` 包 `interrupt()`？\n6. ⭐ 为什么改了断点顺序会导致“数据变成别的”？会报错吗？\n7. ⭐ `interrupt()` 能传函数吗？为什么？\n8. ⭐⭐ 断点之前要写数据库，三种解法是什么？\n9. “有 `interrupt()` 就是 HITL”这句话对吗？\n10. 工具级审批跟节点级审批比，好在哪？', '18 动态中断：HITL 与七种模式（84~90 集） > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | **动态=代码里 `interrupt()`（业务）；静态=编译参数（调试）** |\n| 2 | ⭐ **从头重跑** |\n| 3 | ⭐ **4 次**（N+1） |\n| 4 | ⭐ **按节点内调用顺序（位置/索引）**，不是 ID |\n| 5 | ⭐ **`GraphInterrupt` 被吞 → 框架感知不到 → 不中断且不报错** |\n| 6 | ⭐ **按位置取值 → 拿了别人的值；不报错** |\n| 7 | ❌ **不能，要 JSON 序列化** |\n| 8 | ⭐ **①`upsert` 幂等 ②放断点后 ③放另一个节点** |\n| 9 | ❌ **错。恢复数据是程序给的不算 HITL** |\n| 10 | ⭐ **粒度细（按工具控）、不用改图、工具内聚** |', '18 动态中断：HITL 与七种模式（84~90 集） > 五、⭐ 四条使用规范（90 集） > 5.5 ⭐⭐ 副作用必须幂等（或者挪位置）\n\n| 场景 | 用哪个 |\n| --- | --- |\n| **数据库写** | **① `upsert`**（本来就该幂等） |\n| **发邮件 / 发消息** | ⭐ **③ 另开节点**（没法幂等，只能隔离） |\n| **简单判断后动作** | **② 放断点后** |\n\n---']","笔记里没有熔断——第 12 篇讲的是重试、超时、错误处理三件套 [4]，没有 circuit breaker。下面是通用知识，不是笔记内容。
+
+**核心区别：重试是「这次再试一下」，熔断是「一段时间内别再试了」。** 熔断器有**跨调用的状态**，你笔记里的 `error_handler` 每次调用独立判断，不记历史，所以它不是熔断。
+
+## 三个状态
+
+```
+CLOSED（正常放行）
+   │ 失败次数达阈值
+   ↓
+OPEN（直接拒绝，不调下游）
+   │ 冷却时间到
+   ↓
+HALF_OPEN（放一个探针试试）
+   ├─ 成功 → CLOSED
+   └─ 失败 → OPEN（重新计时）
+```
+
+关键在 OPEN 状态**不发起真实调用**，直接抛异常或走兜底——这才是它保护下游的地方。
+
+## 最小实现
+
+```python
+import time
+
+class CircuitBreaker:
+    def __init__(self, threshold=5, cooldown=30):
+        self.threshold = threshold      # 连续失败几次就断
+        self.cooldown = cooldown        # 断开后冷却多少秒
+        self.failures = 0
+        self.opened_at = None
+
+    def call(self, fn, *args, **kwargs):
+        if self.opened_at is not None:
+            if time.time() - self.opened_at < self.cooldown:
+                raise RuntimeError(""circuit open"")     # ⭐ 不调下游
+            self.opened_at = None                      # 进 HALF_OPEN，放一个探针
+
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            self.failures += 1
+            if self.failures >= self.threshold or self.opened_at is None:
+                self.opened_at = time.time()           # HALF_OPEN 探针失败 → 立刻重开
+            raise
+        else:
+            self.failures = 0                          # 成功就清零
+            return result
+```
+
+这段是教学版，够说明原理，**生产别直接用**：没有线程锁（并发下计数会错）、没有滑动窗口（只看连续失败，低频错误永远攒不够）、HALF_OPEN 没限制探针数量。
+
+## 生产用现成的
+
+- **Python**：`pybreaker`（我确定有，具体 API 和是否支持 async 你查文档）
+- **Java**：Resilience4j（Hystrix 已停止维护，别选）
+- **服务网格**：Istio / Envoy 的 outlier detection，在 sidecar 层做，业务代码零改动
+
+## ⚠️ 和重试的顺序
+
+**熔断在外，重试在内**：
+
+```
+熔断器 → 重试 → 真实调用
+```
+
+反过来的话，重试的每次失败都被熔断器计数，3 次重试就顶掉 3 个失败额度，阈值瞬间被打穿。
+
+另外**重试会放大故障**——下游已经挂了，每个请求还重试 3 次，等于给它 3 倍压力。这正是需要熔断的原因：重试解决偶发抖动，熔断解决持续故障。你笔记里那句「重试解决偶发，不解决一直失败」[2]，缺的下半句就是熔断。
+
+## 阈值怎么定
+
+没有通用值，取决于下游的正常错误率。要点：
+- 用**失败率 + 最小请求数**，别用绝对次数（低流量时 5 次失败可能只是巧合）
+- 只统计「下游的错」，参数校验失败这类不该算进去
+- 冷却时间从 10~30s 起试，太短等于没断
+
+---
+
+你是要在 LangGraph 节点里加，还是给普通 HTTP 客户端加？前者的话熔断器实例要放在节点函数外面（模块级或闭包），放里面每次重建就白做了。",0.08064516129032258,0.6631551359021024
+GraphRAG 怎么做社区摘要,"['00 教材总目录（学习路线图） > 六、应用模式章节 > 6.1 RAG\n\n| # | 章节 | 讲什么 | 状态 |\n| --- | --- | --- | --- |\n| 01 | RAG 介绍 | 为什么要 RAG | ✅ |\n| 02 | 向量基础概念 | 什么是 embedding | ✅ |\n| 03 | 余弦相似度算法 | 怎么算""像不像"" | ✅ |\n| 04 | 文档加载器（各格式 + MinerU） | ⭐ 不同格式用不同 Loader，挑错了内容直接丢 | ✅ |\n| **05** | **RAG 架构**（2-Step / Agentic / Hybrid） | ⭐ **检索放代码里，还是交给模型自己决定** | ✅ 概念篇 |\n| **06** | **Milvus**（60~61 集：认识 + 基本概念） | ⭐ 别的库按值查，它按""像不像""查 + Collection/Schema/Index | ✅ 概念·无实测 |\n| **07** | **稠密向量与稀疏向量**（62 集） | ⭐ 一个管""意思像""，一个管""一字不差""，死穴互补 | ✅ 概念·无实测 |\n', '00 教材总目录（学习路线图） > 五、LangGraph 章节\n\n**定位**：`create_agent` 不够用时，自己画图。\n\n| # | 章节 | 讲什么 | 状态 |\n| --- | --- | --- | --- |\n| **01** | **LangGraph 定位 · 三要素与图运行过程**（8~10 集） | ⭐ State/Node/Edge + **超步三阶段** + **并发 ≠ 并行** | ✅ 实测 |\n| **02** | **两种 API 风格 · 搭第一个图 · 可视化**（11~13 集） | ⭐ Graph API vs Functional API + 五步搭图 + `draw_mermaid()` | ✅ 实测 |\n| **03** | **State 的三种实现**（14~15 集） | ⭐ TypedDict / dataclass / Pydantic 差在哪 + 官方为什么推 TypedDict | ✅ 实测 |\n| **04** | **状态规约 reducer**（16 集） | ⭐ **`(旧值, 新值) -> 合并值`** + `add`/`add_messages` 差在哪 | ✅ 实测 |\n| **05** | **节点读/写状态与并行执行**（18~21 集） | ⭐ 只能 `return` 不能改 + 扇入 + *', 'LangGraph > 进度\n\n| # | 章节 | 状态 |\n| --- | --- | --- |\n| 01 | [为什么需要 LangGraph](知识点章节/01_为什么需要LangGraph.md) | ✅ |\n| 02 | [StateGraph 三件套：State / Node / Edge](知识点章节/02_StateGraph三件套.md) | ✅ |\n| 03 | [条件边与循环（谁决定循环几次）](知识点章节/03_条件边与循环.md) | ✅ |\n| 04 | 状态设计：reducer 深入 | ⬜ 待写 |\n| 05 | 给图接 checkpointer（持久化） | ⬜ 待写 |\n| 06 | interrupt：跑到一半停下等人 | ⬜ 待写 |\n| 07 | 子图与多 Agent 协作 | ⬜ 待写 |', '05 RAG 架构：2-Step 与 Agentic > 四、三种架构对比（幻灯片原表）\n\n| 架构 | 介绍 | 可控性 | 扩展性 | 延迟 | 场景 |\n| --- | --- | --- | --- | --- | --- |\n| **2-Step RAG** | 每次调用模型前都做知识检索，流程简单、可控 | ✅ **High** | ❌ **Low** | ⚡ **Fast** | FAQs、文档问答机器人 |\n| **Agentic RAG** | 由 LLM 来思考何时进行知识检索 | ❌ **Low** | ✅ **High** | Variable | 绑定了很多工具的研究助手 |\n| **Hybrid** | 结合两种方式的特点，并加入答案验证环节 | Medium | Medium | Variable | 对回答质量要求非常高的特殊领域 |\n\n⭐ **怎么读这张表：可控性和扩展性是一对""此消彼长""的东西** —— 你越想让它灵活，就越难预测它到底干了什么。\n\n---', '01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 九、还没搞清\n\n| 问题 | 什么时候搞清 |\n| --- | --- |\n| reducer 到底怎么写 | 16 集 |\n| 条件边的代码长什么样 | 后面 Edge 那几集 |\n| 怎么把图画出来看 | 13 集（可视化） |\n| 超步和 checkpoint 的关系 | checkpointer 那卡 |', '01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 八、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | State（共用数据）/ Node（干活的函数）/ Edge（怎么走） |\n| 2 | ❌ 不能。⭐ **只返回局部更新，运行时统一合并** —— 否则并行打架、没法回滚、没法快照 |\n| 3 | **路由 → 执行 → 提交** |\n| 4 | ⭐ **下一轮（下一个超步）才看得到** |\n| 5 | ⭐ 不隔离的话**结果依赖谁先跑**，同样的图两次结果不同 |\n| 6 | 由 **reducer** 决定（下一卡讲） |\n\n---']","笔记里没有这部分——你的 RAG 章节到稠密/稀疏向量为止 [1]，全是向量检索那条线，没有 GraphRAG。下面是通用知识，不是笔记内容。
+
+**一句话：社区摘要 = 先把知识图谱聚成簇，再让 LLM 给每一簇写一份「报告」，查询时拿报告而不是原文去回答。** 它是**离线**产物，不是查询时才算。
+
+## 整条流水线
+
+```
+原文 → 切块
+  ↓ LLM 抽取
+实体 + 关系（谁-什么关系-谁）
+  ↓ 建图 + 同名实体合并
+知识图谱
+  ↓ 社区检测（Leiden，层次化）
+社区：C0 粗 → C1 → C2 → C3 细
+  ↓ 每个社区喂给 LLM
+community report（标题 + 摘要 + 关键发现 + 重要度评分）
+```
+
+关键是**层次化**：Leiden 算法（Louvain 的改进版）产出多层划分，同一批实体在不同粒度上被分组。C0 可能只有十几个大主题，C3 有几百个小簇。查询时按问题范围选层级。
+
+## 摘要里装什么
+
+给 LLM 的输入是**该社区内的实体列表 + 关系列表 + 相关原文片段**，要求输出结构化报告，大致是：
+
+- title：这个社区讲什么
+- summary：一段总述
+- findings：几条「关键发现」，每条带解释
+- rating：重要性打分，用来排序
+
+⚠️ 报告是**模型生成的文本**，不是图结构的机械汇总——所以它会有幻觉，也会漏掉图里存在但没被写进报告的关系。
+
+## 查询时怎么用（这才是它的价值）
+
+| | 干什么 | 用不用社区摘要 |
+| --- | --- | --- |
+| **Local search** | 「张三的具体经历是什么」 | 主要用实体邻域 + 原文 |
+| **Global search** | ⭐「整个数据集的主要主题有哪些」 | **map-reduce 扫全部社区报告** |
+
+Global search 的做法：把问题 + 每份报告分别喂给模型（map），各自产出带评分的局部答案，再汇总成最终回答（reduce）。
+
+这解决的是向量 RAG 的死穴：**「总结全部」这种问题没有可检索的相似片段**——top-k 检索永远只能看到局部。社区摘要相当于预先把全局观点算好了。
+
+## 代价（决定你要不要上）
+
+- **索引极贵**：每个 chunk 至少一次抽取调用，加上每个社区一次摘要调用。几十万字的语料索引成本可能是向量方案的几十倍。
+- **增量更新麻烦**：新增文档会改变图结构 → 社区划分可能变 → 受影响的报告要重写。
+- **慢**：global search 要扫几十上百份报告，延迟远高于一次向量检索。
+- **抽取质量决定一切**：实体消歧没做好（「张三」和「张三丰」合并了），后面全歪。
+
+所以我的建议：**先确认你的问题里真有「全局归纳类」**。如果全是「XX 怎么配置」这种点查，向量 RAG + reranker 就够了，GraphRAG 是纯浪费。
+
+## 怎么跑
+
+微软 GraphRAG 是配置驱动的 CLI，不是几行代码能演示的：
+
+```bash
+pip install graphrag
+graphrag init --root ./ragtest      # 生成 settings.yaml + .env + prompts/
+# 放语料进 ragtest/input/，配好模型和 key
+graphrag index --root ./ragtest     # ⭐ 这一步产生社区报告
+graphrag query --root ./ragtest --method global ""主要主题有哪些""
+```
+
+产物是 parquet 文件，社区报告在 `create_final_community_reports` 那张表里，可以直接读出来看。
+
+⚠️ 我不确定的部分：命令名和配置项在版本间改动很大（早期是 `python -m graphrag.index`），`settings.yaml` 里 `community_reports` 那节的字段名（`max_length` / `max_input_length` 之类）我没把握，别照抄。提示词模板在 `prompts/` 下，改摘要风格就改那个文件——具体文件名对版本核。
+
+可查方向：microsoft.github.io/graphrag 的 Indexing / Query 章节，以及 `prompts/community_report.txt` 本身，读那个文件比读文档更能搞清它到底让模型干什么。
+
+---
+
+你是想解决「向量检索答不了全局性问题」，还是在调研选型？前者我可以帮你对比一下更轻的方案（比如先聚类再摘要，不建完整图谱）。",0.05263157894736842,0.8891886714809719

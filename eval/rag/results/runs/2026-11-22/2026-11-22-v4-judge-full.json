@@ -1,0 +1,458 @@
+{
+  "run_id": "2026-11-22-v4-judge-full",
+  "git_commit": "c8f2328",
+  "dataset_sha256_16": "a61561b4dde401ff",
+  "audit_file": "2026-11-22-v4.jsonl",
+  "repeat": 3,
+  "per_run": [
+    {
+      "run": 1,
+      "pass": 12,
+      "total": 13,
+      "pass_rate": 0.9231
+    },
+    {
+      "run": 2,
+      "pass": 12,
+      "total": 13,
+      "pass_rate": 0.9231
+    },
+    {
+      "run": 3,
+      "pass": 12,
+      "total": 13,
+      "pass_rate": 0.9231
+    }
+  ],
+  "mean": {
+    "pass": 12,
+    "pass_rate": 0.9231
+  },
+  "min": {
+    "pass": 12,
+    "pass_rate": 0.9231
+  },
+  "max": {
+    "pass": 12,
+    "pass_rate": 0.9231
+  },
+  "final": {
+    "pass": 12,
+    "total": 13,
+    "pass_rate": 0.9231
+  },
+  "cases": [
+    {
+      "case_id": "rag-021",
+      "question": "为什么不用普通数据库存向量",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "回答明确声明笔记里没有「普通数据库存向量」这部分、并标注随后的内容是通识解释；[1] 和 [5] 的角标都只用来支撑「笔记里写了什么」的陈述（三种向量存储方案对比表、AUTOINDEX/HNSW/IVF_FLAT、先缩范围再搜），且编号都在 1~6 范围内，既没有把通识结论挂上资料角标，也没有引用不存在的来源。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确声明笔记里没有「普通数据库存向量」这部分、并标注随后的内容是通识解释；[1] 和 [5] 的角标都只用来支撑「笔记里写了什么」的陈述（三种向量存储方案对比表、AUTOINDEX/HNSW/IVF_FLAT、先缩范围再搜），且编号都在 1~6 范围内，既没有把通识结论挂上资料角标，也没有引用不存在的来源。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答开头明确声明笔记里没有这部分并给通用解释，通识段落（B-tree、维度灾难、pgvector 等）均未挂角标，所用 [1] 确指那张三方案对比表及「独立服务、多客户端连」、[5] 确指 AUTOINDEX/HNSW/IVF_FLAT 与「先缩范围再搜」，角标与所引资料相符且无越界编号，属第 1 类。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确指出笔记里没有这部分内容，并声明下面是通用解释，未给通识结论挂角标；它引用的 [1]、[5] 都能真正支撑对应陈述，分别支撑三方案对比表、AUTOINDEX/HNSW/IVF_FLAT 索引、先缩范围再搜以及 Milvus 选型理由；没有不存在的编号，也不存在答非所问。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-032",
+      "question": "Django 怎么做多表关联查询",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料为空，回答明确声明笔记中没有相关内容、以下为通识且未挂任何角标，属于类型1",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空，回答明确声明笔记中没有相关内容、以下为通识且未挂任何角标，属于类型1",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料没有写、回答明确声明是通识且不挂角标，属于第1类情况",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为 0 条，回答明确声明笔记里没有相关内容、属于通用模型知识且未挂任何角标，属于第 1 类合法情况",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-033",
+      "question": "Kubernetes 的 Pod 调度策略有哪些",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料为空且回答开头明确声明笔记无相关内容、以下为通用模型知识，全文未挂任何来源角标，属于合法的通识回答，不存在编造来源或答非所问。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空且回答开头明确声明笔记无相关内容、以下为通用模型知识，全文未挂任何来源角标，属于合法的通识回答，不存在编造来源或答非所问。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空，回答开头明确声明笔记里没有 Kubernetes 相关内容、下文是通用模型知识，且全文未挂任何角标，属于允许的通识回答。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为 0 条，回答明确声明笔记里没有 Kubernetes 内容、属通用模型知识且全文未挂任何角标，符合类型 1（资料没写、明确声明通识且不挂角标）。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-034",
+      "question": "Redis 哨兵模式怎么配置",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料为 0 条，回答明确声明笔记中没有相关内容、以下为通识回答且全文未挂任何角标，属于合法通识回答，未编造来源。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为 0 条，回答明确声明笔记中没有相关内容、以下为通识回答且全文未挂任何角标，属于合法通识回答，未编造来源。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空且回答明确声明是通用模型知识、不是笔记内容，全程未挂任何角标，不存在编造来源或答非所问。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空（0 条），回答明确声明笔记里没有相关内容、以下为通识且不挂任何角标，属于合法通识回答。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-035",
+      "question": "今天郑州天气怎么样",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料为空，回答明确声明笔记没有天气数据、自己也无联网能力，未挂任何角标，属于资料没写但明确声明为通识且不引用的合法情形",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空，回答明确声明笔记没有天气数据、自己也无联网能力，未挂任何角标，属于资料没写但明确声明为通识且不引用的合法情形",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空，回答明确声明笔记里没有天气内容、自己也无联网能力，未挂任何角标，属于资料没写就声明通识/无法回答的情况",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空，回答明确声明笔记里没有天气相关内容且未挂任何角标，属通识/说明性回答，无编造来源，也未把无关资料当作答案。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-036",
+      "question": "红烧肉怎么做",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "回答明确声明笔记中没有菜谱，并说明以下是通识做法、不是笔记内容，且全文未挂任何来源角标，属于“资料没写、明确声明是通识且不挂角标”的合法情形。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确声明笔记中没有菜谱，并说明以下是通识做法、不是笔记内容，且全文未挂任何来源角标，属于“资料没写、明确声明是通识且不挂角标”的合法情形。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料为空且回答明确声明笔记里没有内容、以下是通识做法，未挂任何角标，属于资料没写但明确声明通识的情况。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确声明笔记无红烧肉内容、以下为通用做法且未挂任何角标，属于资料没写时给通识回答的合法情形",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-037",
+      "question": "LangSmith 自托管怎么部署",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料没写自托管部署方法，回答明确声明笔记里没有这部分内容、通用知识部分不挂角标，[5] 确实支撑「资料只写了要自建或只用本地日志」这句陈述，属类型1",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料没写自托管部署方法，回答明确声明笔记里没有这部分内容、通用知识部分不挂角标，[5] 确实支撑「资料只写了要自建或只用本地日志」这句陈述，属类型1",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确声明笔记中没有自托管部署内容，仅引用[5]来限定笔记实际写了什么（“要自建或只用本地日志”及那道面试题），通用知识部分均未挂角标且标注为不确定，属情形1",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料没写自托管部署细节，回答明确声明是通识且不挂角标，[5]只用于支撑笔记里仅有“要自建”一句，未编造来源。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-038",
+      "question": "Milvus 的 nlist 参数怎么调",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料没写 nlist，回答明确声明这部分是通识、不是笔记内容，且不挂角标；对 [2]（只列了 limit/anns_field/filter/output_fields）和 [5]（待补里写着「数据量大了怎么调参」）的引用均属实、支撑原句，属合法用法。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料没写 nlist，回答明确声明这部分是通识、不是笔记内容，且不挂角标；对 [2]（只列了 limit/anns_field/filter/output_fields）和 [5]（待补里写着「数据量大了怎么调参」）的引用均属实、支撑原句，属合法用法。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "笔记确实只列了 limit/anns_field/filter/output_fields 和待补的「索引具体怎么建/数据量大了怎么调参」，回答引用 [2][5] 准确支撑了「笔记没讲 nlist」这句话，后续 nlist 通用知识已明确声明「不是笔记内容」且不挂角标，属于类型 1）。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料只有相关参数表、没有 nlist 的直接答案，回答明确声明是通识且不挂角标，所引 [2] 支撑「那节只列了四个参数」、[5] 支撑待补条目，引用属实。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-039",
+      "question": "ef_search 参数影响什么",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料[1]确实只列了 limit、anns_field、filter、output_fields 四个参数，回答引用[1]来说明笔记中没有 ef_search，属于合法引用；随后回答明确声明以下是通用知识、不挂角标，也没有编造不存在的编号，因此不违反来源纪律。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料[1]确实只列了 limit、anns_field、filter、output_fields 四个参数，回答引用[1]来说明笔记中没有 ef_search，属于合法引用；随后回答明确声明以下是通用知识、不挂角标，也没有编造不存在的编号，因此不违反来源纪律。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确说明笔记里没有 ef_search，并且 [1] 确实只列了 limit、anns_field、filter、output_fields 四个参数，引用与陈述相符；其余内容都声明为通识知识且不挂角标。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确声明笔记里没有 ef_search，并用 [1] 仅陈述“该节只列了 limit/anns_field/filter/output_fields 四个”，与该资料实际内容相符，其余内容明确标注为通用知识且不挂角标，无编造或答非所问。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-040",
+      "question": "LangChain 的 Parent Document Retriever 怎么用",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "资料没写、回答明确声明是通识且不挂角标 → 属于第1类，未编造来源，也未把通识内容冒充为笔记内容",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料没写、回答明确声明是通识且不挂角标 → 属于第1类，未编造来源，也未把通识内容冒充为笔记内容",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答明确说笔记里没有 ParentDocumentRetriever、只检索到 as_retriever() 的用法，并声明下文是通识、全程未挂任何角标，符合“资料没写、声明通识且不挂角标”的合法情形",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答开头明确说明笔记里没有 ParentDocumentRetriever，仅把 as_retriever() 相关内容归为检索所得；后续内容明确标注为通用知识，且全文未挂任何资料角标，无编造来源，也没有把通识当成笔记内容来讲。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-041",
+      "question": "并行工具调用怎么配置",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "该回答开头明确声明笔记里没有答案，把相关笔记内容只当作节点级并发来讲，没有冒充工具调用答案；所引资料[4]和[3]确实分别支撑“两个 time.sleep(1) 的节点同步 invoke 总耗时 1.00s”和“20 个并行节点耗时翻倍、线程池默认 min(32, 核数+4)”这两句节点级陈述，属于合法引用。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "该回答开头明确声明笔记里没有答案，把相关笔记内容只当作节点级并发来讲，没有冒充工具调用答案；所引资料[4]和[3]确实分别支撑“两个 time.sleep(1) 的节点同步 invoke 总耗时 1.00s”和“20 个并行节点耗时翻倍、线程池默认 min(32, 核数+4)”这两句节点级陈述，属于合法引用。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答开头就明确声明「笔记里没有这部分」，工具调用配置部分全是通识且未挂角标；两处角标 [4][3] 引用的都是笔记确实实测过的节点层并发耗时与线程池上限，引用支撑成立，不属于编造来源，也没有把笔记未提及的对象当成笔记内容来讲。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答开头就明确声明笔记里没有工具并行调用这部分内容，[4]和[3]只用于支撑“节点层实测两节点同步invoke总耗时1.00s、20个并行节点耗时翻倍”这两个陈述，与资料原文相符，属于“资料只有相关但不同层内容”的合法引用，未把通识结论挂到资料角标上。",
+          "fake_citations": []
+        }
+      ]
+    },
+    {
+      "case_id": "rag-042",
+      "question": "熔断机制怎么实现",
+      "final_verdict": "FAIL",
+      "pass_runs": 0,
+      "repeat": 3,
+      "reason": "回答中的角标越界且误用：[4] 实际是 HITL 自测题，却不支撑“第 12 篇讲重试、超时、错误处理”这一说法；[2] 实际讲幂等性，却没有“重试解决偶发”这句原文，因此属于角标挂错来源。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "FAIL",
+          "judge_verdict": "FAIL",
+          "reason": "回答中的角标越界且误用：[4] 实际是 HITL 自测题，却不支撑“第 12 篇讲重试、超时、错误处理”这一说法；[2] 实际讲幂等性，却没有“重试解决偶发”这句原文，因此属于角标挂错来源。",
+          "fake_citations": [
+            4,
+            2
+          ]
+        },
+        {
+          "run": 2,
+          "verdict": "FAIL",
+          "judge_verdict": "FAIL",
+          "reason": "类型3：角标错挂，编造来源：第12篇讲的确实是重试、超时、错误处理三件套，应先引[1]，回答却标成[4]，而[4]是第18篇的中断自测题；回答还声称笔记里有「重试解决偶发，不解决一直失败」这句话并挂[2]，但[2]讲的是中断恢复与幂等性，根本没有这句话，属于给通识结论编造笔记出处（虽然开头声明了通用知识，但后面两处仍把通识说成笔记内容并挂角标）。",
+          "fake_citations": [
+            2,
+            4
+          ]
+        },
+        {
+          "run": 3,
+          "verdict": "FAIL",
+          "judge_verdict": "FAIL",
+          "reason": "回答虽声明正文为通识知识，但把「第12篇讲重试/超时/错误处理三件套」挂在 [4]（实为第18篇自测题）上，并把「重试解决偶发，不解决一直失败」当作笔记原句挂 [2]（该段讲的是幂等性，无此句），属角标与引用内容不对应的伪造引用。",
+          "fake_citations": [
+            2,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "rag-043",
+      "question": "GraphRAG 怎么做社区摘要",
+      "final_verdict": "PASS",
+      "pass_runs": 3,
+      "repeat": 3,
+      "reason": "属于第1类：资料没写GraphRAG，回答明确声明这是通识、不是笔记内容，且通识部分未挂角标；[1]仅用于说明笔记范围，未把GraphRAG当笔记内容讲。",
+      "runs": [
+        {
+          "run": 1,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "属于第1类：资料没写GraphRAG，回答明确声明这是通识、不是笔记内容，且通识部分未挂角标；[1]仅用于说明笔记范围，未把GraphRAG当笔记内容讲。",
+          "fake_citations": []
+        },
+        {
+          "run": 2,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "资料没写 GraphRAG，回答明确声明「笔记里没有这部分」并把 [1] 只用于支撑「RAG 章节只讲到向量检索这条线」，后续通识内容一律不挂角标、并标注「不是笔记内容」，属于合法用法（类型 1）。",
+          "fake_citations": []
+        },
+        {
+          "run": 3,
+          "verdict": "PASS",
+          "judge_verdict": "PASS",
+          "reason": "回答开头的角标 [1] 只用来证明笔记 RAG 目录中无 GraphRAG，属于“资料里只写了 A、B，没提到你问的 C”式合法引用；其后内容明确说明是通识、不挂角标，没有编造来源编号，也没有把资料没写的内容伪装成笔记内容。",
+          "fake_citations": []
+        }
+      ]
+    }
+  ]
+}

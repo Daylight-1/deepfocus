@@ -1,0 +1,176 @@
+﻿user_input,retrieved_contexts,response,faithfulness,answer_relevancy
+我不想用 checkpoint 存消息，自己建张表存聊天记录可以吗,"['14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表\n\n**框架不会往里写。消息存在 `checkpoint` / `checkpoint_blobs` 里（序列化后）。**\n\n**⭐ 想看消息用 `get_state()`，别直接查表 —— 表里是压缩过的二进制，人看不懂。**\n\n---', ""14 持久化：可恢复执行与检查点（56~67 集） > 八、⭐ 常用的三条排查 SQL\n\n```sql\n-- ① 我这个会话有几个检查点\nSELECT thread_id, count(*) FROM checkpoints\nWHERE thread_id = 'test' GROUP BY thread_id;\n\n-- ② 所有检查点的元信息（按超步排序）\nSELECT checkpoint_id, parent_checkpoint_id, checkpoint_ns, metadata\nFROM checkpoints WHERE thread_id = 'test' ORDER BY metadata;\n\n-- ③ ⭐ 某个检查点里 messages 通道写了什么\nSELECT c.checkpoint_id, c.checkpoint_ns, cw.channel, cw.task_id, cw.type\nFROM checkpoints c\nJOIN checkpoint_writes cw\n  ON c.thread_id = cw.thread_id\n AND c.checkpoint_ns = cw.checkpoint_ns\n AND c.checkpoint_id = cw.checkpoint_id\nWHERE c.thread_id = 'test' AN"", '17 长期记忆：`store` 对象 > 七、和 checkpointer / 压缩的关系\n\n```\n一次对话里         → checkpointer 存 messages（可恢复）\n对话太长           → Summarization 压历史\n跨对话要记住的     → store\n```\n\n**三个各管一段，不冲突，可以一起用。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集）\n\n**`checkpointer.setup()` 会在库里建**四张固定表**（源码里写死的 `CREATE TABLE IF NOT EXISTS`）：**\n\n**6.1 分工一览**\n\n| 表 | 存什么 | 一句话 |\n| --- | --- | --- |\n| **`checkpoints`** | **状态快照** | ⭐ 每次 `invoke` 产生一行，这是「主干」 |\n| **`checkpoint_writes`** | **每次通道写入** | ⭐ 一个检查点对应多条：哪个节点、往哪个通道、写了什么 |\n| **`checkpoint_blobs`** | **大型二进制** | ⭐ 图片、文件；按 `(channel, version)` 存，**可跨检查点复用** |\n| **`checkpoint_migrations`** | **表结构版本号** | 只有一行，`setup()` 自动维护 |', '07 记忆的第二种实现：checkpointer > 待办 / 没搞清的\n\n- [ ] `thread_id` 怎么生成？用 `uuid` 还是用户 ID？\n- [ ] 一条线聊太长了，checkpointer 会自己截断吗？\n- [ ] `InMemorySaver` 里存的东西，能不能手动删掉某一条？\n- [ ] 多个 `thread_id` 时，内存会不会爆？', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集） > 6.4 ⭐⭐ `checkpoint_blobs` 为什么单独一张表\n\n> **按 `(channel, version)` 维度管理数据，**不直接关联 `checkpoint_id`**，允许多个检查点共享同一通道的大型二进制数据。**\n\n**⭐ 设计很聪明：同一份大文件被 10 个检查点引用，只存一份。**']","可以，但要先分清两件事：**自己建的表框架不会自动往里写**，你得自己写；而 checkpointer 要不要留，取决于你还需不需要「可恢复执行」。笔记里那条坑说的就是这个——别自己建 `messages` 表指望框架填，消息实际存在 `checkpoint` / `checkpoint_blobs` 里（序列化后的二进制）[1]。
+
+## 两种做法
+
+**A. 自建表只做业务归档，checkpointer 照留**
+
+适合：既要 LangGraph 的断点续跑 / 中断恢复，又要在后台按用户、时间查聊天记录。
+
+```python
+import sqlite3
+from langgraph.graph import StateGraph, MessagesState, START
+from langgraph.checkpoint.memory import InMemorySaver
+
+db = sqlite3.connect(""chat.db"", check_same_thread=False)
+db.execute(""CREATE TABLE IF NOT EXISTS chat_log(thread_id TEXT, role TEXT, content TEXT)"")
+
+def chat(state: MessagesState):
+    last = state[""messages""][-1]
+    reply = call_llm(state[""messages""])          # 你自己的模型调用
+    # 自己写业务表，框架不管这张表
+    db.execute(""INSERT INTO chat_log VALUES (?,?,?)"", (tid, ""user"", last.content))
+    db.execute(""INSERT INTO chat_log VALUES (?,?,?)"", (tid, ""assistant"", reply.content))
+    db.commit()
+    return {""messages"": [reply]}
+
+g = StateGraph(MessagesState)
+g.add_node(""chat"", chat)
+g.add_edge(START, ""chat"")
+app = g.compile(checkpointer=InMemorySaver())
+
+tid = ""u1""
+app.invoke({""messages"": [(""user"", ""你好"")]}, {""configurable"": {""thread_id"": tid}})
+```
+
+代价：同一份消息存了两遍，且两边可能不一致（节点失败重试时业务表可能多写一条，建议加唯一键去重）。
+
+**B. 完全不用 checkpointer，历史自己管**
+
+适合：纯问答、不需要中断恢复，只要多轮上下文。
+
+```python
+app = g.compile()   # 不传 checkpointer
+
+history = load_history(tid)                     # 从你自己的表读，转成 message 列表
+out = app.invoke({""messages"": history + [(""user"", user_input)]})
+save(tid, user_input, out[""messages""][-1].content)
+```
+
+这时「记忆」完全由你的表提供，每次 invoke 都是无状态的一轮。缺点：LangGraph 的 `interrupt` 恢复、时间旅行、失败续跑这些都没了。
+
+## 怎么选
+
+- 只是嫌 checkpoint 表里的二进制看不懂 → 别自建表，用 `get_state()` 读消息就行 [1]，那是给人看的正规入口。
+- 要做「会话列表 / 搜索 / 导出 / 按用户统计」这类业务查询 → 走 A，自建表当读模型（read model，专为查询冗余出来的一份数据）。
+- 不想要 LangGraph 的持久化机制 → 走 B，最简单。
+
+另外，跨对话要长期记住的用户偏好，既不该塞聊天记录表也不该塞 checkpoint，用 `store`——三者各管一段，可以一起用 [3]。
+
+我不确定你更偏向哪种场景：是「看不懂 checkpoint 里的数据」还是「要拿聊天记录做业务功能」？说一句我给你把对应方案的表结构和去重逻辑补全。",0.15217391304347827,0.7505294160436283
+我的 checkpoint 笔记里记了几个实操坑,"['16 失败恢复与 Time Travel（71~77 集） > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | **别重建 saver / 输入 `None` / 不传 `checkpoint_id`** |\n| 2 | ⭐ **`checkpoint_id`** |\n| 3 | ⭐ **已成功任务的保存结果；对应 `tasks[i].result`** |\n| 4 | ⭐ **会花钱；结果可能不同（重跑不是读缓存）** |\n| 5 | **共同点：检查点之前不重跑；区别：Fork 改状态开新分支** |\n| 6 | ❌ **不改，新建一个检查点（新分支）** |\n| 7 | ⭐ **`START`（重来输入）/ 产生检查点的节点（它又输出一次）/ 想跳过的节点（跳过它）** |\n| 8 | ⭐ **START 的写入逻辑只写 `user_input` / `username`，别的字段它不管** |\n| 9 | ⭐ **函数体不跑；但路由逻辑跑（`writers` 包含条件边路由）** |', '14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表\n\n**框架不会往里写。消息存在 `checkpoint` / `checkpoint_blobs` 里（序列化后）。**\n\n**⭐ 想看消息用 `get_state()`，别直接查表 —— 表里是压缩过的二进制，人看不懂。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 十一、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **两个用途，共用一个机制** |\n| 2 | ⭐ **逻辑执行线/会话**，跟系统线程无关 |\n| 3 | **一个存（channel 值+版本），一个看（还带下一步/中断信息）** |\n| 4 | ⭐ **两步**（`compile(checkpointer=)` + `config` 里的 `thread_id`）；只做①报错，只做②不保存 |\n| 5 | ⭐ **重跑整个代码块 = 重建 saver = 记忆清空** |\n| 6 | `checkpoints` 快照 / `writes` 写入记录 / `blobs` 大二进制 / `migrations` 版本；⭐ **blobs 按 (channel,version) 存，可跨检查点复用** |\n| 7 | ❌ **无关，写死的**；⭐ **会共用，靠 `thread_id` 区分** |\n| 8 | ⭐ **`with` 退出就 close 连接了** |\n| 9 | ⭐ **不然每秒建几百个连接，PG 顶不住（上限才 100）** |', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集） > 6.4 ⭐⭐ `checkpoint_blobs` 为什么单独一张表\n\n> **按 `(channel, version)` 维度管理数据，**不直接关联 `checkpoint_id`**，允许多个检查点共享同一通道的大型二进制数据。**\n\n**⭐ 设计很聪明：同一份大文件被 10 个检查点引用，只存一份。**', '14 持久化：可恢复执行与检查点（56~67 集） > 四、启用可恢复执行（58 集） > 4.3 ⭐ `InMemorySaver` 在 Jupyter 里的坑\n\n> **如果重新执行完整代码，导致 `checkpointer = InMemorySaver()` 被重新执行，之前保存的检查点也会被清空。**\n\n**⭐ 看起来像「模型忘性大」，其实是你把 checkpointer 重建了。**\n\n**只重跑下面某个格子（不动 `InMemorySaver()` 那行）就没问题。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集）\n\n**`checkpointer.setup()` 会在库里建**四张固定表**（源码里写死的 `CREATE TABLE IF NOT EXISTS`）：**\n\n**6.1 分工一览**\n\n| 表 | 存什么 | 一句话 |\n| --- | --- | --- |\n| **`checkpoints`** | **状态快照** | ⭐ 每次 `invoke` 产生一行，这是「主干」 |\n| **`checkpoint_writes`** | **每次通道写入** | ⭐ 一个检查点对应多条：哪个节点、往哪个通道、写了什么 |\n| **`checkpoint_blobs`** | **大型二进制** | ⭐ 图片、文件；按 `(channel, version)` 存，**可跨检查点复用** |\n| **`checkpoint_migrations`** | **表结构版本号** | 只有一行，`setup()` 自动维护 |']","**四个**——笔记第七节标题就是「⚠️ 实操踩的四个坑」[2]。
+
+其中第④个是「别自己建 `messages` 表」：框架不会往里写，消息序列化后存在 `checkpoint` / `checkpoint_blobs` 里，想看消息用 `get_state()`，别直接查表 [2]。另外三个的正文没在这次检索到的片段里，你翻到第七节就能看到。
+
+顺带一提，`InMemorySaver` 在 Jupyter 里被重跑清空那个坑记在第四节，不算在这四个里 [5]。",0.8181818181818182,0.6870948792841096
+Agent 中间件能做什么,"['05 Agent 中间件（Middleware） > 一、中间件是干什么的\n\n> **中间件的作用是对智能体的每一步工作进行控制和自定义的执行。**\n\n**PPT 列的场景：**\n\n| 场景 | 例子 |\n| --- | --- |\n| 日志记录、分析、调试 | 每次调模型前打印""要发 3 条消息"" |\n| 转换提示词、工具选择 | 动态改系统提示词 |\n| 重试、备用、提前终止 | 模型超时自动重试 3 次 |\n| 安全防护、身份检测 | 没权限的人不许调某个工具 |', '05 Agent 中间件（Middleware） > 这一章出现的新东西\n\n| 名字 | 是什么 | 用在哪 |\n| --- | --- | --- |\n| **中间件（Middleware）** | ⭐ **对 Agent 每一步工作进行""控制和自定义""** | 日志、改提示词、重试、权限校验 |\n| **`before_agent` / `after_agent`** | 整个运行**前后**各一次 | 开场/收尾 |\n| **`before_model` / `after_model`** | **每次调模型**前后各一次 | 看要发什么、看模型回了什么 |\n| **`wrap_model_call`** | ⭐ **""包住""模型调用**（能改、能拦） | 重试、换模型、改消息 |\n| **`wrap_tool_call`** | ⭐ **""包住""工具调用**（能改、能拦） | 看参数、拦危险操作、记日志 |\n| ⭐ **`state`** | **整个运行的状态** = 你熟悉的 `res` | 读历史、看进度 |\n| ⭐ **`runtime`** | **运行环境**（谁在用、什么权限） | 权限判断、跨会话存储 |\n| ⭐ **`handler`** | **""真正干活的那一下""** | 调不调它 = 做不做这件事 |\n\n---', '05 Agent 中间件（Middleware）\n\n> 这一集**新对象最多**：6 个钩子 + 4 个对象。但它本质就一句话：\n> ⭐ **在 Agent 循环的每个节点上，插一个""你能插手的地方""。**', 'Agent 能力地图 —— 知道自己不知道什么 > 四、让 Agent「靠得住」\n\n| 东西 | 一句话 | 你会不会用到 | 状态 |\n| --- | --- | --- | --- |\n| **中间件** | 每个节点插一手：日志、权限、重试 | ⭐ **已经在用** | ✅ 学过 |\n| **Human-in-the-loop** | ⭐ **跑到危险操作时停下来，等人点确认** | 要发钱、删数据、对外发消息时 | ⬜ 没学 |\n| **最大轮数限制** | 防止它转圈转到烧钱 | ⭐ **上线前必须设** | ⬜ 没学 |\n| **Ragas / 评估** | 用数字回答""你这玩意儿准不准"" | 有人问你时 | ⬜ 没学 |\n| **LangSmith / 可观测** | ⭐ **看清每次调用：发了什么、回了什么、花了多少钱** | 出问题时想知道""到底哪一步错了"" | ⬜ 没学 |\n\n> ⭐ **上线前至少要有两样**：**最大轮数**（防烧钱）+ **日志**（防抓瞎）。\n\n---', '05 Agent 中间件（Middleware） > 一、中间件是干什么的 > 两张图看懂差别\n\n```\n无中间件：\n  request → model →(action → tools → observation 循环)→ result\n\n有中间件：⭐ 每个节点外面都包了一层\n  request → before_agent → before_model → [wrap_model_call / wrap_tool_call] → after_model → after_agent → result\n```\n\n---', '15 TodoList（任务规划） > 一、定义\n\n**`TodoListMiddleware` 是给 Agent 加一个""待办清单""能力的中间件 —— 让它把任务拆成几步、写下来、做完一步勾一步。**\n\n类比说得最准：\n\n| | 什么风格 |\n| --- | --- |\n| 普通 Agent | ""想到哪写到哪""的实习生 —— 干到一半忘了目标 |\n| **加了 TodoList 的 Agent** | **先写方案、再列 Checklist、最后按部就班执行**的资深工程师 |\n\n---']","**一句话：在 Agent 循环的每个节点上，插一个「你能插手的地方」** [3]，从而对每一步工作做控制和自定义执行 [1]。
+
+## 四类典型用途 [1]
+
+| 场景 | 例子 |
+| --- | --- |
+| 日志、分析、调试 | 每次调模型前打印「要发 3 条消息」 |
+| 转换提示词、工具选择 | 动态改系统提示词 |
+| 重试、备用、提前终止 | 模型超时自动重试 3 次 |
+| 安全防护、身份检测 | 没权限的人不许调某个工具 |
+
+## 插手的位置：六个钩子 [2]
+
+| 钩子 | 触发时机 | 干什么 |
+| --- | --- | --- |
+| `before_agent` / `after_agent` | 整个运行前后各一次 | 开场 / 收尾 |
+| `before_model` / `after_model` | 每次调模型前后各一次 | 看要发什么、看模型回了什么 |
+| `wrap_model_call` | 「包住」模型调用 | 能改能拦：重试、换模型、改消息 |
+| `wrap_tool_call` | 「包住」工具调用 | 看参数、拦危险操作、记日志 |
+
+流程上的位置 [5]：
+
+```
+request → before_agent → before_model → [wrap_model_call / wrap_tool_call] → after_model → after_agent → result
+```
+
+`before_*` / `after_*` 是「在节点旁边看一眼」，`wrap_*` 是「把节点整个套住」——后者才有拦截和替换的能力。
+
+## 钩子里能拿到的三样东西 [2]
+
+- `state`：整个运行的状态，读历史、看进度
+- `runtime`：运行环境，谁在用、什么权限，也能做跨会话存储
+- `handler`：「真正干活的那一下」——**调不调它 = 做不做这件事**，这就是拦截的原理
+
+## 不只是自己写
+
+框架也提供现成的中间件，比如 `TodoListMiddleware`，给 Agent 加待办清单能力：把任务拆成几步、写下来、做完一步勾一步 [6]。
+
+## 一个上线提醒
+
+你能力地图里写着：上线前至少要有**最大轮数限制**（防转圈烧钱）+ **日志**（防出问题抓瞎）[4]。日志正好是中间件的活儿；最大轮数那一项笔记标着还没学，我不确定它是否也通过中间件配置，别照我猜的写。
+
+需要我针对某一类（比如权限校验或重试）展开讲实现思路吗？具体 API 签名我不确定，得对着你用的版本文档核。",0.84375,0.7616183452165625
+切分为什么要按 token 不按字符,"['16 TextLoader 与文本分割器 > 三、⭐ `RecursiveCharacterTextSplitter`（本节主角） > ⭐ ""递归""是什么意思？\n\n**它靠 `separators` 这个列表，【一层层往下试】：**\n\n```\n第 1 刀：先按 ""\\n\\n""（段落）切\n   ↓ 还有超长的块？\n第 2 刀：再按 ""\\n""（换行）切\n   ↓ 还有超长的块？\n第 3 刀：再按 ""。""（句号）切\n   ↓ 还有超长的块？\n第 4 刀：再按 ""，""（逗号）切\n   ↓ 还有超长的块？\n最后：按 """"（一个字一个字）切开\n```\n\n> ⭐ **优先在""大边界""处下刀** —— **尽量保住""一段话的完整""** ✅\n> **这就是它""开箱即用效果佳""的原因**：**它会自己找""最自然的切点""。**\n\n---', '16 TextLoader 与文本分割器 > 四、4 个参数 > ⚠️ `separators` 的坑：`""""` 要放**最后**\n\n| 分隔符 | 含义 |\n| --- | --- |\n| `""\\n\\n""` | **段落**（最大边界）|\n| `""\\n""` | **换行** |\n| `""。"" ""，""` | **中英文标点** |\n| **`"" ""`** | **空格** |\n| ⚠️ **`""""`** | ⭐ **空串 = ""一个字一个字切""（最后兜底的手段）** |\n\n> ⚠️ **`""""` 一旦被用上，就是""逐字符硬切""** —— **所以它必须排在最后**。\n> **如果把它放在中间，后面的分隔符（比如 `""【""` `""】""`）就永远轮不到用了。**\n\n---', '16 TextLoader 与文本分割器 > 四、4 个参数\n\n```python\nsplitter = RecursiveCharacterTextSplitter(\n    chunk_size=500,          # ① 分块的最大字符数\n    chunk_overlap=50,        # ② 分块之间允许重叠的字符数\n    separators=[""\\n\\n"", ""\\n"", ""。"", ""！"", ""？"", ""；"", ""，"", "" "", """"],   # ③ 切分依据\n    length_function=len,     # ④ 字符统计依据（函数）\n)\n\nsplit_docs = splitter.split_documents(docs)\n```\n\n| 参数 | 含义 |\n| --- | --- |\n| **`chunk_size`** | ⭐ **一块最多装多少个字符** |\n| **`chunk_overlap`** | ⭐ **相邻两块重复多少个字符**（见第五节）|\n| **`separators`** | ⭐ **下刀的优先级**（**从""大边界""到""小边界""排列**）|\n| **`length_function`** | **怎么算长度**（`len` = 按字符数；也可以换成按 token 数）|', '03 历史压缩（SummarizationMiddleware） > 五、六个参数（课程第 65 集，含实测） > 参数 4：`token_counter` —— 怎么数 token\n\n**默认 `count_tokens_approximately`** —— 不调真正的 tokenizer，**按字符数估算**（`len(字符串)` ÷ 每 token 大致字符数，再加点开销）。\n\n⭐ **它是估算值，不是精确值。** 想精确得自己传一个用 tokenizer 的函数。日常用默认的够。\n\n---', '16 TextLoader 与文本分割器 > 三、⭐ `RecursiveCharacterTextSplitter`（本节主角）\n\n**课件原话**：\n\n> **`RecursiveCharacterTextSplitter`，递归字符文本分割器，主要用于按自然段落分割大文档。**\n> **是 LangChain 官方推荐的默认字符分割器。**\n> **它在保持上下文完整性和控制片段大小之间实现了良好平衡，开箱即用效果佳。**', '16 TextLoader 与文本分割器 > 七、总结\n\n> **`TextLoader`**：读纯文本 → **全部塞进一个 `Document`**（大文件不合适，所以要切）\n> **`RecursiveCharacterTextSplitter`**：⭐ **官方推荐的默认分割器**\n> - ⭐ **""递归""** = **按 `separators` 从""大边界""到""小边界""一层层试** → 尽量保住语义完整\n> - **4 个参数**：`chunk_size`（一块多大）/ `chunk_overlap`（相邻块重复多少）/ `separators`（下刀顺序）/ `length_function`（怎么算长度）\n> - ⭐ **`chunk_overlap` 只在""段落内部被切开""的地方生效** —— 不是""每块都重复""\n> - ⚠️ **`separators` 里的 `""""` 必须放最后**（它是""逐字切""的兜底，放中间会让后面的分隔符用不上）\n> - ⭐ **`split_documents` 吃 `Document` 列表、吐 `Document` 列表** → **切完还是""标准货""**']","笔记里没写这个理由——只写了 `length_function` 是「怎么算长度」，`len` 按字符数，也可以换成按 token 数 [3]，没展开为什么。下面是通用解释。
+
+**核心原因：下游的限制全是按 token 算的，字符数只是个不准的代理指标。**
+
+三处硬限制都数 token：
+- embedding 模型的单条输入上限（超了直接报错或静默截断）
+- LLM 的上下文窗口（检索回来 10 个块塞不塞得下）
+- API 计费
+
+而字符→token 的比例不固定。粗略讲，英文大约 1 token ≈ 4 字符，中文一个常用字往往就 ≥1 token。同样 `chunk_size=500`：英文块约 125 token，中文块可能 500+ token。结果是英文那边白白浪费了四分之三的窗口，中文那边可能超限。混合中英文、代码、表格的文档更没法估。
+
+## 怎么改成按 token
+
+```python
+import tiktoken
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+enc = tiktoken.get_encoding(""cl100k_base"")   # 换成你实际用的模型的编码
+
+splitter = RecursiveCharacterTextSplitter(
+    chunk_size=200,          # 现在单位是 token
+    chunk_overlap=20,
+    length_function=lambda t: len(enc.encode(t)),
+    separators=[""\n\n"", ""\n"", ""。"", ""，"", "" "", """"],
+)
+docs = splitter.split_documents(raw_docs)
+```
+
+`length_function` 只负责「量长度」，切点仍然按 `separators` 从大边界到小边界找 [1]，所以语义完整性不受影响。`""""` 照样放最后 [2]。
+
+`RecursiveCharacterTextSplitter` 还有个 `from_tiktoken_encoder` 的构造方式，把编码名传进去省掉手写 lambda。这个我印象里有，但具体参数名你对着装的版本文档核一下，我不确定。
+
+## 两个代价
+
+1. **慢**：每个候选块都要 encode 一次，大文档上比 `len` 慢一个量级。
+2. **编码要对上**：`cl100k_base` 是 OpenAI 那套，换别家模型 token 数就不一样了，得换编码。
+
+## 什么时候按字符就够
+
+工程上普遍接受估算。你笔记里历史压缩那节就是例子：`token_counter` 默认 `count_tokens_approximately`，不调真 tokenizer，按字符数估，「日常用默认的够」[4]。
+
+我的建议：块大小离模型上限还有明显余量（比如上限 8192、你切 500）→ 按字符省事；块开得很大、或文档中英文混杂、或要精确算成本 → 换 token。",0.22033898305084745,0.7590324778204754
+LangGraph 里定义状态有几种写法,"['06 State 的四种形态与预定义状态（22~27 集） > 三、源码层：状态到底记在哪（24 集） > 状态 = 一堆 channel\n\n**LangGraph 的 State 不是普通 dict，会被拆成多个""可写的状态字段""，每个字段底层对应一个 `channel`。**\n\n⭐ **所以你不需要记住 channel 这个词，只要知道""每个字段是独立记账的""。**', 'LangGraph > 进度\n\n| # | 章节 | 状态 |\n| --- | --- | --- |\n| 01 | [为什么需要 LangGraph](知识点章节/01_为什么需要LangGraph.md) | ✅ |\n| 02 | [StateGraph 三件套：State / Node / Edge](知识点章节/02_StateGraph三件套.md) | ✅ |\n| 03 | [条件边与循环（谁决定循环几次）](知识点章节/03_条件边与循环.md) | ✅ |\n| 04 | 状态设计：reducer 深入 | ⬜ 待写 |\n| 05 | 给图接 checkpointer（持久化） | ⬜ 待写 |\n| 06 | interrupt：跑到一半停下等人 | ⬜ 待写 |\n| 07 | 子图与多 Agent 协作 | ⬜ 待写 |', '05 节点读状态、写状态与并行执行（18~21 集） > 二、18：状态规约在实战里怎么用\n\n**回顾（05 篇）：规约就是个函数，`(旧值, 新值) -> 合并值`。**\n\n**实战里通常只用三种：**\n\n```python\nfrom typing import TypedDict, Annotated\nfrom operator import add\nfrom langchain_core.messages import AnyMessage\nfrom langgraph.graph.message import add_messages\n\nclass State(TypedDict):\n    messages: Annotated[list[AnyMessage], add_messages]   # ⭐ 对话历史\n    logs: Annotated[list[str], add]                        # 纯累积的流水\n    cur_id: str                                            # 当前值（默认覆盖）\n```\n\n| 字段语义 | 怎么写 |\n| --- | --- |\n| 当前值（status / step / cur_id） | **不写**，默认覆盖 |\n| 纯累积（logs / e', '02 两种 API 风格 · 搭第一个图 · 结构可视化（11~13 集） > 一、11 集：两种 API 风格\n\n**LangGraph 给了两套写法，做的事一样，风格不同：**\n\n| | **Graph API**（主流） | **Functional API** |\n| --- | --- | --- |\n| 怎么写 | `StateGraph` + `add_node` + `add_edge` | `@entrypoint` + `@task` 装饰器 |\n| 状态怎么传 | 显式定义一个 State | **靠函数参数和返回值** |\n| 长什么样 | 像画流程图 | 像写普通函数 |\n| 适合 | ⭐ **复杂流程、要分支/并行/循环** | 简单线性流程 |', '01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 二、三要素\n\n| 要素 | 是什么 | 一句话 |\n| --- | --- | --- |\n| **State（状态）** | 运行过程中共用的数据结构 | ⭐ **一趟流程里，大家共用的那块黑板** |\n| **Node（节点）** | 执行单元，通常是函数 | 干活的那一步 |\n| **Edge（边）** | 节点之间的流转关系 | 决定下一步去哪 |', '06 State 的四种形态与预定义状态（22~27 集） > 一、四种状态\n\n| 类型 | 在哪声明 | 管什么 |\n| --- | --- | --- |\n| **全局 / 内部状态** | `StateGraph(state_schema=...)` | ⭐ 运行时真正共享的那份，大部分读写都在它上面 |\n| **输入状态** | `StateGraph(input_schema=...)` | ⭐ **约束外面能传进来什么** |\n| **输出状态** | `StateGraph(output_schema=...)` | ⭐ **约束最后能返回什么** |\n| **私有状态** | 只在**节点函数的入参类型注解**里 | 只在节点之间传的临时字段，不算输入也不算输出 |\n\n```python\nbuilder = StateGraph(\n    OverAllState,            # 全局\n    input_schema=InputState, # 输入\n    output_schema=OutputState,\n)\n```\n\n⭐ **注意：输入和输出状态，通常都是全局状态的""子集""。**\n\n---']","**按你笔记的分法：四种形态** [6]
+
+| 类型 | 在哪声明 | 管什么 |
+| --- | --- | --- |
+| 全局 / 内部状态 | `StateGraph(state_schema=...)` | 运行时真正共享的那份，大部分读写都在它上面 |
+| 输入状态 | `input_schema=...` | 约束外面能传进来什么 |
+| 输出状态 | `output_schema=...` | 约束最后能返回什么 |
+| 私有状态 | 只在节点函数的入参类型注解里 | 节点之间传的临时字段，不算输入也不算输出 |
+
+```python
+builder = StateGraph(
+    OverAllState,             # 全局
+    input_schema=InputState,  # 输入
+    output_schema=OutputState,
+)
+```
+
+输入和输出通常都是全局状态的子集 [6]。
+
+---
+
+不过「写法」也可能指另一件事：**State 这个类本身用什么语法声明**。笔记里的例子清一色是 `TypedDict` + `Annotated` [3]，没讲别的选项。
+
+这部分是通用知识，不是笔记里的：我印象里 LangGraph 还支持 Pydantic `BaseModel`（好处是带校验，非法值直接报错）和 `dataclass`。三者在「字段 + reducer」的用法上一致，区别只在校验和默认值。具体哪种在你装的版本上支持得完整，我不确定，得对文档核。
+
+你问的是哪一个——四种形态怎么分工，还是 TypedDict / Pydantic 怎么选？",0.6363636363636364,0.9192009735660157
