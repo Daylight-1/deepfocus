@@ -1,0 +1,97 @@
+﻿user_input,retrieved_contexts,response,faithfulness,answer_relevancy
+我不想用 checkpoint 存消息，自己建张表存聊天记录可以吗,"['14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表\n\n**框架不会往里写。消息存在 `checkpoint` / `checkpoint_blobs` 里（序列化后）。**\n\n**⭐ 想看消息用 `get_state()`，别直接查表 —— 表里是压缩过的二进制，人看不懂。**\n\n---', ""14 持久化：可恢复执行与检查点（56~67 集） > 八、⭐ 常用的三条排查 SQL\n\n```sql\n-- ① 我这个会话有几个检查点\nSELECT thread_id, count(*) FROM checkpoints\nWHERE thread_id = 'test' GROUP BY thread_id;\n\n-- ② 所有检查点的元信息（按超步排序）\nSELECT checkpoint_id, parent_checkpoint_id, checkpoint_ns, metadata\nFROM checkpoints WHERE thread_id = 'test' ORDER BY metadata;\n\n-- ③ ⭐ 某个检查点里 messages 通道写了什么\nSELECT c.checkpoint_id, c.checkpoint_ns, cw.channel, cw.task_id, cw.type\nFROM checkpoints c\nJOIN checkpoint_writes cw\n  ON c.thread_id = cw.thread_id\n AND c.checkpoint_ns = cw.checkpoint_ns\n AND c.checkpoint_id = cw.checkpoint_id\nWHERE c.thread_id = 'test' AN"", '17 长期记忆：`store` 对象 > 七、和 checkpointer / 压缩的关系\n\n```\n一次对话里         → checkpointer 存 messages（可恢复）\n对话太长           → Summarization 压历史\n跨对话要记住的     → store\n```\n\n**三个各管一段，不冲突，可以一起用。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集）\n\n**`checkpointer.setup()` 会在库里建**四张固定表**（源码里写死的 `CREATE TABLE IF NOT EXISTS`）：**\n\n**6.1 分工一览**\n\n| 表 | 存什么 | 一句话 |\n| --- | --- | --- |\n| **`checkpoints`** | **状态快照** | ⭐ 每次 `invoke` 产生一行，这是「主干」 |\n| **`checkpoint_writes`** | **每次通道写入** | ⭐ 一个检查点对应多条：哪个节点、往哪个通道、写了什么 |\n| **`checkpoint_blobs`** | **大型二进制** | ⭐ 图片、文件；按 `(channel, version)` 存，**可跨检查点复用** |\n| **`checkpoint_migrations`** | **表结构版本号** | 只有一行，`setup()` 自动维护 |']","结论：**可以自建表存“业务聊天记录”，但不能用它替代 checkpoint 来保存 LangGraph 的可恢复状态。**
+
+如果你只是想展示聊天记录、做审计、做搜索，自己建一张 `chat_messages` 表是合理的。  
+但如果你还想让图可以断点恢复、继续执行、回看状态，那消息仍然要走 checkpointer；笔记里明确说不要自己建 `messages` 表期待框架往里写，框架不会写你的表，消息存在 `checkpoint` / `checkpoint_blobs` 里，想看消息应该用 `get_state()`，不要直接查表 [1]。
+
+补充一下边界：
+
+- 在 checkpoint 体系里，“消息”本质上是 `messages` 这个 channel 的写入记录 [2]。
+- `checkpointer.setup()` 建的是固定四张表，不是给用户自定义消息表用的 [4]。
+- 一次对话里的 `messages` 由 checkpointer 负责，用于可恢复执行；跨对话长期记忆用 `store` [3]。
+
+所以推荐做法是：
+
+```text
+可恢复执行 / 图状态       -> checkpointer
+业务展示 / 审计聊天记录   -> 自己建的表
+跨对话长期记忆           -> store
+```
+
+最小示例：自己建一张业务聊天记录表。它解决的是“人类可读、可查询的聊天记录”，不解决“图状态恢复”。
+
+```python
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+
+conn = sqlite3.connect(""chat.db"")
+
+conn.execute(""""""
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+"""""")
+
+def save_message(thread_id: str, role: str, content: str):
+    conn.execute(
+        """"""
+        INSERT INTO chat_messages (id, thread_id, role, content, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """""",
+        (
+            str(uuid.uuid4()),
+            thread_id,
+            role,
+            content,
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+    conn.commit()
+
+def list_messages(thread_id: str):
+    return conn.execute(
+        """"""
+        SELECT role, content, created_at
+        FROM chat_messages
+        WHERE thread_id = ?
+        ORDER BY created_at
+        """""",
+        (thread_id,),
+    ).fetchall()
+
+save_message(""thread-1"", ""user"", ""你好"")
+save_message(""thread-1"", ""assistant"", ""你好，有什么可以帮你？"")
+
+print(list_messages(""thread-1""))
+```
+
+注意：这张表只是你自己的业务日志表。LangGraph 不会自动读它、写它，也不会因为它存在就恢复图状态 [1]。如果你要查看当前图里的消息状态，仍然应该用 `get_state()` [1]。",0.4857142857142857,0.7800009575048459
+我的 checkpoint 笔记里记了几个实操坑,"['16 失败恢复与 Time Travel（71~77 集） > 七、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | **别重建 saver / 输入 `None` / 不传 `checkpoint_id`** |\n| 2 | ⭐ **`checkpoint_id`** |\n| 3 | ⭐ **已成功任务的保存结果；对应 `tasks[i].result`** |\n| 4 | ⭐ **会花钱；结果可能不同（重跑不是读缓存）** |\n| 5 | **共同点：检查点之前不重跑；区别：Fork 改状态开新分支** |\n| 6 | ❌ **不改，新建一个检查点（新分支）** |\n| 7 | ⭐ **`START`（重来输入）/ 产生检查点的节点（它又输出一次）/ 想跳过的节点（跳过它）** |\n| 8 | ⭐ **START 的写入逻辑只写 `user_input` / `username`，别的字段它不管** |\n| 9 | ⭐ **函数体不跑；但路由逻辑跑（`writers` 包含条件边路由）** |', '14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表\n\n**框架不会往里写。消息存在 `checkpoint` / `checkpoint_blobs` 里（序列化后）。**\n\n**⭐ 想看消息用 `get_state()`，别直接查表 —— 表里是压缩过的二进制，人看不懂。**\n\n---', '14 持久化：可恢复执行与检查点（56~67 集） > 十一、自测题 > 参考答案要点\n\n| 题 | 要点 |\n| --- | --- |\n| 1 | ⭐ **两个用途，共用一个机制** |\n| 2 | ⭐ **逻辑执行线/会话**，跟系统线程无关 |\n| 3 | **一个存（channel 值+版本），一个看（还带下一步/中断信息）** |\n| 4 | ⭐ **两步**（`compile(checkpointer=)` + `config` 里的 `thread_id`）；只做①报错，只做②不保存 |\n| 5 | ⭐ **重跑整个代码块 = 重建 saver = 记忆清空** |\n| 6 | `checkpoints` 快照 / `writes` 写入记录 / `blobs` 大二进制 / `migrations` 版本；⭐ **blobs 按 (channel,version) 存，可跨检查点复用** |\n| 7 | ❌ **无关，写死的**；⭐ **会共用，靠 `thread_id` 区分** |\n| 8 | ⭐ **`with` 退出就 close 连接了** |\n| 9 | ⭐ **不然每秒建几百个连接，PG 顶不住（上限才 100）** |', '14 持久化：可恢复执行与检查点（56~67 集） > 六、⭐⭐ 四张表的结构与分工（66 集） > 6.4 ⭐⭐ `checkpoint_blobs` 为什么单独一张表\n\n> **按 `(channel, version)` 维度管理数据，**不直接关联 `checkpoint_id`**，允许多个检查点共享同一通道的大型二进制数据。**\n\n**⭐ 设计很聪明：同一份大文件被 10 个检查点引用，只存一份。**']","你的 checkpoint 笔记里记了 **4 个实操坑** [2]。
+
+当前检索到的片段只直接展示了第 4 个：
+
+- **④ 别自己建 `messages` 表**，框架不会往里写；消息存在 `checkpoint` / `checkpoint_blobs` 里，想看消息用 `get_state()` [2]。
+
+其他 3 个坑在这段资料里没有展开，所以我不能替你补全。",0.875,0.0
+Agent 中间件能做什么,"['05 Agent 中间件（Middleware） > 一、中间件是干什么的\n\n> **中间件的作用是对智能体的每一步工作进行控制和自定义的执行。**\n\n**PPT 列的场景：**\n\n| 场景 | 例子 |\n| --- | --- |\n| 日志记录、分析、调试 | 每次调模型前打印""要发 3 条消息"" |\n| 转换提示词、工具选择 | 动态改系统提示词 |\n| 重试、备用、提前终止 | 模型超时自动重试 3 次 |\n| 安全防护、身份检测 | 没权限的人不许调某个工具 |', '05 Agent 中间件（Middleware） > 这一章出现的新东西\n\n| 名字 | 是什么 | 用在哪 |\n| --- | --- | --- |\n| **中间件（Middleware）** | ⭐ **对 Agent 每一步工作进行""控制和自定义""** | 日志、改提示词、重试、权限校验 |\n| **`before_agent` / `after_agent`** | 整个运行**前后**各一次 | 开场/收尾 |\n| **`before_model` / `after_model`** | **每次调模型**前后各一次 | 看要发什么、看模型回了什么 |\n| **`wrap_model_call`** | ⭐ **""包住""模型调用**（能改、能拦） | 重试、换模型、改消息 |\n| **`wrap_tool_call`** | ⭐ **""包住""工具调用**（能改、能拦） | 看参数、拦危险操作、记日志 |\n| ⭐ **`state`** | **整个运行的状态** = 你熟悉的 `res` | 读历史、看进度 |\n| ⭐ **`runtime`** | **运行环境**（谁在用、什么权限） | 权限判断、跨会话存储 |\n| ⭐ **`handler`** | **""真正干活的那一下""** | 调不调它 = 做不做这件事 |\n\n---', '05 Agent 中间件（Middleware）\n\n> 这一集**新对象最多**：6 个钩子 + 4 个对象。但它本质就一句话：\n> ⭐ **在 Agent 循环的每个节点上，插一个""你能插手的地方""。**', 'Agent 能力地图 —— 知道自己不知道什么 > 四、让 Agent「靠得住」\n\n| 东西 | 一句话 | 你会不会用到 | 状态 |\n| --- | --- | --- | --- |\n| **中间件** | 每个节点插一手：日志、权限、重试 | ⭐ **已经在用** | ✅ 学过 |\n| **Human-in-the-loop** | ⭐ **跑到危险操作时停下来，等人点确认** | 要发钱、删数据、对外发消息时 | ⬜ 没学 |\n| **最大轮数限制** | 防止它转圈转到烧钱 | ⭐ **上线前必须设** | ⬜ 没学 |\n| **Ragas / 评估** | 用数字回答""你这玩意儿准不准"" | 有人问你时 | ⬜ 没学 |\n| **LangSmith / 可观测** | ⭐ **看清每次调用：发了什么、回了什么、花了多少钱** | 出问题时想知道""到底哪一步错了"" | ⬜ 没学 |\n\n> ⭐ **上线前至少要有两样**：**最大轮数**（防烧钱）+ **日志**（防抓瞎）。\n\n---']","结论：**Agent 中间件用来在 Agent 的每一步执行前后“插手”，做控制、观测、修改和拦截。** [1]
+
+你的笔记里列了这些用途：
+
+- **日志、分析、调试**：比如每次调模型前打印“要发 3 条消息”。 [1]
+- **转换提示词、工具选择**：比如动态修改系统提示词。 [1]
+- **重试、备用、提前终止**：比如模型超时自动重试 3 次。 [1]
+- **安全防护、身份检测**：比如没权限的人不许调某个工具。 [1]
+
+从钩子角度看，中间件可以在这些位置介入：
+
+- `before_agent` / `after_agent`：整个运行前后各一次，适合开场准备、收尾总结。 [2]
+- `before_model` / `after_model`：每次调模型前后各一次，适合查看要发什么、模型回了什么。 [2]
+- `wrap_model_call`：包住模型调用，能改请求、能拦截、能重试、能换模型。 [2]
+- `wrap_tool_call`：包住工具调用，能看参数、拦危险操作、记日志。 [2]
+
+一句话概括：**中间件就是在 Agent 循环的每个节点上，插一个“你能插手的地方”。** [3]",1.0,0.8644491997565077

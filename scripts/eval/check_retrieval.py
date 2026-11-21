@@ -1,6 +1,6 @@
 """检索评测：文档级 + chunk 级 Recall@k + MRR@k
 
-数据：eval/rag/datasets/rag-cases-v1.jsonl（一行一题）
+数据：eval/rag/datasets/rag-cases-v2.jsonl（一行一题）
 输出：eval/rag/results/<日期>-<tag>-per-case.jsonl + <日期>-<tag>.json
 
 三种判定，从粗到细：
@@ -18,6 +18,8 @@
 """
 
 import argparse
+import hashlib
+import subprocess
 import asyncio
 import json
 import sys
@@ -31,7 +33,7 @@ from deepfocus.core.db import SessionLocal
 from deepfocus.services.rag.retrieval import expand_neighbors, search
 
 BASE = Path(__file__).resolve().parents[2]
-DATASET = BASE / "eval" / "rag" / "datasets" / "rag-cases-v1.jsonl"
+DATASET = BASE / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
 RESULTS_DIR = BASE / "eval" / "rag" / "results"
 
 TOP_K = 6
@@ -64,6 +66,33 @@ async def count_anchor_in_corpus(db, anchor: str) -> int:
         {"u": USER_ID, "p": f"%{anchor}%"},
     )
     return row.scalar() or 0
+
+
+def dataset_fingerprint() -> dict:
+    """让结果能追溯到「哪份卷子 + 哪版代码」—— 否则改了数据集，旧结果无法复现。"""
+    sha = hashlib.sha256(DATASET.read_bytes()).hexdigest()[:16]
+    try:
+        git = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=BASE, stderr=subprocess.DEVNULL
+        ).decode().strip()
+    except Exception:  # noqa: BLE001
+        git = "unknown"
+    return {"file": DATASET.name, "sha256_16": sha, "git_commit": git}
+
+
+def wilson_ci(hit: int, total: int, z: float = 1.96) -> tuple[float, float] | None:
+    """Wilson 95% 置信区间 —— 小样本下比正态近似靠谱（n<30 时必须用它）
+
+    hit/n 这种比例，样本小的时候一条题就能翻 5 个点。
+    把区间一起报出来，等于主动告诉读者"这个数有多少可信度"。
+    """
+    if total == 0:
+        return None
+    p = hit / total
+    denom = 1 + z * z / total
+    center = (p + z * z / (2 * total)) / denom
+    margin = z * (p * (1 - p) / total + z * z / (4 * total * total)) ** 0.5 / denom
+    return (round(max(0.0, center - margin), 4), round(min(1.0, center + margin), 4))
 
 
 def strip_heading(content: str, heading: str | None) -> str:
@@ -105,6 +134,26 @@ def doc_rank_value(chunks: list[dict], expect: list[str]) -> int | None:
             return None
         ranks.append(r)
     return max(ranks)
+
+
+async def audit_anchor_uniqueness(db, cases: list[dict]) -> list[dict]:
+    """标注 QA：每个锚点必须全库恰好出现 1 次。
+
+    短锚点（4~8 字）容易在多个 chunk 里出现 —— 命中了错误 chunk 也算命中，
+    是假阳性。过去只在失败后查 ==0，漏掉了"出现 2 次"的情况。
+    """
+    problems = []
+    seen: set[str] = set()
+    for case in cases:
+        ec = (case.get("expected_chunks") or [{}])[0]
+        a = ec.get("anchor")
+        if not a or a in seen:
+            continue
+        seen.add(a)
+        n = await count_anchor_in_corpus(db, a)
+        if n != 1:
+            problems.append({"case_id": case.get("id"), "anchor": a, "hits_in_corpus": n})
+    return problems
 
 
 async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) -> dict:
@@ -269,6 +318,10 @@ async def main() -> None:
 
     results: list[dict] = []
     async with SessionLocal() as db:
+        # 标注 QA：先查锚点唯一性，问题写进汇总，不阻断评测
+        anchor_problems = await audit_anchor_uniqueness(db, cases)
+        if anchor_problems:
+            print(f"⚠ 锚点唯一性校验：{len(anchor_problems)} 条不唯一（详见汇总 anchor_audit）")
         for case in cases:
             results.append(await evaluate_case(db, case, args.verbose, args.expand))
 
@@ -316,6 +369,23 @@ async def main() -> None:
         "avg_context_size": ctx_size,
     }
 
+    # ⭐ 每个「命中率」类指标配 Wilson 95% CI。
+    # 这些不是比例（MRR / diversity / precision / token）的不算 —— 它们没有"命中数/分母"的语义。
+    counts = {
+        "document_recall_at_4": (doc_hits[4], len(pos)),
+        "document_recall_at_6": (doc_hits[6], len(pos)),
+        "document_top1_rate": (doc_top1, len(pos)),
+        "chunk_recall_at_4": (chunk_hits[4], len(with_anchor)),
+        "chunk_recall_at_6": (chunk_hits[6], len(with_anchor)),
+        "chunk_top1_rate": (chunk_top1, len(with_anchor)),
+        "negative_filter_rate": (filtered, len(neg)),
+        "negative_filter_rate_cross_domain": (filt_a, len(neg_a)),
+        "negative_filter_rate_in_domain": (filt_b, len(neg_b)),
+    }
+    if ctx_vals:
+        counts["answer_in_context_rate"] = (sum(ctx_vals), len(ctx_vals))
+    metrics_ci95 = {name: wilson_ci(hit, total) for name, (hit, total) in counts.items() if total}
+
     failures = [
         {
             "case_id": r["case_id"],
@@ -350,6 +420,18 @@ async def main() -> None:
         print(f"负样本 跨领域（cross_domain）= {filt_a}/{len(neg_a)}  ({metrics['negative_filter_rate_cross_domain'] * 100:.1f}%)")
     if neg_b:
         print(f"负样本 域内没写（in_domain）  = {filt_b}/{len(neg_b)}  ({metrics['negative_filter_rate_in_domain'] * 100:.1f}%)   ← 真实拒答能力")
+    # headline 指标的 Wilson 区间 —— 小样本下一条题翻 5 个点，别把点估计当定论
+    print("\n" + "-" * 62)
+    print("Wilson 95% CI（样本小，一条题约 5 个百分点，务必看区间）：")
+    for key, label in (
+        ("document_recall_at_6", "文档级 Recall@6"),
+        ("chunk_recall_at_6", "chunk 级 Recall@6"),
+        ("negative_filter_rate_in_domain", "域内负样本过滤"),
+    ):
+        ci = metrics_ci95.get(key)
+        if ci:
+            print(f"  {label:<22} {metrics[key] * 100:5.1f}%  [{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]")
+
     if div_avg is not None:
         print(f"多样性 diversity      = {div_avg:.2f} 篇/题   ← 1.0 表示前 4 条全来自同一篇")
     if prec_avg is not None:
@@ -379,7 +461,7 @@ async def main() -> None:
     rag = get_rag_settings()
     summary = {
         "run_id": run_id,
-        "dataset": DATASET.name,
+        "dataset": dataset_fingerprint(),
         "config": {
             "top_k": TOP_K,
             "fetch_k": FETCH_K,
@@ -396,6 +478,8 @@ async def main() -> None:
             "with_anchor": len(with_anchor),
         },
         "metrics": metrics,
+        "metrics_ci95": metrics_ci95,   # Wilson 95%，小样本必看
+        "anchor_audit": anchor_problems,
         "failures": failures,
     }
     summary_file = RESULTS_DIR / f"{run_id}.json"

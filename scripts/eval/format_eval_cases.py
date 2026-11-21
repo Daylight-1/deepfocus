@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[2] / "eval" / "rag" / "datasets"
-SRC = BASE / "rag-cases-v1.jsonl"
-DST = BASE / "rag-cases-v1.pretty.json"
+SRC = BASE / "rag-cases-v2.jsonl"
+DST = BASE / "rag-cases-v2.pretty.json"
 
 
 def main() -> None:
