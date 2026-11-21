@@ -3,24 +3,27 @@ __pycache__/
 *.pyc
 .venv/
 
-# 环境变量（含密钥，绝不进 git）
+# 环境变量（含密钥，绝不进 git�?
 .env
 
 # IDE
 .idea/
 
-# 本地数据库数据（如果以后挂 volume 到项目目录）
+# 本地数据库数据（如果以后�?volume 到项目目录）
 *.db
 *.sqlite3
 
-# 测试/覆盖率产物
+# 测试/覆盖率产�?
 .pytest_cache/
 .coverage
 htmlcov/
 
-# 前端（web/ 是 Vite 工程）
+# 前端（web/ �?Vite 工程�?
 web/node_modules/
 web/dist/
 web/.vite/
 backups/
 volumes/
+
+# 截图/自动化验证产�?
+.screenshots/

@@ -1,7 +1,7 @@
-"""用 Ragas 评答案质量（faithfulness / answer_relevancy / context_precision）
+"""用 Ragas 评答案质量（faithfulness / answer_relevancy）
 
 输入不用重新跑对话 —— 直接读之前存档的审计结果：
-  eval/rag/results/2026-11-20-full-answer-audit.jsonl
+  eval/rag/results/audit/<date>-<tag>.jsonl
 每条里有 question / answer / sources（含原文前 600 字）。
 
 为什么用 Ragas：
@@ -9,12 +9,15 @@
   字符串匹配做不到 —— 实测 rag-010 明明答对却算 0/2 覆盖。
 
 用法：
-  uv run python scripts/eval/ragas_eval.py --limit 3      # 先试 3 条
-  uv run python scripts/eval/ragas_eval.py --all          # 全量 43 条
+  uv run python scripts/eval/ragas_eval.py --limit 3
+  uv run python scripts/eval/ragas_eval.py --all --repeat 3
 """
 
 import argparse
+import hashlib
 import json
+import statistics
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -35,13 +38,15 @@ from deepfocus.agent.llm import get_chat_model
 from deepfocus.core.config import get_rag_settings, get_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-AUDIT = ROOT / "eval" / "rag" / "results" / "audit" / "2026-11-20-full-answer-audit.jsonl"
+DATASET = ROOT / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
+AUDIT_DIR = ROOT / "eval" / "rag" / "results" / "audit"
 OUT_DIR = ROOT / "eval" / "rag" / "results" / "ragas"
+RUNS_DIR = ROOT / "eval" / "rag" / "results" / "runs"
 
 
-def load_samples() -> list[SingleTurnSample]:
+def load_samples(audit_path: Path) -> list[SingleTurnSample]:
     samples = []
-    for line in AUDIT.read_text(encoding="utf-8").splitlines():
+    for line in audit_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         r = json.loads(line)
@@ -57,17 +62,51 @@ def load_samples() -> list[SingleTurnSample]:
     return samples
 
 
+def dataset_sha256_16() -> str:
+    return hashlib.sha256(DATASET.read_bytes()).hexdigest()[:16]
+
+
+def git_commit() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+        ).decode().strip()
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def metric_means(df) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for col in df.columns:
+        if col in ("user_input", "response", "retrieved_contexts"):
+            continue
+        try:
+            vals = df[col].dropna()
+        except Exception:  # noqa: BLE001
+            continue
+        if len(vals):
+            out[col] = round(float(vals.mean()), 4)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=3)
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--audit", default="2026-11-20-full-answer-audit.jsonl",
+                    help="读哪份答案文件")
+    ap.add_argument("--repeat", type=int, default=1, help="跑几轮 RAGAS")
     ap.add_argument("--tag", default="ragas")
     args = ap.parse_args()
+    repeat = max(1, args.repeat)
 
-    samples = load_samples()
+    audit_path = AUDIT_DIR / args.audit
+    samples = load_samples(audit_path)
     if not args.all:
         samples = samples[: args.limit]
-    print(f"待评 {len(samples)} 条（有资料、有答案的题；负样本跳过）")
+    print(f"待评 {len(samples)} 条（有资料、有答案的题；负样本跳过）× {repeat} 轮")
 
     llm = LangchainLLMWrapper(get_chat_model())
     settings, rag = get_settings(), get_rag_settings()
@@ -80,28 +119,58 @@ def main() -> None:
         )
     )
 
-    result = evaluate(
-        dataset=EvaluationDataset(samples=samples),
-        metrics=[faithfulness, answer_relevancy],
-        llm=llm,
-        embeddings=emb,
-    )
-
-    df = result.to_pandas()
+    run_id = f"{date.today().isoformat()}-{args.tag}"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = OUT_DIR / f"{date.today().isoformat()}-{args.tag}.csv"
-    df.to_csv(out, index=False, encoding="utf-8-sig")
+    per_run: list[dict] = []
+    for run in range(1, repeat + 1):
+        result = evaluate(
+            dataset=EvaluationDataset(samples=samples),
+            metrics=[faithfulness, answer_relevancy],
+            llm=llm,
+            embeddings=emb,
+        )
+        df = result.to_pandas()
+        csv_path = OUT_DIR / f"{run_id}-run{run}.csv"
+        df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+        metrics = metric_means(df)
+        per_run.append({
+            "run": run,
+            "n": len(samples),
+            "metrics": metrics,
+            "csv": csv_path.name,
+        })
+        print(f"\nrun {run}: " + "  ".join(f"{k}={v:.4f}" for k, v in metrics.items()))
+
+    metric_names = sorted({key for item in per_run for key in item["metrics"]})
+    def agg(fn):
+        return {
+            name: round(fn([item["metrics"][name] for item in per_run if name in item["metrics"]]), 4)
+            for name in metric_names
+            if any(name in item["metrics"] for item in per_run)
+        }
+
+    summary = {
+        "run_id": run_id,
+        "git_commit": git_commit(),
+        "dataset_sha256_16": dataset_sha256_16(),
+        "audit_file": audit_path.name,
+        "repeat": repeat,
+        "per_run": per_run,
+        "mean": agg(statistics.mean),
+        "min": agg(min),
+        "max": agg(max),
+    }
+    out_dir = RUNS_DIR / date.today().isoformat()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_json = out_dir / f"{run_id}.json"
+    out_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print("\n" + "=" * 54)
-    for col in df.columns:
-        if col in ("user_input", "response", "retrieved_contexts"):
-            continue
-        try:
-            vals = df[col].dropna()
-            print(f"  {col:<24} 均值 {vals.mean():.4f}   n={len(vals)}")
-        except Exception:  # noqa: BLE001
-            pass
-    print(f"\n明细: {out}")
+    for name in metric_names:
+        vals = [item["metrics"][name] for item in per_run if name in item["metrics"]]
+        if vals:
+            print(f"  {name:<24} mean={statistics.mean(vals):.4f}  min={min(vals):.4f}  max={max(vals):.4f}")
+    print(f"\n汇总: {out_json}")
 
 
 if __name__ == "__main__":
