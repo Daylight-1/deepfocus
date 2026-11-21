@@ -1,0 +1,17 @@
+{
+  "run_id": "2026-11-21-neg-qa-fix",
+  "coverage": {
+    "total": 13,
+    "positive": 0,
+    "negative_a": 0,
+    "negative_b": 0
+  },
+  "metrics": {
+    "negative_fully_declared": 0.9231,
+    "negative_fully_declared_a": null,
+    "negative_fully_declared_b": null,
+    "positive_fully_declared": null,
+    "positive_partial_declared": null,
+    "positive_points_coverage": null
+  }
+}
