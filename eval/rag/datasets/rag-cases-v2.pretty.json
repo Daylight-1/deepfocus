@@ -181,6 +181,13 @@
         "anchor_scope": "chunk",
         "source_name": "LangGraph/知识点章节/11_递归限制与优雅退出（44~47集）.md",
         "expected_heading": "11 递归限制与优雅退出（44~47 集）"
+      },
+      {
+        "source_name": "LangGraph/知识点章节/11_递归限制与优雅退出（44~47集）.md",
+        "heading": "11 递归限制与优雅退出（44~47 集） > 三、被动兜底：`GraphRecursionError`（46 集）",
+        "anchor": "中间状态可能丢",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [],
@@ -448,6 +455,20 @@
         "heading": "11 混合检索：加权融合与 RRF（67~68 集） > 一、先看清位置：这是三层里的第②层",
         "anchor_scope": "chunk",
         "expected_heading": "11 混合检索：加权融合与 RRF（67~68 集）"
+      },
+      {
+        "source_name": "应用模式/RAG/11_混合检索（加权融合与RRF）67~68集.md",
+        "heading": "11 混合检索：加权融合与 RRF（67~68 集） > 二、67 集：加权融合（WeightedRanker） > 思路",
+        "anchor": "把两边的分数都归一化到",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "应用模式/RAG/11_混合检索（加权融合与RRF）67~68集.md",
+        "heading": "11 混合检索：加权融合与 RRF（67~68 集） > 三、68 集：RRF 融合（⭐ 重点）",
+        "anchor": "排名天然可比，分数不一定可比",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [
@@ -553,6 +574,13 @@
         "heading": "10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限 > ⭐ `recursion_limit` 到底是什么（2026-10-21 补，实测）",
         "anchor_scope": "chunk",
         "expected_heading": "10 调用次数上限（ToolCallLimit / ModelCallLimit） > 一、为什么必须限"
+      },
+      {
+        "source_name": "Agent/知识点章节/10_调用次数上限（ToolCallLimit与ModelCallLimit）.md",
+        "heading": "10 调用次数上限（ToolCallLimit / ModelCallLimit） > 二、两个中间件，各管一层",
+        "anchor": "工具被调用了几次",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [
@@ -633,6 +661,13 @@
         "anchor_scope": "chunk",
         "source_name": "Agent/知识点章节/19_MultiAgent（四种模式）.md",
         "expected_heading": "19 MultiAgent：四种协作模式"
+      },
+      {
+        "source_name": "Agent/知识点章节/19_MultiAgent（四种模式）.md",
+        "heading": "19 MultiAgent：四种协作模式 > 二、四种模式",
+        "anchor": "控制权还在不在",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [],
