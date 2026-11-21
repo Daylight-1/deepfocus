@@ -215,24 +215,41 @@ def main() -> None:
     print(f"挑了 {len(picked)} 条：{[p['case']['id'] for p in picked]}\n")
 
     rows = []
-    with httpx.Client(base_url=args.base) as client:
+
+    def new_conversation(client: httpx.Client, title: str) -> int:
+        """每次新建一个会话：一道题一个会话，避免前面题目的问答变成上下文"""
         conv = client.post(
             f"/api/v1/spaces/{SPACE_ID}/conversations",
-            json={"title": "抽查-临时"},
+            json={"title": title},
             headers={"X-User-Id": USER_ID, "Content-Type": "application/json"},
             timeout=30,
         ).json()
-        conv_id = conv["id"]
-        print(f"临时对话 id={conv_id}\n")
+        return conv["id"]
 
+    def drop_conversation(client: httpx.Client, conv_id: int) -> None:
+        try:
+            client.delete(
+                f"/api/v1/conversations/{conv_id}",
+                headers={"X-User-Id": USER_ID},
+                timeout=15,
+            )
+        except Exception:  # noqa: BLE001
+            pass  # 清理失败不影响结果
+
+    with httpx.Client(base_url=args.base) as client:
         for i, item in enumerate(picked, 1):
             case = item["case"]
+            # ⭐ 每题独立会话（2026-11-22 修）：以前 43 题挤在一个会话里，
+            # 第 20 题提问时能看到前 19 题的问答 —— 生成层数字被上下文污染
+            conv_id = new_conversation(client, f"抽查-{case['id']}")
             t0 = time.perf_counter()
             try:
                 got = ask(client, conv_id, case["q"])
             except Exception as exc:  # noqa: BLE001
                 print(f"[{i}] {case['id']} 请求失败：{exc}")
                 continue
+            finally:
+                drop_conversation(client, conv_id)
             elapsed = time.perf_counter() - t0
             result = check(case, got)
             rows.append({"case_id": case["id"], "bucket": item["bucket"], "question": case["q"],
@@ -323,16 +340,7 @@ def main() -> None:
     for r in suspicious[:12]:
         print(f"  {r['case_id']}  {'；'.join(r['issues'])}")
 
-    # 跑完自动清临时对话
-    try:
-        httpx.delete(
-            f"{args.base}/api/v1/conversations/{conv_id}",
-            headers={"X-User-Id": USER_ID},
-            timeout=15,
-        )
-        print(f"临时对话 {conv_id} 已删除")
-    except Exception as exc:  # noqa: BLE001
-        print(f"临时对话 {conv_id} 删除失败：{exc}")
+    # 会话已在每题结束时逐个删除（见 new_conversation / drop_conversation），这里不用再清
 
 
 if __name__ == "__main__":
