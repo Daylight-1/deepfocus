@@ -33,7 +33,7 @@ from deepfocus.core.config import get_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET = ROOT / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
-AUDIT = ROOT / "eval" / "rag" / "results" / "2026-11-20-full-answer-audit.jsonl"
+AUDIT_DIR = ROOT / "eval" / "rag" / "results"
 OUT_DIR = ROOT / "eval" / "rag" / "results"
 
 JUDGE_SYSTEM = """你是 RAG 答案评测员。判断"资料不足的问题"的模型回答是否违反来源纪律。
@@ -87,11 +87,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=3)
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--audit", default="2026-11-20-full-answer-audit.jsonl",
+                    help="读哪份答案文件（验证 prompt 改动时指向新跑的那份）")
     args = ap.parse_args()
 
     cases = {json.loads(l)["q"]: json.loads(l)
              for l in DATASET.read_text(encoding="utf-8").splitlines() if l.strip()}
-    rows = [json.loads(l) for l in AUDIT.read_text(encoding="utf-8").splitlines() if l.strip()]
+    audit_path = AUDIT_DIR / args.audit
+    rows = [json.loads(l) for l in audit_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     neg = [r for r in rows if cases.get(r["question"], {}).get("irrelevant")]
     if not args.all:
         neg = neg[: args.limit]
