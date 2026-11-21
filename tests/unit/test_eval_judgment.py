@@ -4,7 +4,12 @@
 它们锁的正是「让指标可信」的那几条规则 —— 谁改回去，测试立刻红。
 """
 
-from scripts.eval.check_retrieval import anchor_hit, doc_rank_value
+from scripts.eval.check_retrieval import (
+    anchor_hit,
+    any_evidence_rank,
+    doc_rank_value,
+    evidence_hits,
+)
 
 TOP_K = 4
 
@@ -61,6 +66,121 @@ def test_section_must_match_expected_heading():
     """section 模式不是"哪块都算"，必须落在期望的那一节"""
     other = chunk("14.md", heading="别的节", content="别的节 实操踩的四个坑")
     assert anchor_hit(other, "实操踩的四个坑", "section", "七、实操踩的四个坑") is False
+
+
+def _coverage(ranks: list[int | None]) -> float:
+    """测试用：命中数 / 证据总数。"""
+    return sum(r is not None for r in ranks) / len(ranks)
+
+
+def _all_hit(ranks: list[int | None]) -> int:
+    """测试用：全部命中记 1，否则记 0。"""
+    return int(all(r is not None for r in ranks))
+
+
+def test_evidence_single_hit_matches_recall():
+    """单证据题：coverage 必须等于 recall，all_hit 也必须等于 recall。"""
+    evidences = [{"anchor": "alpha"}]
+    chunks = [chunk("a.md", content="alpha")]
+    ranks = evidence_hits(chunks, evidences, 4)
+
+    assert ranks == [1]
+    recall = int(any(r is not None for r in ranks))
+    assert _coverage(ranks) == recall == 1
+    assert _all_hit(ranks) == 1
+
+
+def test_evidence_partial_coverage():
+    """4 条证据命中 2 条：coverage=0.5，all_hit=0。"""
+    evidences = [{"anchor": f"alpha{i}"} for i in range(4)]
+    chunks = [chunk("a.md", content="alpha0"), chunk("a.md", content="alpha1")]
+    ranks = evidence_hits(chunks, evidences, 4)
+
+    assert ranks == [1, 2, None, None]
+    assert _coverage(ranks) == 0.5
+    assert _all_hit(ranks) == 0
+
+
+def test_evidence_all_hit():
+    """4 条证据全命中：coverage=1.0，all_hit=1。"""
+    evidences = [{"anchor": f"alpha{i}"} for i in range(4)]
+    chunks = [chunk("a.md", content=f"alpha{i}") for i in range(4)]
+    ranks = evidence_hits(chunks, evidences, 4)
+
+    assert ranks == [1, 2, 3, 4]
+    assert _coverage(ranks) == 1.0
+    assert _all_hit(ranks) == 1
+
+
+def test_evidence_no_hit():
+    """4 条证据全没命中：coverage=0，all_hit=0。"""
+    evidences = [{"anchor": f"alpha{i}"} for i in range(4)]
+    chunks = [chunk("a.md", content="nothing")]
+    ranks = evidence_hits(chunks, evidences, 4)
+
+    assert ranks == [None, None, None, None]
+    assert _coverage(ranks) == 0.0
+    assert _all_hit(ranks) == 0
+
+
+def test_evidence_k_boundary():
+    """同一批 chunk：k=4 时第 5 名不算，k=6 时才算。"""
+    evidences = [{"anchor": "alpha"}]
+    chunks = [chunk("a.md", content="x") for _ in range(4)]
+    chunks.append(chunk("b.md", content="alpha"))
+
+    assert evidence_hits(chunks, evidences, 4) == [None]
+    assert evidence_hits(chunks, evidences, 6) == [5]
+
+
+def test_evidence_section_scope_passthrough():
+    """evidence_hits 必须把 anchor_scope / expected_heading 原样传给 anchor_hit。"""
+    evidences = [
+        {
+            "anchor": "实操踩的四个坑",
+            "anchor_scope": "section",
+            "expected_heading": "14 持久化 > 七、实操踩的四个坑",
+        }
+    ]
+    chunks = [
+        chunk(
+            "14.md",
+            heading="14 持久化 > 七、实操踩的四个坑",
+            content="正文里没有锚点",
+        )
+    ]
+
+    assert evidence_hits(chunks, evidences, 4) == [1]
+
+
+def test_evidence_empty():
+    """没有证据时返回空列表，不能除零。"""
+    assert evidence_hits([], [], 4) == []
+
+
+def test_any_evidence_first_miss_second_hit():
+    """P1 口径：第 1 条证据没进前 4、第 2 条进了 → 仍算 chunk 级命中
+
+    旧实现只读 expected_chunks[0]，这种情况会被判 miss（假阴）。
+    """
+    chunks = [
+        chunk("a.md", heading="A", content="A 这里没有答案"),
+        chunk("b.md", heading="B", content="B 第二条证据在这里"),
+    ]
+    evidences = [
+        {"anchor": "根本不存在的一句话", "anchor_scope": "chunk"},
+        {"anchor": "第二条证据在这里", "anchor_scope": "chunk"},
+    ]
+    assert evidence_hits(chunks, evidences, 4) == [None, 2]
+    assert any_evidence_rank(chunks, evidences, 4) == 2
+    assert any_evidence_rank(chunks, evidences, 1) is None
+
+
+def test_any_evidence_all_miss_returns_none():
+    """一条都没中要返回 None，不能返回 0（0 会被当成"排第 0 名"）"""
+    chunks = [chunk("a.md", heading="A", content="A 无关内容")]
+    evidences = [{"anchor": "不存在的锚点", "anchor_scope": "chunk"}]
+    assert any_evidence_rank(chunks, evidences, 4) is None
 
 
 def test_negative_tier_stratification():

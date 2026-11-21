@@ -35,7 +35,29 @@
         "anchor": "表里是压缩过的二进制",
         "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ④ 别自己建 `messages` 表",
         "anchor_scope": "chunk",
-        "expected_heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑"
+        "expected_heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑",
+        "required": true
+      },
+      {
+        "source_name": "LangGraph/知识点章节/14_持久化·可恢复执行与检查点（56~67集）.md",
+        "heading": "14 持久化：可恢复执行与检查点（56~67 集）",
+        "anchor": "块外所有操作都报这个错",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "LangGraph/知识点章节/14_持久化·可恢复执行与检查点（56~67集）.md",
+        "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ② 运行完「表里没数据」",
+        "anchor": "库里一张表都没有",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "LangGraph/知识点章节/14_持久化·可恢复执行与检查点（56~67集）.md",
+        "heading": "14 持久化：可恢复执行与检查点（56~67 集） > 七、⚠️ 实操踩的四个坑 > ③ 表名是**写死的**，跟 `as` 后面的变量名无关",
+        "anchor": "所有应用共用这四张表",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [
@@ -102,7 +124,16 @@
         "source_name": "LangGraph/知识点章节/03_State的三种实现（TypedDict·dataclass·Pydantic）（14~15集）.md",
         "anchor": "同一个 State，三种写法都能跑",
         "anchor_scope": "chunk",
-        "expected_heading": "03 State 的三种实现方式（14~15 集）"
+        "expected_heading": "03 State 的三种实现方式（14~15 集）",
+        "required": true,
+        "heading": "03 State 的三种实现方式（14~15 集）"
+      },
+      {
+        "source_name": "LangGraph/知识点章节/03_State的三种实现（TypedDict·dataclass·Pydantic）（14~15集）.md",
+        "heading": "03 State 的三种实现方式（14~15 集） > 二、⭐ 核心差别",
+        "anchor": "运行时有类型校验吗",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [
@@ -276,7 +307,8 @@
         "anchor": "节点函数里调子图",
         "heading": "23 子图：两种嵌入方式与持久化策略（114~121 集） > 二、⭐ 两种嵌入方式（114~116 集）",
         "anchor_scope": "chunk",
-        "expected_heading": "23 子图：两种嵌入方式与持久化策略（114~121 集）"
+        "expected_heading": "23 子图：两种嵌入方式与持久化策略（114~121 集）",
+        "required": true
       }
     ],
     "answer_points": [
@@ -544,7 +576,15 @@
         "anchor": "把 ```json 那段扒出来",
         "heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你 > 先把\"两条路\"讲清楚",
         "anchor_scope": "chunk",
-        "expected_heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你"
+        "expected_heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你",
+        "required": true
+      },
+      {
+        "source_name": "Agent/知识点章节/11_结构化输出（response_format）.md",
+        "heading": "11 结构化输出（response_format） > 六、⚠️⚠️ 三种做法容易混，而且默认值会坑你 > 然后才是这张表",
+        "anchor": "提示词里约束，再自己解析",
+        "anchor_scope": "chunk",
+        "required": true
       }
     ],
     "answer_points": [
@@ -568,7 +608,8 @@
         "anchor": "假设注入一定会成功",
         "heading": "12 Prompt 注入与安全（四层防御） > 四、四层防御（每层各管一段，没有哪层是保证）",
         "anchor_scope": "chunk",
-        "expected_heading": "12 Prompt 注入与安全（四层防御）"
+        "expected_heading": "12 Prompt 注入与安全（四层防御）",
+        "required": true
       }
     ],
     "answer_points": [

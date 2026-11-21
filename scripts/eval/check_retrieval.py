@@ -119,6 +119,36 @@ def anchor_hit(chunk: dict, anchor: str | None, scope: str = "chunk",
     return anchor in strip_heading(chunk["content"], chunk["heading"])
 
 
+def evidence_hits(chunks: list[dict], evidences: list[dict], k: int) -> list[int | None]:
+    """每条 evidence 在 chunks 前 k 条里首次命中的名次（1 基），没命中返回 None。"""
+    ranks: list[int | None] = []
+    for ev in evidences:
+        anchor = ev.get("anchor")
+        scope = ev.get("anchor_scope", "chunk")
+        expected_heading = ev.get("expected_heading")
+        ranks.append(
+            next(
+                (
+                    i
+                    for i, c in enumerate(chunks[:k], 1)
+                    if anchor_hit(c, anchor, scope, expected_heading)
+                ),
+                None,
+            )
+        )
+    return ranks
+
+
+def any_evidence_rank(chunks: list[dict], evidences: list[dict], k: int) -> int | None:
+    """chunk 级召回的口径：**任一证据命中即算命中**，取最早的那个名次。
+
+    2026-11-22 修正：以前只读 expected_chunks[0]（第一条证据），
+    多证据题上会漏判「第 1 条没中、第 2 条中了」的情况。
+    """
+    ranks = [r for r in evidence_hits(chunks, evidences, k) if r is not None]
+    return min(ranks) if ranks else None
+
+
 def doc_rank_value(chunks: list[dict], expect: list[str]) -> int | None:
     """⭐ 多文档题必须「每个 expect 都命中」才算数 —— any() 会让只进一篇也算命中。
 
@@ -168,14 +198,29 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
     # 多取一些，好区分「没召回」和「排在后面」
     chunks = await search(db, USER_ID, q, top_k=FETCH_K, min_score=MIN_SCORE)
 
+    # 证据覆盖率：所有 expected_chunks 一起算
+    # chunk_recall 的口径 = 任一证据命中（见 any_evidence_rank）
+    evidences = case.get("expected_chunks") or []
+    evidence_total = len(evidences)
+    evidence_ranks = evidence_hits(chunks, evidences, FETCH_K)
+    evidence_hit_counts = {
+        k: sum(r is not None for r in evidence_hits(chunks, evidences, k))
+        for k in K_EVAL
+    }
+    evidence_coverage = {
+        k: (round(evidence_hit_counts[k] / evidence_total, 4) if evidence_total else None)
+        for k in K_EVAL
+    }
+    evidence_all_hit = {
+        k: (1 if evidence_hit_counts[k] == evidence_total else 0) if evidence_total else None
+        for k in K_EVAL
+    }
+
     def anchor_rank_of(pos: int) -> int | None:
+        """任一证据命中的最早名次（P1 修正：不再只看第一条证据）"""
         if not anchor:
             return None
-        return next(
-            (r for r, c in enumerate(chunks[:pos], 1)
-             if anchor_hit(c, anchor, anchor_scope, expected_heading)),
-            None,
-        )
+        return any_evidence_rank(chunks, evidences, pos)
 
     doc_rank = doc_rank_value(chunks, expect)
     chunk_rank_k = anchor_rank_of(TOP_K)
@@ -190,7 +235,10 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
             "heading": c["heading"],
             "score": round(c["score"], 4),
             "matched_doc": bool(expect) and any(e in c["source_name"] for e in expect),
-            "matched_anchor": anchor_hit(c, anchor, anchor_scope, expected_heading),
+            "matched_anchor": any(
+                anchor_hit(c, ev.get("anchor"), ev.get("anchor_scope", "chunk"), ev.get("expected_heading"))
+                for ev in evidences
+            ) if evidences else False,
         }
         for r, c in enumerate(top, 1)
     ]
@@ -205,7 +253,7 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
     # 但所有题的上下文翻一倍、负样本噪音也翻一倍，性价比不成立。
     if do_expand and anchor:
         expanded = await expand_neighbors(db, USER_ID, top, max_total=EXPAND_MAX)
-        in_ctx = any(anchor_hit(c, anchor, anchor_scope, expected_heading) for c in expanded)
+        in_ctx = any_evidence_rank(expanded, evidences, len(expanded)) is not None
     else:
         expanded = top
         in_ctx = None
@@ -227,6 +275,14 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
         "context_size": len(expanded),
         "doc_rank": doc_rank,
         "chunk_rank": chunk_rank_all,
+        "evidence_total": evidence_total,
+        "evidence_hit_at_4": evidence_hit_counts[4],
+        "evidence_hit_at_6": evidence_hit_counts[6],
+        "coverage_at_4": evidence_coverage[4],
+        "coverage_at_6": evidence_coverage[6],
+        "all_hit_at_4": evidence_all_hit[4],
+        "all_hit_at_6": evidence_all_hit[6],
+        "evidence_ranks": evidence_ranks,
         "failure_reason": None,
         "root_cause": None,
     }
@@ -267,8 +323,12 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
         result["chunk_recall_at_k"] = result[f"chunk_recall_at_{TOP_K}"]
         result["rr"] = round(1.0 / chunk_rank_k, 4) if hit else 0.0
         if not hit:
-            n_in_corpus = await count_anchor_in_corpus(db, anchor)
-            if n_in_corpus == 0:
+            # 多证据时逐个查：任一锚点在库里找不到，就说明标注本身有问题
+            counts = [
+                await count_anchor_in_corpus(db, ev.get("anchor"))
+                for ev in evidences if ev.get("anchor")
+            ]
+            if any(n == 0 for n in counts):
                 result["failure_reason"] = "anchor_not_in_corpus"
             elif chunk_rank_all is not None:
                 result["failure_reason"] = "ranked_below_k"
@@ -328,6 +388,28 @@ async def main() -> None:
     pos = [r for r in results if not r["irrelevant"]]
     neg = [r for r in results if r["irrelevant"]]
     with_anchor = [r for r in pos if r["has_anchor"]]
+    with_evidence = [r for r in pos if r["evidence_total"] > 0]
+
+    coverage_avg = {
+        k: (
+            round(
+                sum(r[f"coverage_at_{k}"] for r in with_evidence if r[f"coverage_at_{k}"] is not None)
+                / len(with_evidence),
+                4,
+            )
+            if with_evidence
+            else None
+        )
+        for k in K_EVAL
+    }
+    all_hit_counts = {
+        k: sum(1 for r in with_evidence if r[f"all_hit_at_{k}"] == 1)
+        for k in K_EVAL
+    }
+    all_hit_rates = {
+        k: (round(all_hit_counts[k] / len(with_evidence), 4) if with_evidence else None)
+        for k in K_EVAL
+    }
 
     doc_hits = {k: sum(1 for r in pos if r.get(f"doc_recall_at_{k}") == 1) for k in K_EVAL}
     chunk_hits = {k: sum(1 for r in with_anchor if r.get(f"chunk_recall_at_{k}") == 1) for k in K_EVAL}
@@ -358,6 +440,10 @@ async def main() -> None:
         "chunk_recall_at_4": round(chunk_hits[4] / len(with_anchor), 4) if with_anchor else None,
         "chunk_recall_at_6": round(chunk_hits[6] / len(with_anchor), 4) if with_anchor else None,
         "chunk_recall_at_k": round(chunk_hits[TOP_K] / len(with_anchor), 4) if with_anchor else None,
+        "chunk_coverage_at_4": coverage_avg[4],
+        "chunk_coverage_at_6": coverage_avg[6],
+        "chunk_all_hit_at_4": all_hit_rates[4],
+        "chunk_all_hit_at_6": all_hit_rates[6],
         "chunk_top1_rate": round(chunk_top1 / len(with_anchor), 4) if with_anchor else None,
         "mrr_at_k": round(mrr, 4) if with_anchor else None,
         "negative_filter_rate": round(filtered / len(neg), 4) if neg else None,
@@ -377,6 +463,8 @@ async def main() -> None:
         "document_top1_rate": (doc_top1, len(pos)),
         "chunk_recall_at_4": (chunk_hits[4], len(with_anchor)),
         "chunk_recall_at_6": (chunk_hits[6], len(with_anchor)),
+        "chunk_all_hit_at_4": (all_hit_counts[4], len(with_evidence)),
+        "chunk_all_hit_at_6": (all_hit_counts[6], len(with_evidence)),
         "chunk_top1_rate": (chunk_top1, len(with_anchor)),
         "negative_filter_rate": (filtered, len(neg)),
         "negative_filter_rate_cross_domain": (filt_a, len(neg_a)),
@@ -412,6 +500,14 @@ async def main() -> None:
                 f"chunk 级 Recall@{k}     = {chunk_hits[k]}/{len(with_anchor)}  "
                 f"({metrics[f'chunk_recall_at_{k}'] * 100:.1f}%)"
             )
+            print(
+                f"chunk 级 Coverage@{k}   = {metrics[f'chunk_coverage_at_{k}'] * 100:.1f}%  "
+                f"← 平均命中证据数 / 证据总数"
+            )
+            print(
+                f"chunk 级 AllHit@{k}     = {all_hit_counts[k]}/{len(with_evidence)}  "
+                f"({metrics[f'chunk_all_hit_at_{k}'] * 100:.1f}%)  ← 全部证据都进前 {k}"
+            )
         print(f"chunk 级 Top-1        = {chunk_top1}/{len(with_anchor)}  ({metrics['chunk_top1_rate'] * 100:.1f}%)   ← 第一段就是答案")
         print(f"MRR@{TOP_K}           = {metrics['mrr_at_k']:.4f}")
     else:
@@ -426,6 +522,7 @@ async def main() -> None:
     for key, label in (
         ("document_recall_at_6", "文档级 Recall@6"),
         ("chunk_recall_at_6", "chunk 级 Recall@6"),
+        ("chunk_all_hit_at_6", "chunk 级 AllHit@6"),
         ("negative_filter_rate_in_domain", "域内负样本过滤"),
     ):
         ci = metrics_ci95.get(key)
@@ -451,9 +548,10 @@ async def main() -> None:
         for reason, ids in sorted(by_reason.items(), key=lambda kv: -len(kv[1])):
             print(f"  {reason:<40} {len(ids):>2} 条  {', '.join(ids)}")
 
-    # ---- 落盘 ----
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    per_case = RESULTS_DIR / f"{run_id}-per-case.jsonl"
+    # ---- 落盘：results/runs/<日期>/<run_id>.{json,jsonl} ----
+    RUNS_DIR = RESULTS_DIR / "runs" / run_id[:10]
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    per_case = RUNS_DIR / f"{run_id}-per-case.jsonl"
     with per_case.open("w", encoding="utf-8", newline="\n") as f:
         for r in results:
             f.write(json.dumps({"run_id": run_id, **r}, ensure_ascii=False) + "\n")
@@ -476,13 +574,14 @@ async def main() -> None:
             "positive": len(pos),
             "negative": len(neg),
             "with_anchor": len(with_anchor),
+            "with_evidence": len(with_evidence),
         },
         "metrics": metrics,
         "metrics_ci95": metrics_ci95,   # Wilson 95%，小样本必看
         "anchor_audit": anchor_problems,
         "failures": failures,
     }
-    summary_file = RESULTS_DIR / f"{run_id}.json"
+    summary_file = RUNS_DIR / f"{run_id}.json"
     summary_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print(f"\n逐条: {per_case}")
