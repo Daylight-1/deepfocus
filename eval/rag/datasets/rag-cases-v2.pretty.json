@@ -922,5 +922,810 @@
     "expected_behavior": "answer_no_citation",
     "negative_tier": "in_domain",
     "note": "2026-11-19 探测 top1=0.5976：只在总目录提过名字，没有内容"
+  },
+  {
+    "id": "rag-044",
+    "q": "Agent 和普通 Chain 最本质的区别是什么？我总感觉它们都能调工具。",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/01_Agent介绍.md",
+        "heading": "01 Agent 智能体介绍 > 三、⭐⭐ 跟 Chain 的分界线",
+        "anchor": "这条路我能不能提前画出来",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "Chain 的路线是你提前画好的，用哪个工具、用几次都由你写死",
+      "Agent 的路线是模型边走边定，用不用工具、用几次由模型决定",
+      "判断标准：这条路能不能提前画出来；能画出来用 Chain，不能才用 Agent"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "01_Agent介绍"
+    ]
+  },
+  {
+    "id": "rag-045",
+    "q": "用 create_agent 跑一个最小 Agent，到底要准备哪几样东西？",
+    "query_type": "howto",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/02_Agent初体验（工具调用）.md",
+        "heading": "02 Agent 初体验 —— 工具调用 > 一、最小骨架：跑起来只要 4 样东西",
+        "anchor": "查询天气的工具",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "用 @tool 定义一个工具函数，比如查询天气的 query_weather",
+      "把工具函数放进 create_agent 的 tools 列表，再给 model 和 system_prompt",
+      "调用时传 {\"messages\": [...]}，最后从返回的 messages 里取结果"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "02_Agent初体验"
+    ]
+  },
+  {
+    "id": "rag-046",
+    "q": "Agent 流式输出里 values 和 messages 两种流，到底差在哪？",
+    "query_type": "comparison",
+    "difficulty": "hard",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/03_Agent的流式输出.md",
+        "heading": "03 Agent 的流式输出 > 二、⭐⭐ 两种\"流\"，流的根本不是一种东西 > 2.5 ⚠️ 两种模式吐出来的【形状】也不一样",
+        "anchor": "一块是什么类型",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "values 模式每块是字典 {'messages': [...]}，用 chunk['messages'][-1] 取",
+      "messages 模式每块是元组 (AIMessageChunk, metadata)，要解包",
+      "不只是内容不同，类型也不同，循环体必须跟着换"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "03_Agent的流式输出"
+    ]
+  },
+  {
+    "id": "rag-047",
+    "q": "ReAct 的三个阶段分别对应消息列表里的什么？",
+    "query_type": "count",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/04_ReAct行动框架.md",
+        "heading": "04 ReAct 行动框架 > 三、⭐⭐ 跟代码一一对应（这节最值钱）",
+        "anchor": "消息列表越滚越长",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "Reasoning 对应有内容的 AIMessage，模型在说打算怎么办",
+      "Action 对应 content 为空、tool_calls 有值的 AIMessage，模型在点菜",
+      "Observation 对应 ToolMessage，工具跑完的结果"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "04_ReAct行动框架"
+    ]
+  },
+  {
+    "id": "rag-048",
+    "q": "为什么我的 Agent 记不住上一轮聊过什么？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/06_多轮记忆（手动传历史）.md",
+        "heading": "06 多轮记忆（手动传历史） > 一、先看\"记不住\"的真正原因",
+        "anchor": "从来没看见过",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "每次 invoke 只传了当前这一句，历史消息根本没带进去",
+      "模型不是忘了，是从来没看见过之前的内容",
+      "要记住就得手动把历史一起传，或者用 checkpointer"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "06_多轮记忆"
+    ]
+  },
+  {
+    "id": "rag-049",
+    "q": "checkpointer 怎么让 Agent 记住多轮对话？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/07_记忆的第二种实现（checkpointer）.md",
+        "heading": "07 记忆的第二种实现：checkpointer > 二、怎么用（三行改动） > ① 建一个 checkpointer",
+        "anchor": "生产要换持久化的",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "Agent/知识点章节/07_记忆的第二种实现（checkpointer）.md",
+        "heading": "07 记忆的第二种实现：checkpointer > 三、⭐ `thread_id` 是什么",
+        "anchor": "这是哪条对话线",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "先建一个 checkpointer，比如 InMemorySaver",
+      "invoke 时在 config 里传 thread_id；同一个 thread_id 共享历史，不同 thread_id 完全隔离",
+      "InMemorySaver 进程一关就丢，生产要换持久化的 saver"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "07_记忆的第二种实现"
+    ]
+  },
+  {
+    "id": "rag-050",
+    "q": "历史压缩中间件的 trigger 和 keep 到底怎么配？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/08_历史压缩（Summarization）.md",
+        "heading": "03 历史压缩（SummarizationMiddleware） > 五、六个参数（课程第 65 集，含实测） > 参数 2：`trigger` —— 什么时候开始压",
+        "anchor": "任一满足就压",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "Agent/知识点章节/08_历史压缩（Summarization）.md",
+        "heading": "03 历史压缩（SummarizationMiddleware） > 五、六个参数（课程第 65 集，含实测） > 参数 3：`keep` —— 压完留多少",
+        "anchor": "用户刚说的话",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "trigger 可以设 tokens、messages、fraction，多个条件任一满足就压",
+      "keep 压完保留最近的内容，同一时间只能设一个条件",
+      "生产更推荐用 token 而不是消息条数，条数不能反映真实成本"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "08_历史压缩"
+    ]
+  },
+  {
+    "id": "rag-051",
+    "q": "做 Agent 可观测，具体要记哪三样东西？",
+    "query_type": "count",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/13_可观测（把每一步记下来）.md",
+        "heading": "13 可观测：把每一步都记下来 > 二、要记的其实只有三样",
+        "anchor": "每一步的耗时",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "每一步的耗时",
+      "每一步的 token 用量",
+      "每一步在干什么（调了什么工具、为什么调）"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "13_可观测"
+    ]
+  },
+  {
+    "id": "rag-052",
+    "q": "工具的 description 怎么写，模型才更容易调对？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/14_Function Calling原理与工具设计.md",
+        "heading": "14 Function Calling 原理 + 工具设计 > 六、工具设计规范（六条，每条都能落地） > ② ⭐ `description` 写\"什么时候用\"，不是\"这是什么\"",
+        "anchor": "用户问天气、气温、下雨",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "description 要写什么时候用，不是这是什么",
+      "描述里放用户会说的词，比如天气、气温、下雨、穿什么",
+      "名字用动词+对象，参数名要可读"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "14_Function Calling"
+    ]
+  },
+  {
+    "id": "rag-053",
+    "q": "TodoList 中间件到底是给谁看的，它有什么用？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/15_TodoList（任务规划）.md",
+        "heading": "15 TodoList（任务规划） > 二、⭐ 它到底加了什么（扒开看） > ⭐⭐ 最重要的认知：这是**给模型自己看的便签**",
+        "anchor": "让模型别忘记进度",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "它不是给人的待办清单，是给下一轮模型看的便签",
+      "作用是让模型别忘记进度，任务状态有 pending、in_progress、completed",
+      "write_todos 每轮最多调一次，因为每次是整体替换清单"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "15_TodoList"
+    ]
+  },
+  {
+    "id": "rag-054",
+    "q": "ModelRetry 和 ModelFallback 应该怎么配合？",
+    "query_type": "comparison",
+    "difficulty": "hard",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/16_其余中间件速查.md",
+        "heading": "16 其余中间件速查（71~77 集） > 二、`ModelFallbackMiddleware` —— 主模型挂了换备胎",
+        "anchor": "按顺序试后面的模型",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "Agent/知识点章节/16_其余中间件速查.md",
+        "heading": "16 其余中间件速查（71~77 集） > 三、`ModelRetryMiddleware` —— 模型调用失败自动重试 > 它和 `ModelFallback` 怎么配",
+        "anchor": "先重试，再换人",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "ModelFallback 是主模型报错时按顺序换备用模型，只在报错时触发",
+      "ModelRetry 是同一个模型按退避策略重试",
+      "顺序是先 Retry，再 Fallback；直接换模型更贵"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "16_其余中间件速查"
+    ]
+  },
+  {
+    "id": "rag-055",
+    "q": "长期记忆的 store 对象有哪几个核心 API？",
+    "query_type": "count",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/17_长期记忆store.md",
+        "heading": "17 长期记忆：`store` 对象 > 二、三个 API（实测）",
+        "anchor": "按\"业务域\"分层找",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "put：写，参数是 namespace、key、value",
+      "get：按 namespace + key 精确读，返回 Item，内容在 .value",
+      "search：按 namespace 前缀查，返回 Item 列表"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "17_长期记忆store"
+    ]
+  },
+  {
+    "id": "rag-056",
+    "q": "MCP 的 stdio 和 Streamable HTTP 应该怎么选？",
+    "query_type": "comparison",
+    "difficulty": "hard",
+    "expected_chunks": [
+      {
+        "source_name": "Agent/知识点章节/18_MCP（Model Context Protocol）.md",
+        "heading": "18 MCP（Model Context Protocol） > 六、两种通信方式：stdio vs Streamable HTTP > 6.3 核心差异（幻灯片原表）",
+        "anchor": "只有我这台机器能用",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "Agent/知识点章节/18_MCP（Model Context Protocol）.md",
+        "heading": "18 MCP（Model Context Protocol） > 六、两种通信方式：stdio vs Streamable HTTP > 6.4 ⭐ 远程还分两种：SSE 与 Streamable HTTP",
+        "anchor": "新的取代旧的",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "stdio 不需要网络、访问本机、部署成子进程，适合 IDE/本地工具",
+      "Streamable HTTP 需要网络、可跨网络、部署成 Web 服务，适合云服务/企业集成",
+      "本地工具优先 stdio，远程共享优先 Streamable HTTP；远程 SSE 是旧版，Streamable HTTP 取代它"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "18_MCP"
+    ]
+  },
+  {
+    "id": "rag-057",
+    "q": "LangChain 里三种模型按输入输出怎么分？",
+    "query_type": "count",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/04_模型的介绍和LangChain调用三种模型.md",
+        "heading": "04 模型的介绍和 LangChain 调用三种模型 > 一、三种模型：按\"输入什么、输出什么\"分",
+        "anchor": "前两类会\"说话\"",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "Chat Model：一串消息进，一条 AI 消息出，用于对话",
+      "LLM：一段文本进，一段文本出，用于文本补全",
+      "Embedding：一段文本进，一串数字（向量）出，用于向量化"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "04_模型的介绍"
+    ]
+  },
+  {
+    "id": "rag-058",
+    "q": "提示词模板到底是什么？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/05_提示词模板.md",
+        "heading": "05 提示词模板（Zero-Shot / Few-Shot） > 一、提示词模板是什么",
+        "anchor": "一段\"带空位\"的文字",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "提示词模板就是一段带空位的文字",
+      "空位用变量填，填值这一步叫注入变量",
+      "填不同的值，就得到不同的提示词"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "05_提示词模板"
+    ]
+  },
+  {
+    "id": "rag-059",
+    "q": "ChatPromptTemplate 里为什么需要 MessagesPlaceholder？",
+    "query_type": "factual",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/07_ChatPromptTemplate.md",
+        "heading": "07 ChatPromptTemplate > 三、⭐ 为什么要 `MessagesPlaceholder`（这节的灵魂）",
+        "anchor": "每轮都在变，而且",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "历史会话是动态的，每轮都在变，条数也不定",
+      "{} 占位符只能塞一段文字，塞不了一串消息",
+      "MessagesPlaceholder 像一个抽屉，可以塞一串消息"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "07_ChatPromptTemplate"
+    ]
+  },
+  {
+    "id": "rag-060",
+    "q": "Chain 的执行流程到底是怎么走的？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/08_Chain的基础使用.md",
+        "heading": "08 Chain 的基础使用 > 四、⭐ 链的执行流程（课程那张流程图）",
+        "anchor": "自动传过去的",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "输入字典先喂给第一个组件 prompt",
+      "prompt 输出 PromptValue，自动传给模型，不用手动 to_string/to_messages",
+      "模型输出 AIMessage"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "08_Chain的基础使用"
+    ]
+  },
+  {
+    "id": "rag-061",
+    "q": "Runnable 的 | 运算符到底做了什么？",
+    "query_type": "factual",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/09_Runnable接口与运算符重载.md",
+        "heading": "09 Runnable 接口与运算符重载 > 二、`chain = prompt | model` 得到了什么",
+        "anchor": "链可以一直加下去",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "Runnable 基类改写了 __or__，a | b 得到 RunnableSequence",
+      "链 | c 得到的还是链，所以链可以一直加下去"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "09_Runnable接口"
+    ]
+  },
+  {
+    "id": "rag-062",
+    "q": "StrOutputParser 和 JsonOutputParser 应该怎么选？",
+    "query_type": "comparison",
+    "difficulty": "hard",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/10_输出解析器（Str与Json）.md",
+        "heading": "10 输出解析器（StrOutputParser / JsonOutputParser） > 五、两个解析器怎么选",
+        "anchor": "下一步要\"字典\"用",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "下一步要纯文本，用 StrOutputParser，输出 str",
+      "下一步要字典喂给提示词模板，用 JsonOutputParser，输出 dict",
+      "口诀：下一步要文本用 Str，要字典用 Json"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "10_输出解析器"
+    ]
+  },
+  {
+    "id": "rag-063",
+    "q": "LangChain 的临时会话记忆靠哪两个组件？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/12_Memory临时会话记忆.md",
+        "heading": "12 Memory 临时会话记忆 > 二、两个核心组件",
+        "anchor": "存某个会话的历史记录",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "RunnableWithMessageHistory：给一条链套上记忆功能",
+      "InMemoryChatMessageHistory：存某个会话的历史记录",
+      "它存在内存里，所以是临时记忆"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "12_Memory临时会话记忆"
+    ]
+  },
+  {
+    "id": "rag-064",
+    "q": "长期会话记忆怎么持久化？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/13_Memory长期会话记忆.md",
+        "heading": "13 Memory 长期会话记忆 > 二、⭐ 核心：继承 `BaseChatMessageHistory`，实现 **3 个方法**",
+        "anchor": "必须能读、能写、能清",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "继承 BaseChatMessageHistory，实现 3 个方法",
+      "messages 读历史，add_messages 写历史，clear 清历史",
+      "messages 和 add_messages 由框架在流程里调用，clear 由你调用"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "13_Memory长期会话记忆"
+    ]
+  },
+  {
+    "id": "rag-065",
+    "q": "CSVLoader 怎么加载 CSV？load 和 lazy_load 有什么区别？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/14_文档加载器与CSVLoader.md",
+        "heading": "14 文档加载器与 CSVLoader > 这一章出现的新东西",
+        "anchor": "加载 CSV 的加载器",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "LangChain/知识点章节/14_文档加载器与CSVLoader.md",
+        "heading": "14 文档加载器与 CSVLoader > 五、⭐ `load` vs `lazy_load`（本节最值钱的\"为什么\"）",
+        "anchor": "用一个、取一个",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "CSVLoader 把 CSV 读成 Document",
+      "load 一次性返回 list[Document]，适合小文件",
+      "lazy_load 返回生成器，循环时一个一个取，适合大文件防内存溢出"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "14_文档加载器"
+    ]
+  },
+  {
+    "id": "rag-066",
+    "q": "VectorStores 这一节其实只讲了哪四件事？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/17_VectorStores向量存储.md",
+        "heading": "17 VectorStores 向量存储 > 二、⭐ 这一节其实只有 **4 件事**",
+        "anchor": "其余全是\"参数细节\"",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "建一个仓库：InMemoryVectorStore 或 Chroma",
+      "放货：add_documents",
+      "找货：similarity_search；扔货：delete"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "17_VectorStores"
+    ]
+  },
+  {
+    "id": "rag-067",
+    "q": "检索结果怎么塞进链里？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangChain/知识点章节/19_检索入链（RunnablePassthrough）.md",
+        "heading": "19 检索入链（RunnablePassthrough） > 三、⭐⭐ 第 29 节：把检索塞进链里 > ⭐ 这张\"流水线\"怎么看",
+        "anchor": "一份送去检索",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "用 RunnablePassthrough 把原问题原样留给 prompt",
+      "另一路 retriever | format_func 把检索结果拼成字符串",
+      "两路一起喂给 prompt；format_func 要处理没检索到的情况"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "19_检索入链"
+    ]
+  },
+  {
+    "id": "rag-068",
+    "q": "LangGraph 里节点为什么不直接改 State？",
+    "query_type": "factual",
+    "difficulty": "easy",
+    "expected_chunks": [
+      {
+        "source_name": "LangGraph/知识点章节/01_LangGraph定位·三要素与图运行过程（8~10集）.md",
+        "heading": "01 LangGraph 定位 · 三要素与图运行过程（8~10 集） > 三、⭐ 最关键的一句话：Node 不直接改 State",
+        "anchor": "状态的合并与提交由运行时统一完成",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "节点本身不直接改全局状态，只返回变更申请",
+      "状态的合并与提交由运行时统一完成",
+      "直接改会并行打架、出错无法回滚、没法做快照"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "01_LangGraph定位"
+    ]
+  },
+  {
+    "id": "rag-069",
+    "q": "节点只返回局部更新时，没写的字段会丢吗？",
+    "query_type": "factual",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangGraph/知识点章节/05_节点读写状态与并行执行（18~21集）.md",
+        "heading": "05 节点读状态、写状态与并行执行（18~21 集） > 四、20：节点里怎么更新状态 ⭐ 核心 > 局部更新：没写的字段不会丢",
+        "anchor": "节点里读到才会报",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "不会丢，节点不需要返回完整 State，只返回要改的字段",
+      "没返回的字段保留原值；return {} 时 State 一点不动",
+      "别和 invoke 输入少传混淆，那是节点里读到才会报"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "05_节点读写状态"
+    ]
+  },
+  {
+    "id": "rag-070",
+    "q": "MessagesState 长什么样，AgentState 又为什么不能直接继承？",
+    "query_type": "factual",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangGraph/知识点章节/06_State的四种形态与预定义状态（22~27集）.md",
+        "heading": "06 State 的四种形态与预定义状态（22~27 集） > 四、预定义状态（26~27 集） > `MessagesState`：只装消息的那种 State",
+        "anchor": "可以直接继承扩展",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "LangGraph/知识点章节/06_State的四种形态与预定义状态（22~27集）.md",
+        "heading": "06 State 的四种形态与预定义状态（22~27 集） > 四、预定义状态（26~27 集） > ⭐ 官方结论：**别直接继承 `AgentState`**",
+        "anchor": "不是给你扩展的",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "MessagesState 只有一个 messages 字段，用 add_messages，可以直接继承扩展",
+      "AgentState 是 LangChain Agent 内部用的，有 jump_to、structured_response 等私有语义",
+      "官方结论是别直接继承 AgentState；自己写项目用 TypedDict 或 MessagesState"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "06_State的四种形态"
+    ]
+  },
+  {
+    "id": "rag-071",
+    "q": "条件边和 Send 动态分支应该怎么选？",
+    "query_type": "comparison",
+    "difficulty": "hard",
+    "expected_chunks": [
+      {
+        "source_name": "LangGraph/知识点章节/08_条件分支与动态分支（32~37集）.md",
+        "heading": "08 条件分支与动态分支（32~37 集） > 二、32~34 集：条件边 > 2.1 三个参数",
+        "anchor": "把返回值翻译成节点名",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "LangGraph/知识点章节/08_条件分支与动态分支（32~37集）.md",
+        "heading": "08 条件分支与动态分支（32~37 集） > 四、36 集：`Send` 动态分支 > 4.1 它解决什么问题",
+        "anchor": "条件边做不到",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "条件边用 add_conditional_edges，path 返回固定节点名，path_map 可把返回值翻译成节点名",
+      "Send 用于不定长列表，每个元素派一个独立任务，数量运行时才知道",
+      "条件边只能返回注册过的固定节点名，所以这种情况条件边做不到"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "08_条件分支"
+    ]
+  },
+  {
+    "id": "rag-072",
+    "q": "静态扇入和动态扇入有什么区别？",
+    "query_type": "comparison",
+    "difficulty": "hard",
+    "expected_chunks": [
+      {
+        "source_name": "LangGraph/知识点章节/09_扇入·静态与动态（38~39集）.md",
+        "heading": "09 扇入：静态扇入与动态扇入（38~39 集） > 二、38 集：静态扇入 > 2.1 「与」触发 vs「或」触发",
+        "anchor": "等所有上游都到达",
+        "anchor_scope": "chunk",
+        "required": true
+      },
+      {
+        "source_name": "LangGraph/知识点章节/09_扇入·静态与动态（38~39集）.md",
+        "heading": "09 扇入：静态扇入与动态扇入（38~39 集） > 三、39 集：动态扇入（MapReduce） > 3.2 ⭐ `Send` 的扇入是**自动**的（跟静态扇入不一样）",
+        "anchor": "只跑一次，看到全部",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "静态扇入用 add_edge 列表；与触发等所有上游都到达，或触发任意一个到达就执行",
+      "动态扇入用 Send，多个实例属于同一个超步，全部完成才进下一超步",
+      "Send 的 reducer 自动等待，不需要 add_edge 列表写法"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "09_扇入"
+    ]
+  },
+  {
+    "id": "rag-073",
+    "q": "ReAct 循环靠什么停下来，recursion_limit 该怎么设？",
+    "query_type": "howto",
+    "difficulty": "medium",
+    "expected_chunks": [
+      {
+        "source_name": "LangGraph/知识点章节/10_循环结构·ReAct（40~42集）.md",
+        "heading": "10 循环结构：ReAct（40~42 集） > 五、循环怎么停下来",
+        "anchor": "决定权在模型手里",
+        "anchor_scope": "chunk",
+        "required": true
+      }
+    ],
+    "answer_points": [
+      "正常结束：模型不再返回 tool_calls，路由返回 END",
+      "循环不是转固定次数，是每轮重新判断，决定权在模型手里",
+      "recursion_limit 是保险丝；开发 6~10，生产 10~25，别设太大"
+    ],
+    "irrelevant": false,
+    "expected_behavior": "answer",
+    "expect": [
+      "10_循环结构"
+    ]
   }
 ]
