@@ -166,6 +166,93 @@ def doc_rank_value(chunks: list[dict], expect: list[str]) -> int | None:
     return max(ranks)
 
 
+def pick_backfill_candidates(
+    hit: dict,
+    siblings: list[dict],
+    present_ids: set[int],
+    per_hit_cap: int,
+) -> list[dict]:
+    """从候选兄弟块里挑最多 per_hit_cap 个，按离命中块的距离排序。"""
+    if per_hit_cap <= 0:
+        return []
+    hit_index = hit.get("chunk_index")
+    scored: list[tuple[int, int, int, dict]] = []
+    seen: set[int] = set()
+    for sibling in siblings:
+        chunk_id = sibling.get("chunk_id", sibling.get("id"))
+        if chunk_id is None or chunk_id in present_ids or chunk_id in seen:
+            continue
+        seen.add(chunk_id)
+        chunk_index = sibling.get("chunk_index")
+        if hit_index is None or chunk_index is None:
+            distance = 10**9
+            order = 10**9
+        else:
+            distance = abs(int(chunk_index) - int(hit_index))
+            order = int(chunk_index)
+        scored.append((distance, order, chunk_id, sibling))
+    scored.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in scored[:per_hit_cap]]
+
+
+async def fetch_siblings(db, hit: dict, window: int = 3) -> list[dict]:
+    """取同一节或 chunk_index 相邻的兄弟块（不含命中块自己）。"""
+    hit_id = hit.get("chunk_id", hit.get("id"))
+    source_name = hit.get("source_name")
+    if hit_id is None or not source_name:
+        return []
+
+    heading = hit.get("heading") or ""
+    parts = [part.strip() for part in heading.split(" > ") if part.strip()]
+    prefix = " > ".join(parts[:2]) if len(parts) >= 2 else heading
+
+    hit_index = hit.get("chunk_index")
+    if hit_index is None:
+        return []
+    low = int(hit_index) - max(0, window)
+    high = int(hit_index) + max(0, window)
+
+    rows = (
+        await db.execute(
+            text(
+                """
+                select id, source_name, chunk_index, heading, content
+                from df_document_chunk
+                where user_id = :u
+                  and source_name = :src
+                  and id <> :hit_id
+                  and (
+                    coalesce(heading, '') like :prefix
+                    or chunk_index between :low and :high
+                  )
+                order by chunk_index
+                """
+            ),
+            {
+                "u": USER_ID,
+                "src": source_name,
+                "hit_id": hit_id,
+                "prefix": f"{prefix}%",
+                "low": low,
+                "high": high,
+            },
+        )
+    ).mappings().all()
+
+    return [
+        {
+            "id": row["id"],
+            "chunk_id": row["id"],
+            "source_name": row["source_name"],
+            "chunk_index": row["chunk_index"],
+            "heading": row["heading"],
+            "content": row["content"],
+            "score": None,
+        }
+        for row in rows
+    ]
+
+
 async def audit_anchor_uniqueness(db, cases: list[dict]) -> list[dict]:
     """标注 QA：每个锚点必须全库恰好出现 1 次。
 
@@ -186,7 +273,17 @@ async def audit_anchor_uniqueness(db, cases: list[dict]) -> list[dict]:
     return problems
 
 
-async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) -> dict:
+async def evaluate_case(
+    db,
+    case: dict,
+    verbose: bool,
+    do_expand: bool = False,
+    expand_mode: str = "off",
+    expand_per_hit: int = 3,
+    expand_total: int = 4,
+    alloc: str = "round-robin",
+    expand_window: int = 3,
+) -> dict:
     q = case["q"]
     expect = case.get("expect") or []
     ec = (case.get("expected_chunks") or [{}])[0] if case.get("expected_chunks") else {}
@@ -203,18 +300,6 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
     evidences = case.get("expected_chunks") or []
     evidence_total = len(evidences)
     evidence_ranks = evidence_hits(chunks, evidences, FETCH_K)
-    evidence_hit_counts = {
-        k: sum(r is not None for r in evidence_hits(chunks, evidences, k))
-        for k in K_EVAL
-    }
-    evidence_coverage = {
-        k: (round(evidence_hit_counts[k] / evidence_total, 4) if evidence_total else None)
-        for k in K_EVAL
-    }
-    evidence_all_hit = {
-        k: (1 if evidence_hit_counts[k] == evidence_total else 0) if evidence_total else None
-        for k in K_EVAL
-    }
 
     def anchor_rank_of(pos: int) -> int | None:
         """任一证据命中的最早名次（P1 修正：不再只看第一条证据）"""
@@ -248,6 +333,105 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
     relevant = sum(1 for x in retrieved if x["matched_doc"] or x["matched_anchor"])
     precision = round(relevant / len(retrieved), 4) if retrieved else None
 
+    # ---- 按节回填（父子块实验）----
+    # 只把兄弟块追加到 top-K 后面，不替换原检索结果，也不参与 top-K 排名。
+    selected_hits: list[tuple[int, dict]] = []
+    if expand_mode != "off" and evidences:
+        mode_n = {"top1": 1, "top2": 2, "top3": 3}.get(expand_mode, 0)
+        seen_hits: set[int] = set()
+        for rank, chunk in enumerate(top, 1):
+            if chunk["chunk_id"] in seen_hits:
+                continue
+            if any(
+                anchor_hit(
+                    chunk,
+                    ev.get("anchor"),
+                    ev.get("anchor_scope", "chunk"),
+                    ev.get("expected_heading"),
+                )
+                for ev in evidences
+            ):
+                selected_hits.append((rank, chunk))
+                seen_hits.add(chunk["chunk_id"])
+                if len(selected_hits) >= mode_n:
+                    break
+
+    backfill_raw: list[dict] = []
+    backfill_ui: list[dict] = []
+    if selected_hits:
+        n = len(selected_hits)
+        total = max(0, expand_total)
+        per_hit = max(0, expand_per_hit)
+        if alloc == "rank-first":
+            caps: list[int] = []
+            remaining = total
+            for _ in range(n):
+                cap = min(per_hit, remaining)
+                caps.append(cap)
+                remaining -= cap
+        else:
+            base = total // n
+            remainder = total % n
+            caps = [min(per_hit, base + (1 if i < remainder else 0)) for i in range(n)]
+
+        present_ids = {c["chunk_id"] for c in top}
+        for (hit_rank, hit_chunk), cap in zip(selected_hits, caps):
+            if cap <= 0:
+                continue
+            siblings = await fetch_siblings(db, hit_chunk, window=expand_window)
+            picks = pick_backfill_candidates(hit_chunk, siblings, present_ids, cap)
+            for sibling in picks:
+                present_ids.add(sibling["chunk_id"])
+                backfill_raw.append(sibling)
+                backfill_ui.append(
+                    {
+                        "rank": None,
+                        "chunk_id": sibling["chunk_id"],
+                        "source_name": sibling["source_name"],
+                        "heading": sibling["heading"],
+                        "score": None,
+                        "matched_doc": bool(expect)
+                        and any(e in sibling["source_name"] for e in expect),
+                        "matched_anchor": any(
+                            anchor_hit(
+                                sibling,
+                                ev.get("anchor"),
+                                ev.get("anchor_scope", "chunk"),
+                                ev.get("expected_heading"),
+                            )
+                            for ev in evidences
+                        ) if evidences else False,
+                        "backfilled": True,
+                        "from_hit_rank": hit_rank,
+                    }
+                )
+
+    context = top + backfill_raw
+    # k 只截断「原检索结果」；回填块一律算已进入上下文。
+    context_by_k = {k: chunks[:k] + backfill_raw for k in K_EVAL}
+    context_hit_counts = {
+        k: sum(
+            rank is not None
+            for rank in evidence_hits(context_by_k[k], evidences, len(context_by_k[k]))
+        )
+        for k in K_EVAL
+    }
+    context_hit_any = {
+        k: any_evidence_rank(context_by_k[k], evidences, len(context_by_k[k]))
+        for k in K_EVAL
+    }
+    evidence_coverage = {
+        k: (round(context_hit_counts[k] / evidence_total, 4) if evidence_total else None)
+        for k in K_EVAL
+    }
+    evidence_all_hit = {
+        k: (1 if context_hit_counts[k] == evidence_total else 0) if evidence_total else None
+        for k in K_EVAL
+    }
+    context_chunks = len(context)
+    context_chars = sum(len(c.get("content") or "") for c in context)
+    retrieved = retrieved + backfill_ui
+
     # 上下文完整性：补上同篇邻居后，答案段在不在。
     # 默认关（--expand 才开）：2026-11-20 实测只救回 1 条（rag-019），
     # 但所有题的上下文翻一倍、负样本噪音也翻一倍，性价比不成立。
@@ -273,11 +457,13 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
         "context_precision": precision,
         "answer_in_context": in_ctx,
         "context_size": len(expanded),
+        "context_chunks": context_chunks,
+        "context_chars": context_chars,
         "doc_rank": doc_rank,
         "chunk_rank": chunk_rank_all,
         "evidence_total": evidence_total,
-        "evidence_hit_at_4": evidence_hit_counts[4],
-        "evidence_hit_at_6": evidence_hit_counts[6],
+        "evidence_hit_at_4": context_hit_counts[4],
+        "evidence_hit_at_6": context_hit_counts[6],
         "coverage_at_4": evidence_coverage[4],
         "coverage_at_6": evidence_coverage[6],
         "all_hit_at_4": evidence_all_hit[4],
@@ -317,11 +503,10 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
 
     if anchor:
         for k in K_EVAL:
-            r_k = anchor_rank_of(k)
-            result[f"chunk_recall_at_{k}"] = 1 if r_k is not None else 0
-        hit = chunk_rank_k is not None
+            result[f"chunk_recall_at_{k}"] = 1 if context_hit_any[k] is not None else 0
+        hit = context_hit_counts[TOP_K] > 0
         result["chunk_recall_at_k"] = result[f"chunk_recall_at_{TOP_K}"]
-        result["rr"] = round(1.0 / chunk_rank_k, 4) if hit else 0.0
+        result["rr"] = round(1.0 / chunk_rank_k, 4) if chunk_rank_k is not None else 0.0
         if not hit:
             # 多证据时逐个查：任一锚点在库里找不到，就说明标注本身有问题
             counts = [
@@ -358,8 +543,10 @@ async def evaluate_case(db, case: dict, verbose: bool, do_expand: bool = False) 
         print(f"[{result['case_id']}] {flag} doc#{doc_rank} chunk#{chunk_rank_all}  {q}")
         for c in result["retrieved"]:
             mark = "*" if c["matched_anchor"] else ("~" if c["matched_doc"] else " ")
+            rank = c["rank"] if c["rank"] is not None else "-"
+            score = f"{c['score']:.4f}" if c["score"] is not None else "backfill"
             print(
-                f"      {c['rank']}. {c['score']:.4f} {mark} "
+                f"      {rank}. {score} {mark} "
                 f"{c['source_name'].split('/')[-1][:32]:<32} | {(c['heading'] or '')[:30]}"
             )
     return result
@@ -371,6 +558,16 @@ async def main() -> None:
     parser.add_argument("--tag", default="pure-vector", help="本次实验名，用于结果文件名")
     parser.add_argument("--expand", action="store_true",
                         help="开启相邻块扩展（实验过：只救回 1 条但成本翻倍，默认关）")
+    parser.add_argument("--expand-mode", choices=["off", "top1", "top2", "top3"], default="off",
+                        help="按节回填：off / top1 / top2 / top3")
+    parser.add_argument("--expand-per-hit", type=int, default=3,
+                        help="每个命中块最多回填几个兄弟块")
+    parser.add_argument("--expand-total", type=int, default=4,
+                        help="回填总数上限")
+    parser.add_argument("--expand-alloc", choices=["round-robin", "rank-first"], default="round-robin",
+                        help="回填名额分配策略")
+    parser.add_argument("--expand-window", type=int, default=3,
+                        help="chunk_index 相邻窗口")
     args = parser.parse_args()
 
     cases = load_cases()
@@ -383,7 +580,19 @@ async def main() -> None:
         if anchor_problems:
             print(f"⚠ 锚点唯一性校验：{len(anchor_problems)} 条不唯一（详见汇总 anchor_audit）")
         for case in cases:
-            results.append(await evaluate_case(db, case, args.verbose, args.expand))
+            results.append(
+                await evaluate_case(
+                    db,
+                    case,
+                    args.verbose,
+                    args.expand,
+                    args.expand_mode,
+                    args.expand_per_hit,
+                    args.expand_total,
+                    args.expand_alloc,
+                    args.expand_window,
+                )
+            )
 
     pos = [r for r in results if not r["irrelevant"]]
     neg = [r for r in results if r["irrelevant"]]
@@ -431,6 +640,8 @@ async def main() -> None:
     ctx_vals = [1 if r["answer_in_context"] else 0 for r in with_anchor if r["answer_in_context"] is not None]
     ctx_rate = round(sum(ctx_vals) / len(ctx_vals), 4) if ctx_vals else None
     ctx_size = round(sum(r["context_size"] for r in pos) / len(pos), 2) if pos else None
+    ctx_chunks_avg = round(sum(r["context_chunks"] for r in pos) / len(pos), 2) if pos else None
+    ctx_chars_avg = round(sum(r["context_chars"] for r in pos) / len(pos), 2) if pos else None
 
     metrics = {
         "document_recall_at_4": round(doc_hits[4] / len(pos), 4) if pos else None,
@@ -453,6 +664,8 @@ async def main() -> None:
         "context_precision_avg": prec_avg,
         "answer_in_context_rate": ctx_rate,
         "avg_context_size": ctx_size,
+        "avg_context_chunks": ctx_chunks_avg,
+        "avg_context_chars": ctx_chars_avg,
     }
 
     # ⭐ 每个「命中率」类指标配 Wilson 95% CI。
@@ -537,6 +750,9 @@ async def main() -> None:
         print(f"上下文完整性 in_ctx   = {sum(ctx_vals)}/{len(ctx_vals)}  ({ctx_rate * 100:.1f}%)   "
               f"← 补上邻居后答案段在不在（不参与召回）")
         print(f"平均上下文条数        = {ctx_size} 条   ← 原始 4 条 + 扩展的邻居")
+    if ctx_chunks_avg is not None:
+        print(f"平均上下文条数(含回填) = {ctx_chunks_avg} 条")
+        print(f"平均上下文字符数       = {ctx_chars_avg}")
     print(f"未标锚点（只做文档级） = {len(pos) - len(with_anchor)} 条")
 
     if failures:
@@ -568,6 +784,11 @@ async def main() -> None:
             "chunk_max_tokens": rag.max_chunk_tokens,
             "chunk_min_tokens": rag.min_chunk_tokens,
             "retrieval": "纯向量（无融合、无重排）",
+            "expand_mode": args.expand_mode,
+            "expand_per_hit": args.expand_per_hit,
+            "expand_total": args.expand_total,
+            "expand_alloc": args.expand_alloc,
+            "expand_window": args.expand_window,
         },
         "coverage": {
             "total": len(results),
