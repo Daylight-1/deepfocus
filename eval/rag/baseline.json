@@ -27,7 +27,9 @@
     "answer_in_context_rate": null,
     "avg_context_size": 6.0,
     "avg_context_chunks": 7.47,
-    "avg_context_chars": 2829.37
+    "avg_context_chars": 2829.37,
+    "adjacency_at_6": 0.31,
+    "adjacency_context": 0.5178
   },
   "notes": "按节回填（父子块）上线后的基线：k=6、min_score=0.5、RAG_SECTION_EXPAND=1（blind top1, window=1）"
 }

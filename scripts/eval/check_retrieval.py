@@ -166,6 +166,44 @@ def doc_rank_value(chunks: list[dict], expect: list[str]) -> int | None:
     return max(ranks)
 
 
+def adjacency_rate(chunks: list[dict]) -> float | None:
+    """连贯性：把块按 (文档, 序号) 排好后，相邻两块是不是「同一篇且序号连续」。
+
+    衡量的是「上下文是连续的一段，还是各处捞来的碎片」：
+    - 1.0 = 完全连续的一整段，模型容易顺着读
+    - 0.0 = 全是碎片，模型看到的是断开的句子
+
+    分母是「相邻位置的个数」(n-1)，所以长序列不会因为中间隔着别的块被扣分：
+    `[1,2,3]` 得分 1.0，而不是块对法的 2/3。
+
+    ⚠️ 必须同时报两个口径，否则会误读：
+    - `adjacency_at_6`    只算原始召回的前 6 条 → **检索本身**有多连贯
+    - `adjacency_context` 算含按节回填的完整上下文 → **模型实际看到**的有多连贯
+    两者差距就是回填补进来的连贯性；只看后者会把回填的功劳算到检索头上。
+    """
+    n = len(chunks)
+    if n < 2:
+        return None
+
+    def order_key(c: dict) -> tuple[str, int]:
+        idx = c.get("chunk_index")
+        return (c.get("source_name") or "", idx if isinstance(idx, int) else 0)
+
+    ordered = sorted(chunks, key=order_key)
+    links = 0
+    contiguous = 0
+    for a, b in zip(ordered, ordered[1:]):
+        links += 1
+        if a.get("source_name") != b.get("source_name"):
+            continue
+        ia, ib = a.get("chunk_index"), b.get("chunk_index")
+        if not isinstance(ia, int) or not isinstance(ib, int):
+            continue
+        if ib - ia == 1:                     # 已排序，连续必然是 +1
+            contiguous += 1
+    return round(contiguous / links, 4) if links else None
+
+
 def pick_backfill_candidates(
     hit: dict,
     siblings: list[dict],
@@ -496,6 +534,10 @@ async def evaluate_case(
         "context_size": len(expanded),
         "context_chunks": context_chunks,
         "context_chars": context_chars,
+        # 连贯性双口径：只看原始 top-k 是「检索本身有多连贯」，
+        # 含回填是「模型实际看到的有多连贯」，两者差距 = 回填补的连贯性
+        "adjacency_at_6": adjacency_rate(top),
+        "adjacency_context": adjacency_rate(context),
         "doc_rank": doc_rank,
         "chunk_rank": chunk_rank_all,
         "evidence_total": evidence_total,
@@ -682,6 +724,11 @@ async def main() -> None:
     ctx_size = round(sum(r["context_size"] for r in pos) / len(pos), 2) if pos else None
     ctx_chunks_avg = round(sum(r["context_chunks"] for r in pos) / len(pos), 2) if pos else None
     ctx_chars_avg = round(sum(r["context_chars"] for r in pos) / len(pos), 2) if pos else None
+    # 连贯性双口径（只对有块的题平均，空召回的题不参与）
+    adj_k_vals = [r["adjacency_at_6"] for r in pos if r.get("adjacency_at_6") is not None]
+    adj_ctx_vals = [r["adjacency_context"] for r in pos if r.get("adjacency_context") is not None]
+    adj_k_avg = round(sum(adj_k_vals) / len(adj_k_vals), 4) if adj_k_vals else None
+    adj_ctx_avg = round(sum(adj_ctx_vals) / len(adj_ctx_vals), 4) if adj_ctx_vals else None
 
     metrics = {
         "document_recall_at_4": round(doc_hits[4] / len(pos), 4) if pos else None,
@@ -706,6 +753,8 @@ async def main() -> None:
         "avg_context_size": ctx_size,
         "avg_context_chunks": ctx_chunks_avg,
         "avg_context_chars": ctx_chars_avg,
+        "adjacency_at_6": adj_k_avg,
+        "adjacency_context": adj_ctx_avg,
     }
 
     # ⭐ 每个「命中率」类指标配 Wilson 95% CI。
@@ -793,6 +842,10 @@ async def main() -> None:
     if ctx_chunks_avg is not None:
         print(f"平均上下文条数(含回填) = {ctx_chunks_avg} 条")
         print(f"平均上下文字符数       = {ctx_chars_avg}")
+    if adj_k_avg is not None:
+        print(f"连贯性 adjacency@6     = {adj_k_avg * 100:.1f}%   ← 原始前 6 条排好后，「序号连续」的相邻位置占比")
+    if adj_ctx_avg is not None:
+        print(f"连贯性 adjacency(含回填) = {adj_ctx_avg * 100:.1f}%   ← 模型实际看到的上下文有多连续")
     print(f"未标锚点（只做文档级） = {len(pos) - len(with_anchor)} 条")
 
     if failures:

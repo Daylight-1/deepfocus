@@ -49,7 +49,9 @@
     "answer_in_context_rate": null,
     "avg_context_size": 6.0,
     "avg_context_chunks": 7.47,
-    "avg_context_chars": 2829.37
+    "avg_context_chars": 2829.37,
+    "adjacency_at_6": 0.31,
+    "adjacency_context": 0.5178
   },
   "metrics_ci95": {
     "document_recall_at_4": [
