@@ -36,6 +36,8 @@ async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get
                         "heading": c["heading"],
                         "score": round(c["score"], 2),
                         "content": c["content"],
+                        # 回填块（同节补充）分数恒为 0，前端据此显示「同节补充」而不是 0.00
+                        "backfilled": bool(c.get("backfilled")),
                     } for c in data
                 ]
                 yield {"type": "sources", "items": sources_payload}

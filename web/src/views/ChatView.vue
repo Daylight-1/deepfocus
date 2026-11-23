@@ -189,6 +189,12 @@ function bodyHtml(m) {
   return html;
 }
 
+/* 按节回填进来的块是给模型看的上下文，不是检索命中：
+ * 报数只数真正的命中，否则用户会以为多召回了 3 篇 */
+function primaryCount(m) {
+  return (m.sources || []).filter((s) => !s.backfilled).length;
+}
+
 /* 点角标 → 在它下方弹资料浮层。事件委托，不给每个角标单独绑事件。 */
 function onCiteClick(e) {
   const btn = e.target.closest && e.target.closest('.cite');
@@ -525,8 +531,8 @@ function onKeydown(e) {
                     <div v-if="m.streaming && !m.content" class="think">
                       <span class="think-dots"><i></i><i></i><i></i></span>
                       <span>{{
-                        m.sources && m.sources.length
-                          ? `已找到 ${m.sources.length} 篇资料，正在生成回答…`
+                        primaryCount(m)
+                          ? `已找到 ${primaryCount(m)} 篇资料，正在生成回答…`
                           : '正在检索资料并思考…'
                       }}</span>
                     </div>
@@ -638,7 +644,7 @@ function onKeydown(e) {
       >
         <div class="cp-hd">
           <span class="cp-name">{{ shortName(citePop.item.source_name) }}</span>
-          <span class="cp-score">{{ Number(citePop.item.score).toFixed(2) }}</span>
+          <span class="cp-score">{{ citePop.item.backfilled ? '同节补充' : Number(citePop.item.score).toFixed(2) }}</span>
         </div>
         <div v-if="lastSection(citePop.item.heading)" class="cp-sub">{{ lastSection(citePop.item.heading) }}</div>
         <!-- 片段也渲染 markdown：原文是笔记，带 ** 和 ` 标记，直接吐出来很脏。

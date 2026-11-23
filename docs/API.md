@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.4
+# DeepFocus · 接口契约 v3.17
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -496,25 +496,34 @@ data: {"type":"delta","text":"是 LangGraph 用来保存对话状态的。"}
 data: {"type":"end"}
 ```
 
-**`sources` 事件（v3.14 新增，v3.15 载荷调整）**
+**`sources` 事件（v3.14 新增，v3.15 载荷调整，v3.17 加 `backfilled`）**
 
 ```json
 {
   "type": "sources",
   "items": [
-    { "chunk_id": 1024, "source_name": "12.子图.md", "heading": "子图", "score": 0.78, "content": "子图是把一组节点打包成一个节点…" }
+    { "chunk_id": 1024, "source_name": "12.子图.md", "heading": "子图", "score": 0.78,
+      "content": "子图是把一组节点打包成一个节点…", "backfilled": false },
+    { "chunk_id": 1031, "source_name": "12.子图.md", "heading": "子图 > 三、两种用法", "score": 0.0,
+      "content": "…", "backfilled": true }
   ]
 }
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `items` | array | 本次回答参考的 chunk，按 `score` 降序，最多 4 条 |
+| `items` | array | 本次回答参考的 chunk，按 `score` 降序；**前 N 条是真召回，后面可能有按节回填块**（最多 6 + 4 条） |
 | `items[].chunk_id` | int | `df_document_chunk.id`，前端用作列表 key |
 | `items[].source_name` | string | 来源文档名，直接展示 |
 | `items[].heading` | string | chunk 所属小节标题，**可能为空串** |
-| `items[].score` | float | 余弦相似度，两位小数，仅供调试/展示强弱，不做前端判断 |
+| `items[].score` | float | 余弦相似度，两位小数。**回填块恒为 `0.0`**（它们不是检索命中的） |
 | `items[].content` | string | **chunk 完整正文**（不截断）。前端在浮层里滚动展示 |
+| `items[].backfilled` | bool | **v3.17 新增**：`true` = 这条是为补全上下文追加的「同节兄弟块」，不是检索命中 |
+
+⭐ **前端必须用 `backfilled` 区分这两类**：
+- 浮层里回填块显示「同节补充」，**不要显示 `0.00` 分**（会让人以为检索质量差）；
+- 气泡上的"已找到 N 篇资料"只数 `backfilled === false` 的，否则会虚报召回量；
+- **角标编号不能重排**：`[n]` 与 `items[n-1]` 严格同序，回填块在尾部，所以 `[7][8][9]` 落在回填块上是正常的。
 
 ⚠️ **两条硬约束**：
 1. **不下发 `embedding`** —— 8 KB/条，纯浪费。
@@ -890,3 +899,4 @@ data: {"type":"end"}
 | v3.14 | 2026-11-18 | §4.8 新增 `sources` SSE 事件（RAG 召回明细：`chunk_id` / `source_name` / `heading` / `score` / `snippet`；**不下发 content 全文与 embedding，无命中不推**，必须在首个 `delta` 前且只推一次；`chunk_id` 暂不能跳详情——chunk 无 `document_id`）；路线图第 8/9/10 步标完成，新增第 11 步「引用来源展示」 |
 | v3.15 | 2026-11-19 | `sources` 的 `snippet`（截 120 字）**改为 `content`（完整正文）**——实测 chunk 正文开头就是它自己的标题，120 字里 80 字是标题，浮层等于空白；4 条全文约 2.4 KB，载荷可忽略。撤回「不下发 content 全文」这条约束 |
 | v3.16 | 2026-11-19 | **引用明细落库**：`df_message` 新增 `sources jsonb`（迁移 `8c5953960df6`），§5.5 补齐 `kind` / `interrupted` 两列（文档早先漏了）；§4.6 响应新增 `sources` 字段。此前引用只活在当次 SSE 流里，一刷新角标就没了 |
+| v3.17 | 2026-11-23 | §4.8 `sources.items[]` 新增 **`backfilled`**（bool）：按节回填上线后，`items` 里可能混有「同节兄弟块」——它们不是检索命中，`score` 恒为 `0.0`。前端据此显示「同节补充」而非 `0.00`，且**统计"已找到 N 篇资料"时只数 `backfilled === false`**。角标编号不变（`[n]` ↔ `items[n-1]` 严格同序，回填块在尾部） |

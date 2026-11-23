@@ -7,7 +7,7 @@ from deepfocus.core.exceptions import SpaceNotFound, ConversationNotFound
 from deepfocus.repositories import conversation_repo, space_repo, message_repo, trace_repo
 import logging
 
-from deepfocus.services.rag.retrieval import search
+from deepfocus.services.rag.retrieval import search,SECTION_EXPAND_ENABLED, backfill_sections
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +39,21 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
 
 async def chat_stream(conversation_id: int, user_id: int,content: str):
     status = "ok"
+    primary_n = 0
     chunks = []
     error_note = None
     async with SessionLocal() as db:
         started = time.perf_counter()
         try:
             chunks = await search(db, user_id, content)# ← 检索
+            primary_n = len(chunks)  # ← 原始召回条数，后面 trace 要用
             status = "empty" if not chunks else "ok"
+            if SECTION_EXPAND_ENABLED and chunks:
+                try:
+                    chunks = await backfill_sections(db, user_id, chunks)
+                except Exception:
+                    # 回填是锦上添花：它挂了不能把整轮降级成「没有资料」
+                    logger.warning("按节回填失败，回退到原始召回", exc_info=True)
         except Exception as exc:
             status = "degraded"
             error_note = f"{type(exc).__name__}: {exc}"[:200]
@@ -64,7 +72,10 @@ async def chat_stream(conversation_id: int, user_id: int,content: str):
                      "heading": c["heading"], "score": round(c["score"], 4)}
                     for c in chunks
                 ],
-                "top_k": len(chunks),
+                "top_k": primary_n,  # 原来写 len(chunks)，会变成 9
+                "context_chunks": len(chunks),  # 新：模型真正看到的条数
+                "backfilled": sum(1 for c in chunks if c.get("backfilled")),  # 新：加了几条
+                "section_expand": SECTION_EXPAND_ENABLED,  # 新：这一轮开没开
                 "min_score": 0.5,
             },
             latency_ms=int((time.perf_counter() - started) * 1000),
@@ -114,6 +125,7 @@ async def delete_conversation(db, conversation) -> None:
         except Exception:
             logger.warning("清理 checkpoint thread 失败 conv=%s", conv_id, exc_info=True)
     return None
+
 
 
 
