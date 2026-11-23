@@ -1,6 +1,6 @@
 {
-  "run_id": "2026-11-23-base",
-  "updated_at": "2026-11-23",
+  "run_id": "2026-11-24-base",
+  "updated_at": "2026-11-24",
   "dataset": {
     "sha256_16": "8a60834b3a9f9e02",
     "git_commit": "unknown"
@@ -10,11 +10,11 @@
     "document_recall_at_6": 0.9833,
     "document_recall_at_k": 0.9833,
     "document_top1_rate": 0.7833,
-    "chunk_recall_at_4": 0.8,
+    "chunk_recall_at_4": 0.8167,
     "chunk_recall_at_6": 0.8667,
     "chunk_recall_at_k": 0.8667,
-    "chunk_coverage_at_4": 0.7458,
-    "chunk_coverage_at_6": 0.8181,
+    "chunk_coverage_at_4": 0.7514,
+    "chunk_coverage_at_6": 0.8236,
     "chunk_all_hit_at_4": 0.7,
     "chunk_all_hit_at_6": 0.7833,
     "chunk_top1_rate": 0.4667,
@@ -26,10 +26,10 @@
     "context_precision_avg": 0.7,
     "answer_in_context_rate": null,
     "avg_context_size": 6.0,
-    "avg_context_chunks": 7.47,
-    "avg_context_chars": 2829.37,
+    "avg_context_chunks": 8.25,
+    "avg_context_chars": 3183.27,
     "adjacency_at_6": 0.31,
-    "adjacency_context": 0.5178
+    "adjacency_context": 0.5866
   },
-  "notes": "按节回填（父子块）上线后的基线：k=6、min_score=0.5、RAG_SECTION_EXPAND=1（blind top1, window=1）"
+  "notes": "按节回填（父子块）上线后的基线：k=6、min_score=0.5、RAG_SECTION_EXPAND=1（blind top1, window=2）"
 }

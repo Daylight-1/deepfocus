@@ -1,0 +1,30 @@
+{
+  "run_id": "2026-11-24-gen-w1",
+  "git_commit": "unknown",
+  "dataset_sha256_16": "8a60834b3a9f9e02",
+  "audit_file": "2026-11-24-gen-w1.jsonl",
+  "repeat": 1,
+  "per_run": [
+    {
+      "run": 1,
+      "n": 68,
+      "metrics": {
+        "faithfulness": 0.8221,
+        "answer_relevancy": 0.7815
+      },
+      "csv": "2026-11-24-gen-w1-run1.csv"
+    }
+  ],
+  "mean": {
+    "answer_relevancy": 0.7815,
+    "faithfulness": 0.8221
+  },
+  "min": {
+    "answer_relevancy": 0.7815,
+    "faithfulness": 0.8221
+  },
+  "max": {
+    "answer_relevancy": 0.7815,
+    "faithfulness": 0.8221
+  }
+}

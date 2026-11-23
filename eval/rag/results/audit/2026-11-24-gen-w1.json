@@ -1,0 +1,17 @@
+{
+  "run_id": "2026-11-24-gen-w1",
+  "coverage": {
+    "total": 73,
+    "positive": 60,
+    "negative_a": 0,
+    "negative_b": 0
+  },
+  "metrics": {
+    "negative_fully_declared": 0.9231,
+    "negative_fully_declared_a": null,
+    "negative_fully_declared_b": null,
+    "positive_fully_declared": 0.0167,
+    "positive_partial_declared": 0.0,
+    "positive_points_coverage": 0.732
+  }
+}

@@ -355,6 +355,7 @@ async def evaluate_case(
         {
             "rank": r,
             "chunk_id": c["chunk_id"],
+            "chunk_index": c["chunk_index"],   # 离线分析连贯性/断档距离要用，省得回查库
             "source_name": c["source_name"],
             "heading": c["heading"],
             "score": round(c["score"], 4),
@@ -415,6 +416,7 @@ async def evaluate_case(
             {
                 "rank": None,
                 "chunk_id": s["chunk_id"],
+                "chunk_index": s.get("chunk_index"),
                 "source_name": s["source_name"],
                 "heading": s["heading"],
                 "score": None,
@@ -462,6 +464,7 @@ async def evaluate_case(
                     {
                         "rank": None,
                         "chunk_id": sibling["chunk_id"],
+                        "chunk_index": sibling.get("chunk_index"),
                         "source_name": sibling["source_name"],
                         "heading": sibling["heading"],
                         "score": None,

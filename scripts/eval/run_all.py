@@ -198,7 +198,9 @@ def main() -> int:
             "metrics": metrics_now,
             "notes": (
                 "按节回填（父子块）上线后的基线：k=6、min_score=0.5、"
-                f"RAG_SECTION_EXPAND={'1（blind top1, window=1）' if os.getenv('RAG_SECTION_EXPAND', '0') == '1' else '0（纯 top-6）'}"
+                f"RAG_SECTION_EXPAND={'1（blind top1, window='
+                + os.getenv('RAG_SECTION_EXPAND_WINDOW', '2') + '）'
+                if os.getenv('RAG_SECTION_EXPAND', '0') == '1' else '0（纯 top-6）'}"
             ),
         }
         BASELINE.write_text(
