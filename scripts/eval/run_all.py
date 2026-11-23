@@ -12,12 +12,19 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 ROOT = Path(__file__).resolve().parents[2]
+# 门禁必须和「线上真实行为」用同一口径，否则基线和生产各说各话。
+# RAG_SECTION_EXPAND 只写在 .env 里，先灌进进程环境再读。
+load_dotenv(ROOT / ".env", override=False)
+
 RESULTS_DIR = ROOT / "eval" / "rag" / "results"
 BASELINE = ROOT / "eval" / "rag" / "baseline.json"
 CHECK_RETRIEVAL = ROOT / "scripts" / "eval" / "check_retrieval.py"
@@ -154,7 +161,21 @@ def main() -> int:
     gate_path = run_dir / f"{today}-gate.json"
 
     print(f"[gate] 运行检索层：{run_id}", flush=True)
-    rc = run_script(CHECK_RETRIEVAL, ["--tag", args.tag])
+    # 回填开关来自 .env 的 RAG_SECTION_EXPAND，这里跟着走：
+    # 开 = 按名次盲扩 top1（与生产一致，不看标注锚点）；关 = 纯 top-6
+    retrieval_args = ["--tag", args.tag]
+    if os.getenv("RAG_SECTION_EXPAND", "0") == "1":
+        retrieval_args += [
+            "--expand-mode", "top1",
+            "--expand-select", "blind",
+            "--expand-window", os.getenv("RAG_SECTION_EXPAND_WINDOW", "1"),
+            "--expand-total", os.getenv("RAG_SECTION_EXPAND_TOTAL", "4"),
+            "--expand-per-hit", os.getenv("RAG_SECTION_EXPAND_PER_HIT", "3"),
+        ]
+        print("[gate] 口径：按节回填开（blind top1）", flush=True)
+    else:
+        print("[gate] 口径：纯 top-6（回填关）", flush=True)
+    rc = run_script(CHECK_RETRIEVAL, retrieval_args)
     if rc != 0:
         print(f"[gate] check_retrieval 失败，退出码 {rc}")
         return 2
@@ -175,7 +196,10 @@ def main() -> int:
                 "git_commit": dataset_now.get("git_commit"),
             },
             "metrics": metrics_now,
-            "notes": "证据集改造后的第一版基线",
+            "notes": (
+                "按节回填（父子块）上线后的基线：k=6、min_score=0.5、"
+                f"RAG_SECTION_EXPAND={'1（blind top1, window=1）' if os.getenv('RAG_SECTION_EXPAND', '0') == '1' else '0（纯 top-6）'}"
+            ),
         }
         BASELINE.write_text(
             json.dumps(baseline, ensure_ascii=False, indent=2) + "\n",

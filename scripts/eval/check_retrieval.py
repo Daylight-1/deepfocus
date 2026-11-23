@@ -30,7 +30,7 @@ from sqlalchemy import text
 
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
-from deepfocus.services.rag.retrieval import expand_neighbors, search
+from deepfocus.services.rag.retrieval import backfill_sections, expand_neighbors, search
 
 BASE = Path(__file__).resolve().parents[2]
 DATASET = BASE / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
@@ -283,6 +283,7 @@ async def evaluate_case(
     expand_total: int = 4,
     alloc: str = "round-robin",
     expand_window: int = 3,
+    expand_select: str = "oracle",
 ) -> dict:
     q = case["q"]
     expect = case.get("expect") or []
@@ -336,7 +337,7 @@ async def evaluate_case(
     # ---- 按节回填（父子块实验）----
     # 只把兄弟块追加到 top-K 后面，不替换原检索结果，也不参与 top-K 排名。
     selected_hits: list[tuple[int, dict]] = []
-    if expand_mode != "off" and evidences:
+    if expand_select == "oracle" and expand_mode != "off" and evidences:
         mode_n = {"top1": 1, "top2": 2, "top3": 3}.get(expand_mode, 0)
         seen_hits: set[int] = set()
         for rank, chunk in enumerate(top, 1):
@@ -358,7 +359,43 @@ async def evaluate_case(
 
     backfill_raw: list[dict] = []
     backfill_ui: list[dict] = []
-    if selected_hits:
+    if expand_select == "blind" and expand_mode != "off" and top:
+        # 盲扩：直接调生产版 backfill_sections，按名次扩、不看标注锚点 ——
+        # 这才是线上真实行为，也避免「测的实现」和「跑的实现」各写一份走样。
+        mode_n = {"top1": 1, "top2": 2, "top3": 3}.get(expand_mode, 0)
+        aug = await backfill_sections(
+            db,
+            USER_ID,
+            top,
+            hits=mode_n,
+            total=expand_total,
+            per_hit=expand_per_hit,
+            window=expand_window,
+        )
+        backfill_raw = list(aug[len(top):])
+        backfill_ui = [
+            {
+                "rank": None,
+                "chunk_id": s["chunk_id"],
+                "source_name": s["source_name"],
+                "heading": s["heading"],
+                "score": None,
+                "matched_doc": bool(expect) and any(e in s["source_name"] for e in expect),
+                "matched_anchor": any(
+                    anchor_hit(
+                        s,
+                        ev.get("anchor"),
+                        ev.get("anchor_scope", "chunk"),
+                        ev.get("expected_heading"),
+                    )
+                    for ev in evidences
+                ) if evidences else False,
+                "backfilled": True,
+                "from_hit_rank": None,
+            }
+            for s in backfill_raw
+        ]
+    elif selected_hits:
         n = len(selected_hits)
         total = max(0, expand_total)
         per_hit = max(0, expand_per_hit)
@@ -568,6 +605,8 @@ async def main() -> None:
                         help="回填名额分配策略")
     parser.add_argument("--expand-window", type=int, default=3,
                         help="chunk_index 相邻窗口")
+    parser.add_argument("--expand-select", choices=["oracle", "blind"], default="oracle",
+                        help="回填起点怎么选：oracle=用标注锚点（历史口径）/ blind=按名次（生产口径）")
     args = parser.parse_args()
 
     cases = load_cases()
@@ -591,6 +630,7 @@ async def main() -> None:
                     args.expand_total,
                     args.expand_alloc,
                     args.expand_window,
+                    args.expand_select,
                 )
             )
 
@@ -789,6 +829,7 @@ async def main() -> None:
             "expand_total": args.expand_total,
             "expand_alloc": args.expand_alloc,
             "expand_window": args.expand_window,
+            "expand_select": args.expand_select,
         },
         "coverage": {
             "total": len(results),

@@ -1,0 +1,30 @@
+{
+  "run_id": "2026-11-23-gen-flag1",
+  "git_commit": "5d46c16",
+  "dataset_sha256_16": "967bb0bbea08a82c",
+  "audit_file": "2026-11-23-gen-flag1.jsonl",
+  "repeat": 1,
+  "per_run": [
+    {
+      "run": 1,
+      "n": 68,
+      "metrics": {
+        "faithfulness": 0.7181,
+        "answer_relevancy": 0.73
+      },
+      "csv": "2026-11-23-gen-flag1-run1.csv"
+    }
+  ],
+  "mean": {
+    "answer_relevancy": 0.73,
+    "faithfulness": 0.7181
+  },
+  "min": {
+    "answer_relevancy": 0.73,
+    "faithfulness": 0.7181
+  },
+  "max": {
+    "answer_relevancy": 0.73,
+    "faithfulness": 0.7181
+  }
+}
