@@ -2,8 +2,8 @@
   "run_id": "2026-11-23-base",
   "dataset": {
     "file": "rag-cases-v2.jsonl",
-    "sha256_16": "967bb0bbea08a82c",
-    "git_commit": "5d46c16"
+    "sha256_16": "8a60834b3a9f9e02",
+    "git_commit": "unknown"
   },
   "config": {
     "top_k": 6,
