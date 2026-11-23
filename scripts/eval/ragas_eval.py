@@ -34,7 +34,7 @@ from ragas.metrics import answer_relevancy, faithfulness
 # DeepSeek 开启 thinking 时只允许 n=1；answer_relevancy 默认采样 3 次会 400
 answer_relevancy.strictness = 1
 
-from deepfocus.agent.llm import get_chat_model
+from deepfocus.agent.llm import get_judge_model
 from deepfocus.core.config import get_rag_settings, get_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,7 +108,11 @@ def main() -> None:
         samples = samples[: args.limit]
     print(f"待评 {len(samples)} 条（有资料、有答案的题；负样本跳过）× {repeat} 轮")
 
-    llm = LangchainLLMWrapper(get_chat_model())
+    # 判分用独立模型（JUDGE_MODEL），与生成模型解耦：
+    # 生成可以换便宜的，尺子必须固定，否则历史 faithfulness 不可比。
+    judge = get_judge_model()
+    print(f"判分模型：{judge.model_name}（生成模型：{get_settings().llm_model}）")
+    llm = LangchainLLMWrapper(judge)
     settings, rag = get_settings(), get_rag_settings()
     emb = LangchainEmbeddingsWrapper(
         OpenAIEmbeddings(

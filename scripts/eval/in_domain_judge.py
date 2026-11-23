@@ -213,6 +213,7 @@ def main() -> None:
                     help="读哪份答案文件（验证 prompt 改动时指向新跑的那份）")
     ap.add_argument("--repeat", type=int, default=1, help="每条负样本判几次")
     ap.add_argument("--tag", default="in-domain-judge", help="本次实验名")
+    ap.add_argument("--model", default="", help="判分模型；不给则用 deepseek-v4.1-flash（历史口径）")
     args = ap.parse_args()
     repeat = max(1, args.repeat)
 
@@ -227,7 +228,9 @@ def main() -> None:
 
     st = get_settings()
     llm = ChatOpenAI(
-        model="deepseek-v4.1-flash",
+        # 引用纪律的历史口径是 deepseek-v4.1-flash，默认保持不动；
+        # 要统一到 JUDGE_MODEL 用 --model "$env:JUDGE_MODEL"
+        model=args.model or "deepseek-v4.1-flash",
         base_url=st.llm_base_url,
         api_key=st.llm_api_key.get_secret_value(),
         temperature=0,
