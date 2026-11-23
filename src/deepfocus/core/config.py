@@ -2,10 +2,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from dotenv import load_dotenv
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[3]
+
+# pydantic 的 env_file 只把 .env 读进 Settings 自己的字段，**不会写进 os.environ**；
+# 而 retrieval 等模块是直接 os.getenv 取值的（RAG_TOP_K、RAG_SECTION_EXPAND*）。
+# 这里显式灌一次，让「写在 .env 里」和「命令行 export」表现一致。
+# override=False：外部已设的值优先，.env 不会静默盖掉命令行传进来的配置。
+load_dotenv(BASE_DIR / ".env", override=False)
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BASE_DIR / ".env", extra="ignore")
@@ -17,6 +24,22 @@ class Settings(BaseSettings):
     llm_model: str
     log_level: str = "INFO"
     llm_temperature: float
+
+    # 判分模型与生成模型分离（2026-11-23）：
+    # 生成模型可以随成本换（qwen4-max → qwen3.7-plus），但 RAGAS 的 faithfulness
+    # 是「判分器」算出来的，换判分器等于换尺子，历史分数立刻不可比。
+    # 所以判分模型单独配，不填就回退到 llm_model（老行为）。
+    judge_model: str | None = None
+    # 判分要稳定复现，默认 0；不填则沿用 llm_temperature（兼容历史口径）
+    judge_temperature: float | None = None
+
+    @model_validator(mode="after")
+    def _fill_judge_defaults(self) -> "Settings":
+        if not (self.judge_model or "").strip():
+            self.judge_model = self.llm_model
+        if self.judge_temperature is None:
+            self.judge_temperature = self.llm_temperature
+        return self
 
 
 class RagSettings(BaseSettings):
