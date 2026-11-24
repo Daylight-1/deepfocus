@@ -802,3 +802,53 @@ HS256 的密钥是 256 bit 随机数，不存在可预计算的字典，盐没�
 - 接口契约：`docs/API.md` v3.19 §7 鉴权（登录 / 注册 / 401 两种 code / `X-User-Id` 已废除）、§5.10 `df_user`
 - 异常类与统一注册：本文 §6 与 §6.1
 - 实现陷阱的现场记录：§12.5（`SecretStr`、`sub` 必须是字符串）
+
+## 13. 日志与请求追踪（2026-11-24）
+
+**目标一条**：错误响应体里的 `request_id`，能在日志里 grep 到同一个值。
+否则用户报 `req_8f3a1c2d`，你在日志里搜不到，线索断在那里。
+
+### 13.1 实现（`core/logging.py` + `middleware.py`）
+
+| 组件 | 作用 |
+| --- | --- |
+| `request_id_var: ContextVar[str]` | 当前请求的 id，默认 `"-"`（启动/脚本/定时任务等无请求场景） |
+| `RequestIdFilter` | 挂在 **handler** 上，把 `request_id_var.get()` 塞进每条 `LogRecord` |
+| `setup_logging(level)` | `dictConfig` 一份 console handler，写 stdout（容器由 Docker 收集） |
+| `request_id_middleware` | `set(rid)` → `try/finally` → `reset(token)` |
+
+⚠️ **为什么用 `ContextVar` 而不是 `request.state`**：`logger.warning(...)` 可能发生在
+service / repo / 中间件里，那些地方拿不到 `Request` 对象。`ContextVar` 是"当前异步上下文里的
+全局变量"，同一请求的上下游都读得到，不同请求（不同 task）天然隔离。
+
+⚠️ **`finally` 里的 `reset(token)` 不能省**：异步上下文会被复用，不还原的话 id 会串到后续请求上。
+验证方式：连续打两个请求，两条日志的 id 必须不同。
+
+⚠️ **`dictConfig` 必须写 `disable_existing_loggers: False`**：不写会把 uvicorn / httpx 等
+已存在的 logger 静默禁用 —— 最经典的配日志事故，表现为"访问日志突然全没了"。
+
+### 13.2 日志纪律（硬规矩）
+
+- **永远不打印**：请求体、`Authorization` 头、密码/哈希、`exc.errors()` 全文（每项都带 `"input": <原文>`）。
+- 校验失败只打**字段名**：`参数校验失败 /api/v1/auth/login: [('body','password')]`。
+- 数据库冲突只打类型 + `str(exc.orig)[:200]`（`orig` 里可能带 SQL 与参数值）。
+- **业务异常（401/404/409）不打 warning**：那是预期内的正常分支，打了只会把真问题埋掉。
+  只有 ② 参数校验、③ 约束冲突、④ 未捕获异常才记日志。
+
+### 13.3 已知限制
+
+1. **`uvicorn.access` 的访问日志没有 request_id** —— 它用 uvicorn 自己的 formatter。
+   要统一得替换 `log_config`，收益小、风险大（容易把访问日志搞没），**不做**。
+   业务日志有 id，够定位。
+2. **Windows 控制台的编码是 GBK**：日志里的中文经管道/重定向后可能显示成乱码，
+   但容器里是 UTF-8，不影响线上。要看的话 `chcp 65001`。
+3. **`LOG_LEVEL` 之前是死配置**（字段存在、无人使用），本次随 `run.py` 调用 `setup_logging` 生效。
+
+### 13.4 怎么验证
+
+```powershell
+$env:PORT="8000"; uv run python run.py
+# 另一个窗口打一个会失败但会被记日志的请求（缺字段 → 422）
+uv run --with httpx python -c "import httpx; r=httpx.post('http://127.0.0.1:8000/api/v1/auth/login', json={'username':'xiaoxin'}); print(r.json()['error']['request_id'])"
+# 到服务端窗口 grep 这个 id，应能命中一行 WARNING
+```
