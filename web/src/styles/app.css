@@ -1,4 +1,4 @@
-/* 从 legacy index.html 原样迁移的全局样式（含主题变量与所有组件类） */
+﻿/* 从 legacy index.html 原样迁移的全局样式（含主题变量与所有组件类） */
 /* ════════════════════════════════════════════════════════════════
    照 summer-checkin 的 globals.css 复刻
    深色场景底 + 白色 12% 玻璃卡 + 亮色主色 + 悬浮胶囊导航
@@ -336,7 +336,8 @@ body{
 }
 .atomic-nav:hover .atomic-nav__links,
 .atomic-nav:focus-within .atomic-nav__links{
-  width:340px;margin-left:8px;opacity:1;transform:translateX(0);pointer-events:auto;
+  /* 宽度按导航项数写死：7 项实测需要 376px（原来 340px 装不下，最后一项被右侧主题按钮压住）。加导航项时同步改这个值。 */
+  width:392px;margin-left:8px;opacity:1;transform:translateX(0);pointer-events:auto;
 }
 .nlink{
   padding:6px 13px;border-radius:999px;border:none;background:transparent;
@@ -1423,7 +1424,8 @@ body.app-in .dock{ animation:app-enter 640ms cubic-bezier(.22,1,.36,1) 250ms bot
 }
 .atomic-nav:hover .atomic-nav__links,
 .atomic-nav:hover:focus-within .atomic-nav__links{
-  width:340px;margin-left:8px;opacity:1;transform:translateX(0);pointer-events:auto;
+  /* 宽度按导航项数写死：7 项实测需要 376px（原来 340px 装不下，最后一项被右侧主题按钮压住）。加导航项时同步改这个值。 */
+  width:392px;margin-left:8px;opacity:1;transform:translateX(0);pointer-events:auto;
 }
 
 /* ③ 右侧上下文栏：可收起（抽屉） */

@@ -106,7 +106,7 @@ const latencyRows = computed(() => {
         <button
           v-for="o in HOUR_OPTIONS"
           :key="o.value"
-          class="ops-range__btn"
+          class="chip"
           :class="{ on: o.value === hours }"
           :disabled="loading"
           @click="pick(o.value)"
@@ -217,46 +217,32 @@ const latencyRows = computed(() => {
   }
 }
 
+/* 时间窗口按钮直接用全局 .chip（它已经用 var(--*) 做过深浅主题适配）。
+ * ⚠️ 不要再自己写死颜色：我第一次用 rgba(16,28,22,.62)，
+ *    深色主题下深绿字配黑底，等于隐形 —— 按钮"像被盖住了"。 */
 .ops-range {
   display: flex;
   gap: 0.35rem;
 }
-.ops-range__btn {
-  padding: 0.32rem 0.7rem;
-  border-radius: 999px;
-  border: 1px solid rgba(16, 28, 22, 0.16);
-  background: transparent;
-  font-size: 0.76rem;
-  color: rgba(16, 28, 22, 0.62);
-  cursor: pointer;
-}
-.ops-range__btn.on {
-  background: rgba(16, 28, 22, 0.08);
-  color: #101c16;
-  font-weight: 600;
-}
-.ops-range__btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
+
 .ops-tip {
   padding: 0.9rem 0;
   font-size: 0.84rem;
-  color: rgba(16, 28, 22, 0.55);
+  color: var(--text-heading-muted);
 }
 .ops-tip--bad {
-  color: #c05a5a;
+  color: #f08c8c; /* 与项目其它状态色同一组，深浅主题下都够亮 */
 }
 .ops-notes {
   margin: 0;
   padding-left: 1.1rem;
   font-size: 0.82rem;
   line-height: 1.9;
-  color: #8a6320;
+  color: #e0c070;
 }
 .ops-ok {
   margin: 0;
   font-size: 0.82rem;
-  color: #3f7a55;
+  color: #8fd8a4;
 }
 </style>
