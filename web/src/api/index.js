@@ -34,3 +34,11 @@ export const docsApi = {
     return request('/documents', { method: 'POST', body: fd });
   },
 };
+
+/* 运维：检索层指标快照
+ * hours 上限 720（30 天）—— 后端 Query(ge=1, le=720) 会拦，前端也保持一致，
+ * 免得用户选了 90 天却拿到 422 说不清原因。
+ */
+export const adminApi = {
+  metrics: (hours = 24) => request(`/admin/metrics?hours=${hours}`),
+};

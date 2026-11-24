@@ -9,6 +9,7 @@ import PlanView from './views/PlanView.vue';
 import BankView from './views/BankView.vue';
 import DocsView from './views/DocsView.vue';
 import StatsView from './views/StatsView.vue';
+import OpsView from './views/OpsView.vue';
 
 const NAV = [
   { key: 'today', label: '今天', icon: 'clock' },
@@ -17,6 +18,7 @@ const NAV = [
   { key: 'bank', label: '题库', icon: 'book' },
   { key: 'docs', label: '资料', icon: 'folder' },
   { key: 'stats', label: '统计', icon: 'insight' },
+  { key: 'ops', label: '运维', icon: 'gear' },
 ];
 
 const VIEWS = {
@@ -26,6 +28,7 @@ const VIEWS = {
   bank: BankView,
   docs: DocsView,
   stats: StatsView,
+  ops: OpsView,
 };
 
 const currentView = computed(() => VIEWS[app.page] || TodayView);
