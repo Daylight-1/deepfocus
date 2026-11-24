@@ -6,10 +6,10 @@
 
 JWT 签发/校验在第二步补进本文件。
 """
-from datetime import datetime, timezone, timedelta
 import hashlib
 import hmac
 import os
+from datetime import datetime, timedelta, timezone
 
 import jwt
 from jwt import InvalidTokenError

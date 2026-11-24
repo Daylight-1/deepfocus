@@ -13,13 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _common import resolve_corpus
 
+from deepfocus.core.config import get_rag_settings
 from deepfocus.services.rag import (
     SLIDE_SUFFIXES,
     count_tokens,
     load_documents,
     split_document,
 )
-from deepfocus.core.config import get_rag_settings
 
 
 def main() -> None:

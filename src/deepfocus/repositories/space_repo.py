@@ -1,7 +1,10 @@
-from sqlalchemy import select
 from typing import Sequence
+
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from deepfocus.models.space import Space
+
 
 async def list_by_user(db: AsyncSession,user_id)-> Sequence[Space]:
     """获取用户所有空间"""

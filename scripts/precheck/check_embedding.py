@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _common import resolve_corpus
 
-from deepfocus.core.contracts import DOCUMENT_CHUNK_EMBEDDING_DIMENSIONS
 from deepfocus.core.config import get_rag_settings
+from deepfocus.core.contracts import DOCUMENT_CHUNK_EMBEDDING_DIMENSIONS
 from deepfocus.services.rag import (
     EMBED_API_MAX_BATCH_SIZE,
     count_tokens,

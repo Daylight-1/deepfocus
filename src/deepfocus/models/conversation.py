@@ -1,7 +1,7 @@
 from datetime import datetime
-from sqlalchemy import BigInteger, String, DateTime, func, Index
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, func
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import ForeignKey
 
 from deepfocus.models.base import Base
 

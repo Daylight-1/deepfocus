@@ -1,12 +1,17 @@
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepfocus.models import Message, Space
+from deepfocus.models import Space
 from deepfocus.models.conversation import Conversation
+
 
 async def list_by_space(db:AsyncSession,space_id):
     """根据空间id获取对话"""
-    result = await db.execute(select(Conversation).where(Conversation.space_id == space_id).order_by(Conversation.created_at.desc()))
+    result = await db.execute(
+        select(Conversation)
+        .where(Conversation.space_id == space_id)
+        .order_by(Conversation.created_at.desc())
+    )
     return result.scalars().all()
 
 async def create(db:AsyncSession,space_id,title):

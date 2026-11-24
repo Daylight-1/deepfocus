@@ -1,8 +1,25 @@
-from deepfocus.models.space import Space
-from deepfocus.models.trace import Trace
+"""模型导出层：外部统一 `from deepfocus.models import Space, Document, ...`。
+
+这里只做 re-export，所以显式声明 `__all__` —— 不加的话 ruff 会把 8 个导入
+全判成"未使用"（F401），而删掉它们会直接打爆所有调用方。
+"""
+
 from deepfocus.models.conversation import Conversation
-from deepfocus.models.message import Message
-from deepfocus.models.study_record import StudyRecord
-from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.models.document import Document
+from deepfocus.models.document_chunk import DocumentChunk
+from deepfocus.models.message import Message
+from deepfocus.models.space import Space
+from deepfocus.models.study_record import StudyRecord
+from deepfocus.models.trace import Trace
 from deepfocus.models.user import User
+
+__all__ = [
+    "Conversation",
+    "Document",
+    "DocumentChunk",
+    "Message",
+    "Space",
+    "StudyRecord",
+    "Trace",
+    "User",
+]

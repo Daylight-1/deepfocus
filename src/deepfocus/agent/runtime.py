@@ -1,7 +1,9 @@
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
+
 from deepfocus.agent.graph import build_graph
 from deepfocus.core.config import get_settings
+
 
 class Runtime:
     def __init__(self):

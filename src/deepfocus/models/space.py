@@ -1,11 +1,9 @@
 from datetime import datetime
 
+from sqlalchemy import BigInteger, DateTime, String, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column
+
 from deepfocus.models.base import Base
-from sqlalchemy import UniqueConstraint
-from sqlalchemy.orm import Mapped
-from sqlalchemy import func
-from sqlalchemy import BigInteger, String, DateTime
-from sqlalchemy.orm import mapped_column
 
 
 class Space(Base):

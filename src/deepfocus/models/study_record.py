@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, String, Date, Integer, Text, DateTime, func, Index
+from sqlalchemy import BigInteger, Date, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from deepfocus.models.base import Base

@@ -2,6 +2,7 @@ from datetime import date as Date
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from deepfocus.repositories import checkin_repo
 
 

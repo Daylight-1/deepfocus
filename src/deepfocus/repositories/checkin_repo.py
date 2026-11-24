@@ -1,10 +1,19 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-from deepfocus.models.study_record import StudyRecord
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from deepfocus.models.study_record import StudyRecord
+
 
 async def create(db:AsyncSession,user_id,date,subject,duration_minutes,mood,note):
     """创建打卡记录"""
-    study_record = StudyRecord(user_id=user_id,date=date,subject=subject,duration_minutes=duration_minutes,mood=mood,note=note)
+    study_record = StudyRecord(
+        user_id=user_id,
+        date=date,
+        subject=subject,
+        duration_minutes=duration_minutes,
+        mood=mood,
+        note=note,
+    )
     db.add(study_record)
     await db.flush()
     await db.refresh(study_record)

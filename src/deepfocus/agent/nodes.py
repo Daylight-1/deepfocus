@@ -1,7 +1,8 @@
 from langchain_core.messages import SystemMessage
-from deepfocus.agent.state import ChatState
+
 from deepfocus.agent.llm import get_chat_model
-from deepfocus.agent.prompts import SYSTEM_PROMPT, RAG_PROMPT, NO_RAG_PROMPT
+from deepfocus.agent.prompts import NO_RAG_PROMPT, RAG_PROMPT, SYSTEM_PROMPT
+from deepfocus.agent.state import ChatState
 
 
 def _build_system(state: ChatState) -> str:

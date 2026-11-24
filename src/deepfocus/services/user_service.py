@@ -5,7 +5,6 @@ from deepfocus.core.security import hash_password, verify_password
 from deepfocus.models import User
 from deepfocus.repositories import user_repo
 
-
 # 三个失败分支共用同一句，写成常量防止手写漂移
 _AUTH_FAILED = "用户名或密码错误"
 

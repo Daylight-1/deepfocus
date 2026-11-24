@@ -4,10 +4,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from deepfocus.agent.runtime import runtime
 from deepfocus.api.router import router
 from deepfocus.core.db import engine
 from deepfocus.core.middleware import register_exception_handlers, register_middlewares
-from deepfocus.agent.runtime import runtime
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 WEB_DIST = BASE_DIR / "web" / "dist"

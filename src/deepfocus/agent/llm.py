@@ -1,7 +1,9 @@
 from functools import lru_cache
 
 from langchain_openai import ChatOpenAI
+
 from deepfocus.core.config import get_settings
+
 
 @lru_cache
 def get_chat_model()->ChatOpenAI:

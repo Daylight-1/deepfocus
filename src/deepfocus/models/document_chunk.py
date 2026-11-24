@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, String, Integer, Text, DateTime, func, Index
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import BigInteger, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from deepfocus.core.contracts import (
@@ -8,7 +9,6 @@ from deepfocus.core.contracts import (
     DOCUMENT_CHUNK_HEADING_MAX_LENGTH,
 )
 from deepfocus.models.base import Base
-from pgvector.sqlalchemy import Vector
 
 
 class DocumentChunk(Base):

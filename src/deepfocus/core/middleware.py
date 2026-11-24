@@ -1,10 +1,10 @@
 import logging
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
-from uuid import uuid4
 
 from deepfocus.core.config import get_settings
 from deepfocus.core.exceptions import DomainError

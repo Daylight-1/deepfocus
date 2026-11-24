@@ -1,10 +1,12 @@
 import tempfile
 import uuid
 from pathlib import Path
+
 from sqlalchemy.ext.asyncio import AsyncSession
-from deepfocus.core.exceptions import FileTooLarge, ParseFailed, UnsupportedFormat,DocumentNotFound
+
+from deepfocus.core.exceptions import DocumentNotFound, FileTooLarge, ParseFailed, UnsupportedFormat
 from deepfocus.models import Document
-from deepfocus.repositories import document_repo, document_chunk_repo
+from deepfocus.repositories import document_chunk_repo, document_repo
 from deepfocus.services.rag import SUPPORTED_SUFFIXES, ingest_text, parse_file
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 和 docs/API.md §4.11 保持一致

@@ -1,24 +1,34 @@
 import asyncio
 import contextlib
 from typing import AsyncIterable
-from fastapi import APIRouter
-from fastapi import Depends
-from deepfocus.core.db import get_db
-from sqlalchemy.ext.asyncio import AsyncSession
-from deepfocus.deps import get_current_user_id, prepare_chat, ensure_conversation_owner
-from deepfocus.schemas.conversation import MessageOut, MessageCreate
-from deepfocus.services import conversation_service
+
+from fastapi import APIRouter, Depends
 from fastapi.sse import EventSourceResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from deepfocus.core.db import get_db
+from deepfocus.deps import ensure_conversation_owner, get_current_user_id, prepare_chat
+from deepfocus.schemas.conversation import MessageCreate, MessageOut
+from deepfocus.services import conversation_service
 
 router=APIRouter()
 
 @router.get("/{conversation_id}/messages", response_model=list[MessageOut])
-async def get_conversation_messages(conversation_id: int, db: AsyncSession = Depends(get_db), user_id: int = Depends(get_current_user_id)):
+async def get_conversation_messages(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
     messages = await conversation_service.list_messages(db, user_id,conversation_id)
     return messages
 
 @router.post("/{conversation_id}/messages",response_class=EventSourceResponse)
-async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get_current_user_id),new_title:str|None=Depends(prepare_chat))->AsyncIterable[dict]:
+async def chat(
+    conversation_id: int,
+    payload: MessageCreate,
+    user_id: int = Depends(get_current_user_id),
+    new_title: str | None = Depends(prepare_chat),
+) -> AsyncIterable[dict]:
     if new_title:
         yield {"type": "title", "conversation_id": conversation_id, "title": new_title}
     full=""
@@ -61,7 +71,11 @@ async def chat(conversation_id:int,payload:MessageCreate,user_id:int=Depends(get
                 )
 
 @router.delete("/{conversation_id}",status_code=204)
-async def delete_conversation(conversation_id:int,conversation=Depends(ensure_conversation_owner),db: AsyncSession = Depends(get_db)):
+async def delete_conversation(
+    conversation_id: int,
+    conversation=Depends(ensure_conversation_owner),
+    db: AsyncSession = Depends(get_db),
+):
     await conversation_service.delete_conversation(db,conversation)
     return None
 

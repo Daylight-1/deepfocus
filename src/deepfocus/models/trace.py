@@ -1,10 +1,10 @@
+from datetime import datetime
+
+from sqlalchemy import BigInteger, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
 
 from deepfocus.models.base import Base
-from sqlalchemy import Index
-from sqlalchemy import BigInteger, Integer, Text, DateTime, func, String
-from sqlalchemy.orm import Mapped, mapped_column
-from datetime import datetime
 
 
 class Trace(Base):

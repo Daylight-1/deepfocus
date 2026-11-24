@@ -1,7 +1,7 @@
 from fastapi import APIRouter
+
+from deepfocus.api.v1 import admin, auth, checkins, conversations, documents, spaces
 from deepfocus.api.v1.health import router as health_router
-from deepfocus.api.v1 import spaces
-from deepfocus.api.v1 import conversations, checkins,documents,admin,auth
 
 router=APIRouter()
 router.include_router(health_router)

@@ -29,10 +29,10 @@ def collect_samples() -> dict[str, str]:
     code_match = re.search(r"```python\n(.*?)```", prose_doc, re.S)
     code = code_match.group(1)[:1000] if code_match else ""
 
-    table = "\n".join(l for l in table_doc.splitlines() if l.strip().startswith("|"))[:1000]
+    table = "\n".join(line for line in table_doc.splitlines() if line.strip().startswith("|"))[:1000]
 
     no_code = re.sub(r"```.*?```", "", prose_doc, flags=re.S)
-    prose = "\n".join(l for l in no_code.splitlines() if not l.strip().startswith("|"))
+    prose = "\n".join(line for line in no_code.splitlines() if not line.strip().startswith("|"))
     prose = prose[300:1100]
 
     return {

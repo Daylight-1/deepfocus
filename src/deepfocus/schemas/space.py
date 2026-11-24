@@ -1,6 +1,7 @@
-from pydantic import BaseModel, ConfigDict
-from pydantic import Field
 from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
 
 class SpaceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=12, description="空间名，1~12 字；同一用户下唯一")

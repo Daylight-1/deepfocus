@@ -1,14 +1,13 @@
 from pathlib import Path
 
-from fastapi import APIRouter, File
-from fastapi import Depends
-from fastapi import UploadFile
-from deepfocus.core.exceptions import FileTooLarge
-from deepfocus.deps import get_current_user_id
-from deepfocus.deps import get_db
+from fastapi import APIRouter, Depends, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from deepfocus.core.exceptions import FileTooLarge
+from deepfocus.deps import get_current_user_id, get_db
+from deepfocus.schemas.document import DocumentDetailsOut, DocumentListOut, DocumentOut
 from deepfocus.services import document_service
-from deepfocus.schemas.document import DocumentListOut, DocumentOut, DocumentDetailsOut
+
 router=APIRouter()
 
 _READ_CHUNK = 1024 * 1024  # 每次读 1 MB
@@ -37,7 +36,11 @@ async def get_documents(db: AsyncSession=Depends(get_db), user_id: int=Depends(g
     return await document_service.list_documents(db, user_id)
 
 @router.post("", status_code=201, response_model=DocumentOut)
-async def upload_document(file: UploadFile=File(...,description="要上传的文件"), db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
+async def upload_document(
+    file: UploadFile = File(..., description="要上传的文件"),
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
     limit = document_service.MAX_UPLOAD_BYTES
     # 先按声明大小拦一次，正常上传能省掉一次完整读取
     if file.size and file.size > limit:

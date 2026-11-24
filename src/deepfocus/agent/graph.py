@@ -1,6 +1,8 @@
-from langgraph.graph import StateGraph,START,END
+from langgraph.graph import END, START, StateGraph
+
 from deepfocus.agent.nodes import call_model
 from deepfocus.agent.state import ChatState
+
 
 def build_graph(checkpoint):
     built=StateGraph(state_schema=ChatState)

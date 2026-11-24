@@ -1,5 +1,6 @@
-from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy import MetaData
+from sqlalchemy.orm import DeclarativeBase
+
 
 #创建orm模型基类
 class Base(DeclarativeBase):

@@ -35,6 +35,24 @@ pythonpath = ["."]
 asyncio_mode = "auto"          # async 测试不用每条加 @pytest.mark.asyncio
 addopts = "-q"
 
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+exclude = [".venv", "web", "eval/rag/results", "migrations/versions"]
+
+[tool.ruff.lint]
+# 只开 F（pyflakes）——**只管会出 bug 的**：
+#   未使用的导入（F401，属于死代码）、未定义的名字（F821，运行时会 NameError）、
+#   赋值了没用到的变量（F841）、f-string 没有占位符（F541）。
+#
+# 刻意**不开** E / W / I（pycodestyle + isort）：
+#   那三类是排版偏好（导入顺序 44 条、末尾空行 27 条、行太长 17 条、变量名 l 8 条），
+#   对单人本地开发零收益，还会逼着改写作习惯。IDE 本来就会把这些标灰。
+#   2026-11-25 实测：121 条里 111 条是排版，只有 10 条是真问题。
+#
+# 哪天要接 CI / 多人协作，再把 ["E", "F", "W", "I"] 加回来。
+select = ["F"]
+
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true

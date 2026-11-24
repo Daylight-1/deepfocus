@@ -1,7 +1,9 @@
-from pydantic import BaseModel, ConfigDict, Field
-from datetime import datetime,date as Date
+from datetime import date as Date
+from datetime import datetime
 from typing import Literal
-from pydantic import field_validator
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 
 class CheckinCreate(BaseModel):
     date:Date=Field()
