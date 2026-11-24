@@ -56,3 +56,30 @@ class UpstreamError(DomainError):
 class DocumentNotFound(DomainError):
     code = "DOCUMENT_NOT_FOUND"
     http_status = 404
+
+class Unauthorized(DomainError):
+    code = "UNAUTHORIZED"
+    http_status = 401
+
+class InvalidCredentials(DomainError):
+    code = "INVALID_CREDENTIALS"
+    http_status = 401
+
+class Forbidden(DomainError):
+    code = "FORBIDDEN"
+    http_status = 403
+
+
+class UsernameExists(DomainError):
+    """注册时用户名已被占用。
+
+    409 而不是 400：这是个「冲突」，语义是「你的请求本身没问题，
+    只是撞上了服务器现有状态」——和 400「请求有毛病」不是一回事。
+
+    ⚠️ 同名并发注册时，主动查重可能双双通过，后到的会撞唯一约束 →
+    由 IntegrityError 处理器变成 409 CONFLICT。两种 409 来源不同，
+    但对前端是同一件事：用户名不可用。
+    """
+
+    code = "USERNAME_EXISTS"
+    http_status = 409

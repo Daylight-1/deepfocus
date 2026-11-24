@@ -1,8 +1,8 @@
-# DeepFocus · 接口契约 v3.17
+# DeepFocus · 接口契约 v3.19
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
-> 变更看 §7；实现顺序看 §6。
+> 变更看 §8；实现顺序看 §6；**鉴权看 §7（v3.18 起所有接口都要带 token）**。
 
 ---
 
@@ -14,8 +14,8 @@
 |---|---|
 | Base URL | `http://127.0.0.1:8000/api/v1` |
 | 编码 | `application/json; charset=utf-8` |
-| 鉴权（第一阶段） | 请求头 `X-User-Id: <int>`，后端直接取用，不做校验 |
-| 鉴权（以后） | 换成 `Authorization: Bearer <jwt>`，接口形状不变 |
+| 鉴权（v3.18 起） | 请求头 `Authorization: Bearer <jwt>`，**除登录外全部接口必带**，详见 §7 |
+| 鉴权（v3.17 及以前） | `X-User-Id: <int>`，后端直接取用不校验 —— **已废弃**，过渡安排见 §7.3 |
 
 ### 0.2 统一错误格式（普通 JSON 接口）
 
@@ -40,6 +40,10 @@
 | code | HTTP | 含义 |
 |---|---|---|
 | `INVALID_INPUT` | 422 | 参数不合法（缺字段 / 类型错 / 超长），与 FastAPI 校验默认一致 |
+| `USERNAME_EXISTS` | 409 | 注册时用户名已被占用（v3.19 新增） |
+| `UNAUTHORIZED` | 401 | 没带 `Authorization` 头 / token 验签失败 / token 已过期 → 前端**清 token 并跳登录页**（v3.18 新增） |
+| `INVALID_CREDENTIALS` | 401 | 登录时用户名不存在 / 密码错 / 账号被停用，**三者同一句文案** → 前端原地提示，不跳转（v3.18 新增） |
+| `FORBIDDEN` | 403 | 身份有效但操作被禁（**预留，当前未使用**；跨租户查不到资源仍统一返回 404）（v3.18 新增） |
 | `UNSUPPORTED_FORMAT` | 400 | 上传的文件类型不在白名单（`.md` / `.pdf` / `.docx` / `.pptx`） |
 | `FILE_TOO_LARGE` | 413 | 上传文件超过 20 MB |
 | `PARSE_FAILED` | 400 | 文件能读但解析不出文字（如扫描版 PDF）。**同步版不写 `status='failed'` 行**——用户当场看到 400 就知道了；等转异步才需要（见 ARCH ADR-009） |
@@ -425,7 +429,7 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | int | 消息 id |
-| `role` | string | `user` / `assistant` |
+| `role` | string | `auth.py` / `assistant` |
 | `content` | string | 消息正文 |
 | `sources` | array \| null | **v3.16 新增**：这条 assistant 消息当时引用的 chunk 明细，结构同 §4.8 `sources` 事件；`null` = 用户消息或无召回 |
 | `created_at` | string | 创建时间 |
@@ -757,7 +761,7 @@ data: {"type":"end"}
 |---|---|---|
 | `id` | bigserial PK | |
 | `conversation_id` | bigint FK → `df_conversation` | `ON DELETE CASCADE` |
-| `role` | varchar(10) | `user` / `assistant` |
+| `role` | varchar(10) | `auth.py` / `assistant` |
 | `kind` | varchar(10) | `chat`（聊天）/ `tool`（工具），默认 `chat` |
 | `interrupted` | boolean | 是否被用户中断，默认 `false` |
 | `content` | text | 消息正文 |
@@ -830,6 +834,23 @@ data: {"type":"end"}
 
 ---
 
+### 5.10 df_user（账号表，v3.18 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | `bigserial` | PK | **就是业务表里的 `user_id`**，不另设映射 |
+| `username` | `varchar(32)` | unique + index | 登录名，1~32 字；必须有唯一约束，否则能注册出两个同名账号 |
+| `password_hash` | `varchar(255)` | not null | 格式 `盐hex:哈希hex`，scrypt 派生；**不可逆**，不能改成明文 |
+| `is_active` | `boolean` | not null, default `true` | 停用后登录直接拒（**已签发的 token 到期前仍然有效** —— JWT 无状态的老问题） |
+| `created_at` | `timestamptz` | not null, default `now()` | |
+
+⚠️ **不加外键**：与现有 7 张业务表保持一致（ADR-004 定的"靠 `user_id` 逻辑关联"）。好处是删用户不用级联，坏处是没有数据库兜底 —— 隔离完全靠代码里每条 `WHERE` 都带 `user_id`。
+
+⚠️ **账号从哪来**：`POST /auth/register`（§7.1.1，受 `ALLOW_SIGNUP` 开关控制）；改密码用 `scripts/set_password.py`。
+`id=1` 是历史数据所有者（82 篇笔记 / 3 个空间 / 656 条 trace），不动它。
+
+---
+
 ## 6. 建议实现顺序
 
 | 步 | 做什么 | 为什么这个顺序 |
@@ -876,7 +897,163 @@ data: {"type":"end"}
 
 ---
 
-## 7. 变更记录
+## 7. 鉴权（v3.18 新增）
+
+> ⚠️ **这一节改变了所有接口的调用方式。** v3.18 起，除登录接口外全部接口都必须带
+> `Authorization: Bearer <token>`；`X-User-Id` 头已废弃（过渡安排见 §7.3）。
+
+### 7.1 POST /auth/login
+
+**请求**
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{"username": "xiaoxin", "password": "deepfocus123"}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `username` | string | ✅ | 登录名，1~32 字 |
+| `password` | string | ✅ | 明文密码（生产必须走 HTTPS，否则等于裸奔） |
+
+**响应 200**
+
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIi...",
+  "token_type": "bearer",
+  "expires_in": 7200,
+  "user": {"id": 1, "username": "xiaoxin"}
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `access_token` | string | JWT；前端存下来，之后每个请求放进 `Authorization` 头 |
+| `token_type` | string | 恒为 `"bearer"`；拼头时用 `Bearer <token>`（大小写不敏感，习惯写 `Bearer`） |
+| `expires_in` | int | 有效期秒数，默认 7200（= 120 分钟）；前端据此提前静默续期 |
+| `user` | object | 当前账号，省一次查库 |
+
+**错误**
+
+| HTTP | code | 触发 |
+|---|---|---|
+| 401 | `INVALID_CREDENTIALS` | 用户名不存在 / 密码错 / 账号被停用 —— **三者文案完全一致，不区分** |
+| 422 | `INVALID_INPUT` | `username` 或 `password` 缺失 / 类型错 |
+
+```json
+{"error": {"code": "INVALID_CREDENTIALS", "message": "用户名或密码错误", "request_id": "req_8f3a"}}
+```
+
+⚠️ **三条实现约束**（原理见 ARCH §12.3）：
+1. "用户不存在"**也要**跑一次假哈希，响应时间与"密码错"一致（Python 3.12 实测约 137 ms）
+2. 三种失败路径返回**同一句** `message`，不给攻击者区分依据
+3. 不返回"账号已停用"之类的细分提示
+
+### 7.1.1 POST /auth/register（v3.19 新增）
+
+**需要服务端开关打开**：`ALLOW_SIGNUP=true`（默认 `false`）。
+
+**请求**
+
+```http
+POST /api/v1/auth/register
+Content-Type: application/json
+
+{"username": "tester", "password": "tester123"}
+```
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `username` | string | ✅ | 1~32 字，全局唯一（对齐 `df_user.username varchar(32)`） |
+| `password` | string | ✅ | **8~128 字**（登录不卡下限，避免老账号被卡住） |
+
+**响应 `201`** —— 和 §7.1 **完全同一形状**（注册即登录，省一次往返）
+
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIs...",
+  "token_type": "bearer",
+  "expires_in": 7200,
+  "user": {"id": 2, "username": "tester"}
+}
+```
+
+**错误**
+
+| HTTP | code | 触发 | 前端该显示 |
+|---|---|---|---|
+| 403 | `FORBIDDEN` | 注册开关关闭 | "注册已关闭"（后端原文） |
+| 409 | `USERNAME_EXISTS` | 用户名已被占用（主动查重） | "用户名已存在" |
+| 409 | `CONFLICT` | 同名并发注册，撞数据库唯一约束（兜底路径） | 同上一句话处理即可 |
+| 422 | `INVALID_INPUT` | 用户名/密码不合规（密码 < 8 位等） | "密码至少 8 位" |
+
+⚠️ **两种 409 来源不同但语义相同**：
+- `USERNAME_EXISTS` = 业务层主动查出重名
+- `CONFLICT` = 两个同名请求同时通过查重，后到的被数据库唯一约束挡下
+
+对前端是同一件事（用户名不可用），**统一按"用户名已存在"处理**。
+
+⚠️ **为什么注册默认关闭**：单租户自用阶段，多一个公开写入口没有收益，只有被人刷账号的成本。
+它不是数据泄露入口（注册者只能看到自己的数据），是**资源滥用**入口 —— 打开时要先想限流。
+
+### 7.2 用 token 调其它接口
+
+```http
+GET /api/v1/spaces
+Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
+```
+
+**401 的两种 `code`，前端必须分开处理**
+
+| HTTP | code | 场景 | 前端动作 |
+|---|---|---|---|
+| 401 | `UNAUTHORIZED` | 没带 `Authorization` 头 / 验签失败 / token 过期 | **清 token → 跳登录页** |
+| 401 | `INVALID_CREDENTIALS` | 只有登录接口会返回 | 原地红字提示，不跳转 |
+| 403 | `FORBIDDEN` | 身份有效但操作被禁（预留） | 提示无权限 |
+
+⚠️ **只认 `error.code`，不要靠 `error.message` 文案判断** —— 文案会改，码不会。
+
+⚠️ **SSE 接口（§4.8）同样适用**：token 校验必须在**建流之前**完成，失败直接返回 401 JSON（此时还没有流）。不能先推一帧 `delta` 再报错 —— 流已经开始，状态码改不了了（见 ARCH §6）。
+
+**token 存哪**：`localStorage`。代价是 XSS 能偷走（所以 markdown 渲染必须过 DOMPurify，见 ARCH ADR-010）；`httpOnly` cookie 更安全但要额外配 CSRF。**本项目选 `localStorage`，记录在案。**
+
+### 7.3 过渡期（`X-User-Id` → `Authorization`）—— **已完成，回退已删除**
+
+⚠️ `X-User-Id` 已彻底废除。`get_current_user_id` **只认 `Authorization: Bearer`**，
+读不到就是 401 `UNAUTHORIZED`，没有任何回退分支。
+
+| 阶段 | 实际行为 | 状态 |
+|---|---|---|
+| v3.17 及以前 | 只认 `X-User-Id` | 历史 |
+| v3.18 | `Authorization` 优先，`X-User-Id` 回退（临时窗口） | 已结束 |
+| **v3.19（当前）** | **只认 `Authorization`**；`X-User-Id: 1` 现在会得到 401 | ✅ |
+
+能删干净的原因：前端、`audit_answers.py` 已改成 Bearer；`check_retrieval.py` / `ragas_eval.py` / 入库脚本都直连数据库，本来就不经过 HTTP。
+
+⚠️ 删掉的这个分支等于后门（任何人填 `X-User-Id: 1` 就是 1 号用户），**验证方式**：同一个请求
+`GET /spaces` 带 `X-User-Id: 1` 不带 token —— 改之前 200，现在 **401**。这条断言写进了回归测试。
+
+### 7.4 不需要鉴权的接口
+
+| 接口 | 说明 |
+|---|---|
+| `POST /auth/login` | 当然 |
+| `GET /health` | 探活；要 token 的话容器编排探不到，会一直判死 |
+| `GET /docs`、`GET /openapi.json` | FastAPI 自带；**生产环境应关闭**（`docs_url=None`） |
+
+### 7.5 密码与账号
+
+- 密码哈希：scrypt（`n=2**14, r=8, p=1`），存 `盐hex:哈希hex`，**不可逆** —— 管理端也看不到明文
+- **注册**：`POST /auth/register`（§7.1.1），受 `ALLOW_SIGNUP` 开关控制，默认关闭
+- **改密码**：不提供接口，用 `scripts/set_password.py`（运维动作，少一个暴露面）
+- **停用账号**（`is_active=false`）：只拦新登录，已签发 token 到期前仍有效（无状态方案的已知缺陷，见 ARCH §12.4）
+
+---
+
+## 8. 变更记录
 
 | 版本 | 日期 | 改了什么 |
 |---|---|---|
@@ -900,3 +1077,5 @@ data: {"type":"end"}
 | v3.15 | 2026-11-19 | `sources` 的 `snippet`（截 120 字）**改为 `content`（完整正文）**——实测 chunk 正文开头就是它自己的标题，120 字里 80 字是标题，浮层等于空白；4 条全文约 2.4 KB，载荷可忽略。撤回「不下发 content 全文」这条约束 |
 | v3.16 | 2026-11-19 | **引用明细落库**：`df_message` 新增 `sources jsonb`（迁移 `8c5953960df6`），§5.5 补齐 `kind` / `interrupted` 两列（文档早先漏了）；§4.6 响应新增 `sources` 字段。此前引用只活在当次 SSE 流里，一刷新角标就没了 |
 | v3.17 | 2026-11-23 | §4.8 `sources.items[]` 新增 **`backfilled`**（bool）：按节回填上线后，`items` 里可能混有「同节兄弟块」——它们不是检索命中，`score` 恒为 `0.0`。前端据此显示「同节补充」而非 `0.00`，且**统计"已找到 N 篇资料"时只数 `backfilled === false`**。角标编号不变（`[n]` ↔ `items[n-1]` 严格同序，回填块在尾部） |
+| v3.18 | 2026-11-24 | **真鉴权落地**：新增 §7（`POST /auth/login` 签发 JWT + 全站 `Authorization: Bearer`）；错误码补 `UNAUTHORIZED` / `INVALID_CREDENTIALS` / `FORBIDDEN`；§0.1 鉴权口径改写，`X-User-Id` 标废弃并给出三阶段退场计划（回退分支必须删，否则是后门）；新增 §5.10 `df_user`；变更记录章节顺延为 §8 |
+| v3.19 | 2026-11-24 | 新增 §7.1.1 `POST /auth/register`（注册即登录，返回与 §7.1 同形状；受 `ALLOW_SIGNUP` 开关控制，默认关闭）+ 错误码 `USERNAME_EXISTS`；**§7.3 过渡期结束**：`X-User-Id` 回退分支已删除，只认 Bearer（`X-User-Id: 1` 现在 401）；`LoginIn.username` 上限 50 → 32 对齐 `varchar(32)`；§7.5 改密码改为脚本 |

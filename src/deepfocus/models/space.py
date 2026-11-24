@@ -17,7 +17,7 @@ class Space(Base):
         {"comment": "学习空间：用户自建的学习主题，如 LangGraph / MySQL"},
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
-    user_id: Mapped[int] = mapped_column(BigInteger,comment="所属用户（第一阶段取 X-User-Id 请求头）")
+    user_id: Mapped[int] = mapped_column(BigInteger,comment="所属用户（租户隔离键，来自 JWT 的 sub）")
     name: Mapped[str] = mapped_column(String(12), comment="空间名，1~12 字；同一用户下唯一")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), comment="创建时间"

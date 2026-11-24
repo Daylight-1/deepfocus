@@ -1,11 +1,17 @@
-/* HTTP 层：统一带 X-User-Id、统一错误格式
+/* HTTP 层：统一带 Bearer token、统一错误格式、统一处理 401
  *
- * 第一阶段鉴权是假的（固定 user=1），换成 JWT 时只改这一处。
+ * 鉴权：token 存在 localStorage（见 api/token.js），每个请求手动放进
+ * Authorization 头 —— 浏览器不会自动带，这点和 cookie 不同。
+ *
+ * SSE 走 fetch 而不是 EventSource：EventSource 不能自定义请求头，
+ * 带不了 Authorization。
+ *
  * 开发期由 Vite 代理 /api → 127.0.0.1:8000，所以不需要 CORS。
  */
 
+import { clearToken, getToken } from './token';
+
 const BASE = '/api/v1';
-const USER_ID = '1';
 
 export class ApiError extends Error {
   constructor(code, message, requestId) {
@@ -15,8 +21,16 @@ export class ApiError extends Error {
   }
 }
 
+function withAuth(extra) {
+  const t = getToken();
+  return {
+    ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    ...(extra || {}),
+  };
+}
+
 function authHeaders(extra) {
-  return { 'Content-Type': 'application/json', 'X-User-Id': USER_ID, ...(extra || {}) };
+  return { 'Content-Type': 'application/json', ...withAuth(extra) };
 }
 
 /* 两种错误格式都要认：
@@ -32,20 +46,33 @@ function toApiError(data, status) {
   return new ApiError('HTTP_' + status, typeof raw === 'string' ? raw : '请求失败');
 }
 
+/* 401 有两种 code，处理方式完全不同，不能一视同仁：
+ *   UNAUTHORIZED        token 缺失/无效/过期 → 清本地 token，通知 App 回登录页
+ *   INVALID_CREDENTIALS 登录时账号密码错     → 留在登录页显示错误，清 token 反而会闪屏
+ * 只认 code，不认 message 文案（文案会改，码不会）。
+ */
+function rethrow(err) {
+  if (err && err.code === 'UNAUTHORIZED') {
+    clearToken();
+    window.dispatchEvent(new Event('df:unauthorized'));
+  }
+  throw err;
+}
+
 export async function request(path, { method = 'GET', body, headers } = {}) {
   // FormData 不能手动设 Content-Type：boundary 是浏览器生成的，
   // 写死 application/json 会让后端解析失败；JSON.stringify 更会把它变成 "{}"
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const res = await fetch(BASE + path, {
     method,
-    headers: isForm ? { 'X-User-Id': USER_ID, ...(headers || {}) } : authHeaders(headers),
+    headers: isForm ? withAuth(headers) : authHeaders(headers),
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
 
   if (res.status === 204) return null;
 
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw toApiError(data, res.status);
+  if (!res.ok) rethrow(toApiError(data, res.status));
   return data;
 }
 
@@ -65,7 +92,7 @@ export async function streamSSE(path, body, { onEvent, signal } = {}) {
 
   if (!res.ok) {
     const data = await res.json().catch(() => null);
-    throw toApiError(data, res.status);
+    rethrow(toApiError(data, res.status));
   }
 
   const reader = res.body.getReader();

@@ -5,3 +5,4 @@ from deepfocus.models.message import Message
 from deepfocus.models.study_record import StudyRecord
 from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.models.document import Document
+from deepfocus.models.user import User

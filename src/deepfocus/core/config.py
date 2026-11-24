@@ -33,6 +33,17 @@ class Settings(BaseSettings):
     # 判分要稳定复现，默认 0；不填则沿用 llm_temperature（兼容历史口径）
     judge_temperature: float | None = None
 
+    # JWT 签名密钥。HS256 是「对称签名」：签和验用同一把钥匙。
+    # 所以这把钥匙一旦泄露，任何人都能伪造任意用户的 token —— 必须当密码对待。
+    jwt_secret: SecretStr
+    # token 有效期（分钟）。JWT 无法撤销，有效期就是唯一的安全边。
+    jwt_expire_minutes: int = Field(default=120, ge=1)
+
+    # 公开注册开关，默认关。
+    # 理由：单租户自用阶段，多一个公开写入口没有收益，只有被人刷账号的成本。
+    # 演示/多用户时用 ALLOW_SIGNUP=true 打开（注意同时要考虑限流）。
+    allow_signup: bool = False
+
     @model_validator(mode="after")
     def _fill_judge_defaults(self) -> "Settings":
         if not (self.judge_model or "").strip():

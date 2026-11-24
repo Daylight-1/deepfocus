@@ -213,11 +213,11 @@ class DomainError(Exception):
     code = "INTERNAL"; http_status = 500
     def __init__(self, message: str): self.message = message
 
-class PlanNotFound(DomainError):
-    code = "PLAN_NOT_FOUND"; http_status = 404
+class DocumentNotFound(DomainError):
+    code = "DOCUMENT_NOT_FOUND"; http_status = 404
 
-class AgentFailed(DomainError):
-    code = "AGENT_FAILED"; http_status = 500
+class UpstreamError(DomainError):
+    code = "UPSTREAM_ERROR"; http_status = 502   # 502 明确"锅在依赖方"
 ```
 
 ```python
@@ -231,9 +231,62 @@ async def handle(request, exc):
     )
 ```
 
-**⭐⭐ 业务层只管 `raise PlanNotFound("...")`，不用关心 HTTP 状态码。**
+**⭐⭐ 业务层只管 `raise DocumentNotFound("...")`，不用关心 HTTP 状态码。**
 
-**⚠️ SSE 接口例外：**流已经开始推了就不能改状态码**，所以要在**推第一帧之前**把能失败的事做完（校验、查 thread_id），中途失败只能推 `error` 事件。**
+**注册是统一的，只有一处**：`core/middleware.py::register_exception_handlers()`。
+新增一个异常类**不需要**改路由、也不需要再写 handler —— 只要继承 `DomainError`，就被 ① 号处理器接住。
+
+```python
+# core/middleware.py —— 四个处理器，一次注册，全局生效
+app.add_exception_handler(DomainError, domain_error_handler)               # ① 业务异常
+app.add_exception_handler(RequestValidationError, validation_error_handler) # ② 参数 422
+app.add_exception_handler(IntegrityError, integrity_error_handler)          # ③ 约束 409
+app.add_exception_handler(Exception, general_exception_handler)             # ④ 兜底 500
+```
+
+统一响应体（前端只认这一个结构，不用按接口猜）：
+
+```json
+{"error": {"code": "DOCUMENT_NOT_FOUND", "message": "文档不存在", "request_id": "req_1a2b3c4d"}}
+```
+
+⚠️ **新增异常只做两件事**：定 `code`（大写蛇形，前端用它判断）+ 定 `http_status`。
+不要在类里加逻辑，也不要在路由里 `try/except` —— 一旦破例，错误响应格式就开始分叉。
+
+**⚠️ SSE 接口例外**：流已经开始推了就不能改状态码，所以要在**推第一帧之前**把能失败的事做完（校验 token、查 thread_id），中途失败只能推 `error` 事件。**鉴权必须发生在建流之前。**
+
+### 6.1 鉴权相关的异常（401 / 403）
+
+鉴权阶段新增的异常，同样只继承 `DomainError`、只定 `code` + `http_status`：
+
+| 异常类 | `code` | status | 什么时候抛 | 前端该干什么 |
+| --- | --- | --- | --- | --- |
+| `Unauthorized` | `UNAUTHORIZED` | 401 | 没带 `Authorization` 头 / 验签失败 / token 已过期 | 跳登录页 |
+| `InvalidCredentials` | `INVALID_CREDENTIALS` | 401 | 登录时：用户名不存在 / 密码错 / 账号被停用 | 原地提示"用户名或密码错误" |
+| `Forbidden` | `FORBIDDEN` | 403 | 身份有效但操作被禁（**当前用于"注册开关关闭"**：`ALLOW_SIGNUP=false`） | 提示"注册已关闭" |
+| `UsernameExists` | `USERNAME_EXISTS` | 409 | 注册时用户名已被占用（业务层主动查重） | 提示"用户名已存在" |
+
+⚠️ **注册有两个 409 但来源不同**：`USERNAME_EXISTS` 是主动查重，`CONFLICT` 是两个同名请求
+同时通过查重后撞唯一约束的兜底。对前端是同一件事，统一按"用户名已存在"处理。
+
+**⚠️ 为什么 401 要拆成两个类**：HTTP 状态码一样，前端行为完全不同 ——
+token 过期要**跳登录页**，登录密码敲错只需**原地红字提示**。
+用 `code` 区分；不要靠 `message` 文案去猜，文案随时会改。
+
+**⚠️ `InvalidCredentials` 的文案与耗时必须统一**：对"用户名不存在"和"密码错误"用**同一句** message，
+且两种情况都要跑一次假哈希（见 §12.3），否则攻击者能靠文案或响应时间反推账号是否存在。
+
+**⚠️ 403 还是 404**：查别人空间里的资源时，当前实现是 `where user_id = :u`，
+天然查不到 → 返回 404。**这是有意为之**：返回 403 等于告诉对方"这个 id 真实存在，只是不属于你"。
+`Forbidden` 只留给"身份合法但操作本身被禁"的场景（如账号被停用后仍持有效 token 做写操作）。
+
+**⚠️ 依赖注入里也能抛**：`get_current_user_id` 作为 FastAPI 依赖直接 `raise Unauthorized(...)`，
+异常同样会被 ① 号处理器接住，路由函数里一句 `try` 都不用写。
+**不要**改成"返回 None 让路由自己判断"——那会把 401 的判断逻辑散到每个接口里。
+
+**⚠️ `WWW-Authenticate` 头（暂缓，记录在案）**：RFC 7235 要求 401 响应带 `WWW-Authenticate: Bearer`。
+当前 `_error_response()` 不支持附加响应头；浏览器 `fetch` 不校验这个头，前端完全无感。
+**建议暂不做**；若要做，给 `DomainError` 加一个可选 `headers: dict` 属性，在 `domain_error_handler` 里透传给 `JSONResponse`。
 
 ---
 
@@ -446,7 +499,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 | 不做 | 为什么 |
 |---|---|
-| ❌ **多租户权限体系** | 用 `X-User-Id` 头先跑通 |
+| ~~❌ 多租户权限体系~~ | **✅ 已完成**（2026-11-24：`df_user` + JWT 登录/注册 + 全站 Bearer + 租户隔离实测，见 §12）。原计划"先用 `X-User-Id` 头跑通"的阶段已结束，该头已废除 |
 | ❌ **Redis / 任务队列** | 没有并发压力 |
 | ❌ **限流 / 熔断 / 重试框架** | 先有需求再加 |
 | ~~❌ 本地 Docker~~ | **✅ 已完成**（2026-11-14 compose 双容器 + 命名卷，一条命令拉起） |
@@ -639,6 +692,113 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### 相关文档
 
-- 接口契约：`docs/API.md` v3.11（§4.10 列表 / §4.11 上传 / §5.9 文档表）
+- 接口契约：`docs/API.md` v3.19（§4.10 列表 / §4.11 上传 / §5.9 文档表 / §7 鉴权含 §7.1.1 注册 / §5.10 `df_user`）
 - 切分策略：`docs/RAG_CHUNKING.md`
 - Docker 学习笔记：`E://mjxstudy//06_Linux与部署//04_Docker实战.md`
+
+## 12. 鉴权：密码哈希 + JWT（2026-11-24 起）
+
+### 12.1 为什么必须做
+
+改造前所有接口共用 `user_id = 1`（`get_current_user_id` 直接返回常量），
+意思是：不登录就能读写全部数据，所谓多租户只是名义上的。
+这一节记录把这条后门换成真 JWT 的取舍与实测数据。
+
+### 12.2 密码哈希（`core/security.py`）
+
+| 项 | 取值 | 理由 |
+| --- | --- | --- |
+| 算法 | scrypt `n=2**14, r=8, p=1` | 故意慢 + 吃内存（约 16 MB/次），抹平 GPU 的并行优势 |
+| 盐 | 16 字节随机（`os.urandom`），每用户独立 | 防彩虹表；同密码不同用户 → 不同哈希 |
+| 存储格式 | `盐hex:哈希hex`（161 字符） | 验证时必须重建同一个 `(密码, 盐)` 二元组 |
+| 比较 | `hmac.compare_digest` | 恒定时间，防时序攻击 |
+
+⚠️ **一个容易说错的概念**：scrypt 本身是**确定性**的 —— 同一组 `(密码, 盐)` 算两次结果完全一致。
+"同一密码两次哈希不同"的唯一原因是 `hash_password()` 每次换新盐。
+说"哈希算法本身是随机的"是错的；正确说法是"加了盐之后，实际输入是 `(密码, 盐)` 二元组"。
+
+⚠️ **实测成本（会影响容量规划，必须带解释器版本）**：同一台机器、同一组参数，只换 Python：
+
+| 运行时 | 单次耗时 |
+| --- | --- |
+| 项目 venv（Python 3.12.14 / OpenSSL 3.5.8） | **约 137 ms** |
+| 系统 Python 3.14.6 / OpenSSL 3.5.7 | 约 29 ms |
+
+两者差 4.7 倍。**报这个数必须写清解释器版本**，否则不同人测出来对不上。
+按项目运行时算：单核约 **7 次/秒** —— 所以登录接口必须限流；
+`n` 也不要再往上调（`2**15` 在 3.12 下约 270ms+，登录开始有感）。
+
+### 12.3 用户名枚举：别让响应时间把账号卖了
+
+如果"用户不存在"直接返回、存在才跑 `verify_password`，响应时间是 **0 ms vs 137 ms**，
+攻击者拿用户名列表逐个试就能区分，等于免费获得"哪些账号真实存在"。
+
+做法：启动时预置一个 `DUMMY_HASH`（对随机密码做一次 `hash_password`）；
+用户查不到时也照样跑一次 `verify_password(输入, DUMMY_HASH)` 把时间花掉，再返回统一的 401。
+错误文案也必须统一成"用户名或密码错误"，不能拆成两句分别提示。
+
+### 12.4 JWT（`create_access_token` / `decode_token`）
+
+`header.payload.signature` 三段，用两个点分隔。**前两段是 Base64URL，不是加密**，任何人可读到明文。
+
+| 项 | 取值 | 理由 |
+| --- | --- | --- |
+| 算法 | HS256（对称签名） | 签发与校验同一把密钥，部署简单；代价是密钥泄露 = 可冒充任意用户 |
+| 有效期 | 120 分钟（`JWT_EXPIRE_MINUTES`） | JWT 无状态、**无法单独撤销**，有效期是唯一的安全边 |
+| payload | `sub` / `name` / `iat` / `exp` | 只放非敏感信息；`sub` 是租户隔离键 |
+| 校验 | `algorithms=["HS256"]` + `options={"require": ["exp","sub"]}` | 锁死算法（防 `alg=none`），缺字段直接拒 |
+
+**密钥的唯一职责是防篡改 / 防伪造**：攻击者能读 payload、也能改，
+但改完签名对不上 → `InvalidSignatureError`；没有密钥也签不出能通过校验的 token。
+**唯一"强制全体下线"的手段是轮换密钥**（换掉 `.env` 里那一行 → 所有已签发 token 立刻失效）。
+
+**为什么 JWT 不加盐**（"JWT 故意不用盐"这个说法不准确）：
+盐防的是**预计算表 / 彩虹表**，前提是输入空间小且可枚举（人类密码就那么几亿种）。
+HS256 的密钥是 256 bit 随机数，不存在可预计算的字典，盐没有作用对象。
+技术上也可以在 token 里带盐，但那会破坏 RFC 7515 的互操作
+（所有 JWT 库、网关都按 `signature = f(b64(header) + "." + b64(payload), key)` 实现）。
+需要 token 唯一性时用标准 claim `jti`，不要往签名机制里塞盐。
+
+### 12.5 ⚠️ 两个实现深坑（都实际踩到）
+
+1. **`SecretStr` 不能直接传给 PyJWT**
+   `jwt.encode(..., settings.jwt_secret, ...)` 会抛 `TypeError: Expected a string or bytes value`。
+   必须写 `settings.jwt_secret.get_secret_value()`。
+2. **`sub` 必须是字符串**
+   `"sub": 1`（int）**签发会静默成功**，但 `jwt.decode` 抛
+   `InvalidSubjectError: Subject must be a string` —— token 发出去永远用不了，
+   而签发那一刻不报错，最难查。RFC 7519 规定 `sub` 类型是 StringOrURI。
+   取用时再 `int(payload["sub"])`。
+
+### 12.6 现状（2026-11-24 收尾）
+
+**已完成**
+
+| 项 | 状态 |
+| --- | --- |
+| `df_user` 表 + 迁移 `09ad02c8802a` | ✅ 已落库 |
+| `core/security.py`：scrypt 哈希 + JWT 签发/校验 | ✅ |
+| `POST /auth/login`（含假哈希防枚举） | ✅ 实测两条失败路径均 141ms |
+| `POST /auth/register`（`ALLOW_SIGNUP` 开关，默认关） | ✅ |
+| `get_current_user_id` 只认 Bearer | ✅ **`X-User-Id` 回退分支已删** |
+| 前端登录/注册页 + `Authorization` 注入 + 401 回登录页 | ✅ |
+| `audit_answers.py` 迁到 token（`DF_TOKEN` / `DF_USERNAME`+`DF_PASSWORD`） | ✅ |
+| 跨租户隔离（1 号 vs 2 号账号） | ✅ 实测 82 vs 0 篇文档、3 vs 1 个空间 |
+
+**还没做 / 明确不做**
+
+| 项 | 说明 |
+| --- | --- |
+| 登录接口限流 | 单机自用暂不做；`ALLOW_SIGNUP` 打开前应该先补（单核约 7 次/秒） |
+| `is_active=false` 立即踢人 | 无状态方案的已知缺陷，最长 120 分钟窗口；要解决见 §12.4 的 `token_version` 方案 |
+| 401 的 `WWW-Authenticate` 头 | 见 §6.1，暂缓 |
+| 改密码接口 | 不提供，用 `scripts/set_password.py` |
+
+⚠️ **一条必须记住的回归断言**：`GET /spaces` 带 `X-User-Id: 1` 不带 token **必须 401**。
+改回 200 就说明后门复活了。
+
+### 12.7 相关文档
+
+- 接口契约：`docs/API.md` v3.19 §7 鉴权（登录 / 注册 / 401 两种 code / `X-User-Id` 已废除）、§5.10 `df_user`
+- 异常类与统一注册：本文 §6 与 §6.1
+- 实现陷阱的现场记录：§12.5（`SecretStr`、`sub` 必须是字符串）

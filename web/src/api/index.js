@@ -1,5 +1,20 @@
-/* 接口定义：一张表一个模块，形状对齐 docs/API.md v3.6 */
+/* 接口定义：一张表一个模块，形状对齐 docs/API.md v3.18 */
 import { request, streamSSE } from './http';
+
+/* 鉴权：登录换 token（docs/API.md §7.1）
+ * 失败时后端统一返回 401 INVALID_CREDENTIALS / "用户名或密码错误"，
+ * 前端直接展示 err.message 即可，不需要自己编文案。
+ */
+export const authApi = {
+  login: (username, password) =>
+    request('/auth/login', { method: 'POST', body: { username, password } }),
+  /* 注册即登录：后端 201 直接返回和 login 一样的 TokenOut。
+   * 失败：409 USERNAME_EXISTS（用户名被占）/ 403 FORBIDDEN（后端关了注册开关）/
+   *       422 INVALID_INPUT（密码不足 8 位等）
+   */
+  register: (username, password) =>
+    request('/auth/register', { method: 'POST', body: { username, password } }),
+};
 
 export const spacesApi = {
   list: () => request('/spaces'),

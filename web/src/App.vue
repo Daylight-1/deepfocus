@@ -10,6 +10,8 @@ import BankView from './views/BankView.vue';
 import DocsView from './views/DocsView.vue';
 import StatsView from './views/StatsView.vue';
 import OpsView from './views/OpsView.vue';
+import LoginView from './views/LoginView.vue';
+import { clearToken, getToken } from './api/token';
 
 const NAV = [
   { key: 'today', label: '今天', icon: 'clock' },
@@ -32,6 +34,24 @@ const VIEWS = {
 };
 
 const currentView = computed(() => VIEWS[app.page] || TodayView);
+
+/* 登录门：token 在 localStorage 里，没有就先登录。
+ * App.vue 是唯一入口，所以判断放在这一层，各视图不用各自操心。
+ */
+const authed = ref(!!getToken());
+
+function onLogin() {
+  authed.value = true;
+  app.entered = true; // 首次登录直接进工作台，不再过一次入场页
+}
+
+function logout() {
+  // 无状态方案的代价：后端不知道这个 token 作废了，
+  // 撕票只是让它从这台设备上消失（到期前仍可能被别人使用）。
+  clearToken();
+  authed.value = false;
+  app.entered = false;
+}
 
 /* 右上角工具 */
 const sceneMenu = ref(false);
@@ -103,6 +123,11 @@ onMounted(() => {
   const h = (location.hash || '').replace('#', '');
   if (NAV.some((n) => n.key === h)) app.page = h;
   app.entered = true;
+  // http.js 验到 401 UNAUTHORIZED 时会发这个事件：token 过期/被改 → 回登录页
+  window.addEventListener('df:unauthorized', () => {
+    authed.value = false;
+    app.entered = false;
+  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.tools') && !e.target.closest('.atomic-nav')) closeMenus();
   });
@@ -110,8 +135,11 @@ onMounted(() => {
 </script>
 
 <template>
+  <!-- 登录门：没有 token 时先登录，成功后由 onLogin 切进工作台 -->
+  <LoginView v-if="!authed" @success="onLogin" />
+
   <!-- 入场页 -->
-  <div v-if="!app.entered" id="splash">
+  <div v-else-if="!app.entered" id="splash">
     <nav class="sp-nav">
       <span class="sp-logo"><span class="sp-dot"></span>Deep<b>Focus</b></span>
       <span class="sp-ver">v0.1 · 学习工作台</span>
@@ -227,6 +255,14 @@ onMounted(() => {
         <div class="tp-hd">通知</div>
         <div class="tp-empty">暂无新通知</div>
       </div>
+      </div>
+
+      <div class="tool-wrap">
+      <button class="tool" title="退出登录" style="padding: 0 12px" @click.stop="logout">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5" /><path d="M21 12H9" />
+        </svg>
+      </button>
       </div>
     </div>
 

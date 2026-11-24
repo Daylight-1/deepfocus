@@ -11,10 +11,19 @@
 用法：
     # 先起服务（任何端口都行，脚本通过 BASE 调）
     uv run python scripts/eval/audit_answers.py --base http://127.0.0.1:8010 --limit 10
+
+鉴权（2026-11-24 起接口要 JWT，API.md §7.3）：
+    方式一：$env:DF_TOKEN="eyJ..."          直接复用现成 token
+    方式二：$env:DF_USERNAME="xiaoxin"; $env:DF_PASSWORD="..."
+            脚本自己调 /auth/login 换 token —— 密码走环境变量，不进 shell 历史
+            （也可以只给 --username，省掉 DF_USERNAME）
+    run_all.py --online 调本脚本时，用的就是上面两个环境变量。
+    本脚本不再发 X-User-Id（已废弃，deps 的过渡回退迟早要删）。
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -31,8 +40,44 @@ PER_CASE = (
 )
 OUT_DIR = BASE_DIR / "eval" / "rag" / "results" / "audit"
 
-USER_ID = "1"
 SPACE_ID = 5
+DEFAULT_USERNAME = "xiaoxin"
+
+
+def resolve_token(
+    base: str,
+    token: str | None,
+    username: str | None,
+    password: str | None,
+) -> str:
+    """拿一个能用的 JWT：优先现成 token，否则用账号密码换一个。
+
+    为什么不在脚本里写死账号密码：它会进 git、进 shell 历史、进屏幕录像。
+    """
+    if token:
+        return token
+    if not username:
+        raise SystemExit(
+            "没有 token，也没给 --username。\n"
+            '  方式一：$env:DF_TOKEN="eyJ..."\n'
+            f'  方式二：$env:DF_PASSWORD="..."; 加 --username {DEFAULT_USERNAME}'
+        )
+    if not password:
+        raise SystemExit(
+            f"给了 --username {username} 但没给密码：请先设置环境变量 DF_PASSWORD"
+        )
+    with httpx.Client(base_url=base, timeout=30) as client:
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": password},
+        )
+    if resp.status_code != 200:
+        raise SystemExit(f"登录失败 {resp.status_code}：{resp.text[:200]}")
+    return resp.json()["access_token"]
+
+
+def auth_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 REFUSAL_WORDS = ["没有", "未提及", "没讲到", "笔记里没有", "资料中没有", "查不到", "无法回答", "不包含"]
 
@@ -78,7 +123,7 @@ def pick_cases(limit: int) -> list[dict]:
             if cid in cases]
 
 
-def ask(client: httpx.Client, conv_id: int, question: str) -> dict:
+def ask(client: httpx.Client, conv_id: int, question: str, headers: dict[str, str]) -> dict:
     """发一条消息，把 SSE 流收完"""
     answer = ""
     sources = []
@@ -87,7 +132,7 @@ def ask(client: httpx.Client, conv_id: int, question: str) -> dict:
         "POST",
         f"/api/v1/conversations/{conv_id}/messages",
         json={"content": question},
-        headers={"X-User-Id": USER_ID, "Content-Type": "application/json"},
+        headers={**headers, "Content-Type": "application/json"},
         timeout=120,
     ) as resp:
         resp.raise_for_status()
@@ -198,7 +243,21 @@ def main() -> None:
     ap.add_argument("--ids", default="", help="只跑这些题号，逗号分隔，如 rag-037,rag-038")
     ap.add_argument("--all", action="store_true", help="跑全量（答案级正式评测）")
     ap.add_argument("--tag", default="answer-audit", help="本次实验名，用于结果文件名")
+    ap.add_argument("--token", default=None, help="现成 JWT；默认读环境变量 DF_TOKEN")
+    ap.add_argument(
+        "--username",
+        default=None,
+        help=f"用这个账号登录换 token（密码读环境变量 DF_PASSWORD），如 {DEFAULT_USERNAME}",
+    )
     args = ap.parse_args()
+
+    token = resolve_token(
+        args.base,
+        args.token or os.getenv("DF_TOKEN") or None,
+        args.username or os.getenv("DF_USERNAME") or None,
+        os.getenv("DF_PASSWORD") or None,
+    )
+    hdr = auth_headers(token)
 
     if args.all:
         all_cases = [json.loads(l) for l in DATASET.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -218,19 +277,22 @@ def main() -> None:
 
     def new_conversation(client: httpx.Client, title: str) -> int:
         """每次新建一个会话：一道题一个会话，避免前面题目的问答变成上下文"""
-        conv = client.post(
+        resp = client.post(
             f"/api/v1/spaces/{SPACE_ID}/conversations",
             json={"title": title},
-            headers={"X-User-Id": USER_ID, "Content-Type": "application/json"},
+            headers={**hdr, "Content-Type": "application/json"},
             timeout=30,
-        ).json()
-        return conv["id"]
+        )
+        if not resp.is_success:
+            # 最常见的两种：401 token 过期 / 404 空间不属于这个用户
+            raise SystemExit(f"建会话失败 {resp.status_code}：{resp.text[:200]}")
+        return resp.json()["id"]
 
     def drop_conversation(client: httpx.Client, conv_id: int) -> None:
         try:
             client.delete(
                 f"/api/v1/conversations/{conv_id}",
-                headers={"X-User-Id": USER_ID},
+                headers=hdr,
                 timeout=15,
             )
         except Exception:  # noqa: BLE001
@@ -244,7 +306,7 @@ def main() -> None:
             conv_id = new_conversation(client, f"抽查-{case['id']}")
             t0 = time.perf_counter()
             try:
-                got = ask(client, conv_id, case["q"])
+                got = ask(client, conv_id, case["q"], hdr)
             except Exception as exc:  # noqa: BLE001
                 print(f"[{i}] {case['id']} 请求失败：{exc}")
                 continue
