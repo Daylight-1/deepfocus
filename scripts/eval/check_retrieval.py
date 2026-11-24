@@ -18,9 +18,15 @@
 """
 
 import argparse
+import asyncio
 import hashlib
 import subprocess
-import asyncio
+import sys
+
+# Windows 控制台默认 GBK：日志里出现 ⚠ 这类字符会抛 UnicodeEncodeError，
+# 而且往往发生在"已经跑了一半"的时候（本次就踩到：重试日志把整场评测搞崩）。
+# 统一降级成替换符，宁可少显示一个符号，也不要半路死掉。
+sys.stdout.reconfigure(errors="replace")
 import json
 import sys
 from datetime import date
@@ -30,7 +36,11 @@ from sqlalchemy import text
 
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
+from deepfocus.services.rag.rerank import configure as configure_rerank
+from deepfocus.services.rag.rerank import llm_rerank, rerank
 from deepfocus.services.rag.retrieval import backfill_sections, expand_neighbors, search
+from deepfocus.services.rag.rewrite import configure as configure_rewrite
+from deepfocus.services.rag.rewrite import search_with_rewrite
 
 BASE = Path(__file__).resolve().parents[2]
 DATASET = BASE / "eval" / "rag" / "datasets" / "rag-cases-v2.jsonl"
@@ -322,6 +332,10 @@ async def evaluate_case(
     alloc: str = "round-robin",
     expand_window: int = 3,
     expand_select: str = "oracle",
+    do_rewrite: bool = False,
+    rewrite_force: bool = False,
+    do_rerank: bool = False,
+    do_rerank_llm: bool = False,
 ) -> dict:
     q = case["q"]
     expect = case.get("expect") or []
@@ -329,10 +343,22 @@ async def evaluate_case(
     anchor = ec.get("anchor")
     # chunk=锚点在正文（判定时剥掉标题）/ section=允许标题命中，但必须是期望那一节
     anchor_scope = ec.get("anchor_scope", "chunk")
-    expected_heading = ec.get("expected_heading")
 
     # 多取一些，好区分「没召回」和「排在后面」
-    chunks = await search(db, USER_ID, q, top_k=FETCH_K, min_score=MIN_SCORE)
+    if do_rewrite:
+        # 改写路径：只在低分触发（除非 force，force 用来测上界）
+        chunks = await search_with_rewrite(
+            db, USER_ID, q, top_k=FETCH_K, min_score=MIN_SCORE, force=rewrite_force
+        )
+    else:
+        chunks = await search(db, USER_ID, q, top_k=FETCH_K, min_score=MIN_SCORE)
+
+    if do_rerank:
+        # 只重排、不改召回：候选池不变，看排序能不能把证据顶进 top-6
+        chunks = await rerank(q, chunks, top_n=len(chunks))
+    if do_rerank_llm:
+        # 换口径：让 LLM 判"这段能不能回答问题"，而不是"话题相不相关"
+        chunks = await llm_rerank(q, chunks, top_k=len(chunks))
 
     # 证据覆盖率：所有 expected_chunks 一起算
     # chunk_recall 的口径 = 任一证据命中（见 any_evidence_rank）
@@ -650,9 +676,20 @@ async def main() -> None:
                         help="回填名额分配策略")
     parser.add_argument("--expand-window", type=int, default=3,
                         help="chunk_index 相邻窗口")
+    parser.add_argument("--rerank-llm", action="store_true",
+                        help="用 LLM 按能否回答问题做 listwise 重排（生成模型，慢）")
+    parser.add_argument("--rerank", action="store_true",
+                        help="对候选池做 cross-encoder 重排（DashScope gte-rerank-v2）")
+    parser.add_argument("--rewrite", action="store_true",
+                        help="启用查询改写（低分才触发）")
+    parser.add_argument("--rewrite-force", action="store_true",
+                        help="强制对每题改写（测上界用，配合 --rewrite）")
     parser.add_argument("--expand-select", choices=["oracle", "blind"], default="oracle",
                         help="回填起点怎么选：oracle=用标注锚点（历史口径）/ blind=按名次（生产口径）")
     args = parser.parse_args()
+    # 环境变量在 import 时就固化了，这里按命令行开关覆盖（评测专用）
+    configure_rewrite(enabled=args.rewrite or args.rewrite_force)
+    configure_rerank(enabled=args.rerank)
 
     cases = load_cases()
     run_id = f"{date.today().isoformat()}-{args.tag}"
@@ -662,22 +699,53 @@ async def main() -> None:
         # 标注 QA：先查锚点唯一性，问题写进汇总，不阻断评测
         anchor_problems = await audit_anchor_uniqueness(db, cases)
         if anchor_problems:
-            print(f"⚠ 锚点唯一性校验：{len(anchor_problems)} 条不唯一（详见汇总 anchor_audit）")
+            print(f"[warn] 锚点唯一性校验：{len(anchor_problems)} 条不唯一（详见汇总 anchor_audit）")
+        # 单题重试：一次 API 抖动不该让整场评测全废。
+        # 注意**不跳过失败题** —— 跳过会改变分母，指标就不可比了。
+        async def evaluate_with_retry(case: dict, attempts: int = 3):
+            last: Exception | None = None
+            for i in range(attempts):
+                try:
+                    return await evaluate_case(
+                        db,
+                        case,
+                        args.verbose,
+                        args.expand,
+                        args.expand_mode,
+                        args.expand_per_hit,
+                        args.expand_total,
+                        args.expand_alloc,
+                        args.expand_window,
+                        args.expand_select,
+                        args.rewrite,
+                        args.rewrite_force,
+                        args.rerank,
+                        args.rerank_llm,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+                    wait = 2 * (i + 1)
+                    print(
+                        f"[retry] {case['id']} 第 {i + 1} 次失败"
+                        f"（{type(exc).__name__}: {str(exc)[:80]}），{wait}s 后重试"
+                    )
+                    await asyncio.sleep(wait)
+            raise RuntimeError(f"{case['id']} 重试 {attempts} 次仍失败") from last
+
+        # 逐题落盘：欠费/额度耗尽会把整场跑挂掉，不能只在最后写一次。
+        _runs = Path(__file__).resolve().parents[2] / "eval" / "rag" / "results" / "runs" / run_id[:10]
+        _runs.mkdir(parents=True, exist_ok=True)
+        partial = _runs / f"{run_id}-per-case.partial.jsonl"
+        partial.write_text("", encoding="utf-8")
         for case in cases:
-            results.append(
-                await evaluate_case(
-                    db,
-                    case,
-                    args.verbose,
-                    args.expand,
-                    args.expand_mode,
-                    args.expand_per_hit,
-                    args.expand_total,
-                    args.expand_alloc,
-                    args.expand_window,
-                    args.expand_select,
-                )
-            )
+            row = await evaluate_with_retry(case)
+            results.append(row)
+            with partial.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    from deepfocus.services.rag import rerank as _rerank_mod
+    if _rerank_mod.FAILED_CALLS:
+        print(f"[warn] rerank 调用失败 {_rerank_mod.FAILED_CALLS} 次（已回退原序，结果可能被污染）")
 
     pos = [r for r in results if not r["irrelevant"]]
     neg = [r for r in results if r["irrelevant"]]
@@ -797,8 +865,14 @@ async def main() -> None:
     print("-" * 62)
     if pos:
         for k in K_EVAL:
-            print(f"文档级 Recall@{k}      = {doc_hits[k]}/{len(pos)}  ({metrics[f'document_recall_at_{k}'] * 100:.1f}%)")
-        print(f"文档级 Top-1          = {doc_top1}/{len(pos)}  ({metrics['document_top1_rate'] * 100:.1f}%)   ← 第一段就来自对的文档")
+            print(
+                f"文档级 Recall@{k}      = {doc_hits[k]}/{len(pos)}"
+                f"  ({metrics[f'document_recall_at_{k}'] * 100:.1f}%)"
+            )
+        print(
+            f"文档级 Top-1          = {doc_top1}/{len(pos)}"
+            f"  ({metrics['document_top1_rate'] * 100:.1f}%)   ← 第一段就来自对的文档"
+        )
     if with_anchor:
         for k in K_EVAL:
             print(
@@ -813,14 +887,23 @@ async def main() -> None:
                 f"chunk 级 AllHit@{k}     = {all_hit_counts[k]}/{len(with_evidence)}  "
                 f"({metrics[f'chunk_all_hit_at_{k}'] * 100:.1f}%)  ← 全部证据都进前 {k}"
             )
-        print(f"chunk 级 Top-1        = {chunk_top1}/{len(with_anchor)}  ({metrics['chunk_top1_rate'] * 100:.1f}%)   ← 第一段就是答案")
+        print(
+            f"chunk 级 Top-1        = {chunk_top1}/{len(with_anchor)}"
+            f"  ({metrics['chunk_top1_rate'] * 100:.1f}%)   ← 第一段就是答案"
+        )
         print(f"MRR@{TOP_K}           = {metrics['mrr_at_k']:.4f}")
     else:
         print("chunk 级：没有题标锚点，跳过")
     if neg_a:
-        print(f"负样本 跨领域（cross_domain）= {filt_a}/{len(neg_a)}  ({metrics['negative_filter_rate_cross_domain'] * 100:.1f}%)")
+        print(
+            f"负样本 跨领域（cross_domain）= {filt_a}/{len(neg_a)}"
+            f"  ({metrics['negative_filter_rate_cross_domain'] * 100:.1f}%)"
+        )
     if neg_b:
-        print(f"负样本 域内没写（in_domain）  = {filt_b}/{len(neg_b)}  ({metrics['negative_filter_rate_in_domain'] * 100:.1f}%)   ← 真实拒答能力")
+        print(
+            f"负样本 域内没写（in_domain）  = {filt_b}/{len(neg_b)}"
+            f"  ({metrics['negative_filter_rate_in_domain'] * 100:.1f}%)   ← 真实拒答能力"
+        )
     # headline 指标的 Wilson 区间 —— 小样本下一条题翻 5 个点，别把点估计当定论
     print("\n" + "-" * 62)
     print("Wilson 95% CI（样本小，一条题约 5 个百分点，务必看区间）：")
@@ -835,9 +918,9 @@ async def main() -> None:
             print(f"  {label:<22} {metrics[key] * 100:5.1f}%  [{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]")
 
     if div_avg is not None:
-        print(f"多样性 diversity      = {div_avg:.2f} 篇/题   ← 1.0 表示前 4 条全来自同一篇")
+        print(f"多样性 diversity      = {div_avg:.2f} 篇/题   ← 1.0 表示前 {TOP_K} 条全来自同一篇")
     if prec_avg is not None:
-        print(f"上下文精度 precision  = {prec_avg * 100:.1f}%   ← 前 4 条里相关的占比")
+        print(f"上下文精度 precision  = {prec_avg * 100:.1f}%   ← 前 {TOP_K} 条里相关的占比（分母是 TOP_K，不是 4）")
     if ctx_rate is not None:
         print(f"上下文完整性 in_ctx   = {sum(ctx_vals)}/{len(ctx_vals)}  ({ctx_rate * 100:.1f}%)   "
               f"← 补上邻居后答案段在不在（不参与召回）")

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import tiktoken
 
+from deepfocus.core.config import RagSettings, get_rag_settings
 from deepfocus.core.contracts import (
     DOCUMENT_CHUNK_HEADING_MAX_LENGTH as HEADING_MAX_LEN,
 )
-from deepfocus.core.config import RagSettings, get_rag_settings
 from deepfocus.services.rag.formats import SLIDE_SUFFIXES
 
 # 实测同样 800 字符：纯中文 628 token，表格密集的只有 238，差 2.6 倍。

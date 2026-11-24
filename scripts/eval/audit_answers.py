@@ -26,6 +26,11 @@ import json
 import os
 import re
 import sys
+
+try:
+    sys.stdout.reconfigure(errors="replace")  # Windows GBK 控制台：遇到 ⚠ 等字符会崩
+except Exception:
+    pass
 import time
 from datetime import date
 from pathlib import Path
@@ -91,14 +96,14 @@ DECLARE_WORDS = [
 def pick_cases(limit: int) -> list[dict]:
     """按类型挑：分数高的 / 排名靠后的 / 失败的 / 负样本 —— 每条验证一个假设"""
     cases = {
-        json.loads(l)["id"]: json.loads(l)
-        for l in DATASET.read_text(encoding="utf-8").splitlines()
-        if l.strip()
+        json.loads(line)["id"]: json.loads(line)
+        for line in DATASET.read_text(encoding="utf-8").splitlines()
+        if line.strip()
     }
     per_case = {
-        json.loads(l)["case_id"]: json.loads(l)
-        for l in PER_CASE.read_text(encoding="utf-8").splitlines()
-        if l.strip()
+        json.loads(line)["case_id"]: json.loads(line)
+        for line in PER_CASE.read_text(encoding="utf-8").splitlines()
+        if line.strip()
     }
 
     top1, mid, failed, negative = [], [], [], []
@@ -146,7 +151,7 @@ def ask(client: httpx.Client, conv_id: int, question: str, headers: dict[str, st
             if ev.get("type") == "sources":
                 sources = ev.get("items") or []
             elif ev.get("type") == "stage":
-                stages.append(ev.get("message"))
+                stages.append(ev.get("kind") or ev.get("message"))  # 服务端 stage 事件用的是 kind
             elif ev.get("type") == "delta":
                 answer += ev.get("text") or ""
             elif ev.get("type") == "end":
@@ -260,13 +265,17 @@ def main() -> None:
     hdr = auth_headers(token)
 
     if args.all:
-        all_cases = [json.loads(l) for l in DATASET.read_text(encoding="utf-8").splitlines() if l.strip()]
+        all_cases = [
+            json.loads(line)
+            for line in DATASET.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
         picked = [{"case": c, "probe": {}, "bucket": c.get("negative_tier") or "positive"} for c in all_cases]
     elif args.ids:
         want = [x.strip() for x in args.ids.split(",") if x.strip()]
         all_cases = {
-            json.loads(l)["id"]: json.loads(l)
-            for l in DATASET.read_text(encoding="utf-8").splitlines() if l.strip()
+            json.loads(line)["id"]: json.loads(line)
+            for line in DATASET.read_text(encoding="utf-8").splitlines() if line.strip()
         }
         picked = [{"case": all_cases[c], "probe": {}, "bucket": "manual"} for c in want if c in all_cases]
     else:
@@ -298,6 +307,12 @@ def main() -> None:
         except Exception:  # noqa: BLE001
             pass  # 清理失败不影响结果
 
+    # 逐题落盘：额度耗尽/欠费会把整场跑挂掉，不能只在最后写一次（本次真实踩过）
+    run_id = f"{date.today().isoformat()}-{args.tag}"
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    partial = OUT_DIR / f"{run_id}.partial.jsonl"
+    partial.write_text("", encoding="utf-8")
+
     with httpx.Client(base_url=args.base) as client:
         for i, item in enumerate(picked, 1):
             case = item["case"]
@@ -314,18 +329,23 @@ def main() -> None:
                 drop_conversation(client, conv_id)
             elapsed = time.perf_counter() - t0
             result = check(case, got)
-            rows.append({"case_id": case["id"], "bucket": item["bucket"], "question": case["q"],
-                         "irrelevant": bool(case.get("irrelevant")),
-                         "negative_tier": case.get("negative_tier"),
-                         "declare_level": declare_level(got["answer"]),
-                         "elapsed_s": round(elapsed, 1), **result})
+            degraded = "retrieval_degraded" in [s for s in (got.get("stages") or []) if s]
+            row = {"case_id": case["id"], "bucket": item["bucket"], "question": case["q"],
+                   "irrelevant": bool(case.get("irrelevant")),
+                   "negative_tier": case.get("negative_tier"),
+                   "declare_level": declare_level(got["answer"]),
+                   "elapsed_s": round(elapsed, 1),
+                   "retrieval_degraded": degraded, **result}
+            rows.append(row)
+            with partial.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"run_id": run_id, **row}, ensure_ascii=False) + "\n")
             flag = "XX" if result["issues"] else "OK"
             print(f"[{i}] {flag} {case['id']:<9} {item['bucket']:<8} "
                   f"角标{result['cite_count']}/{result['sources_count']}篇 "
                   f"要点{result['points_covered']}/{result['points_total']} "
                   f"{elapsed:.0f}s  {case['q'][:26]}")
             for msg in result["issues"]:
-                print(f"        ⚠ {msg}")
+                print(f"        [warn] {msg}")
 
     if not rows:
         return
@@ -355,6 +375,13 @@ def main() -> None:
             round(sum(r["points_covered"] for r in pos) / cov_total, 4) if cov_total else None
         ),
     }
+
+    degraded_rows = [r for r in rows if r.get("retrieval_degraded")]
+    if degraded_rows:
+        print()
+        print(f"[warn] 检索降级 {len(degraded_rows)} 条，这些题的数据无效（不是「笔记里没有」，是检索挂了）")
+        print("       " + ", ".join(r["case_id"] for r in degraded_rows))
+        print("       常见原因：额度耗尽 / 欠费 / 网络；重跑请用 --ids 只补这些题")
 
     print("\n" + "=" * 64)
     print("「完全声明」= 开头 60 字内就说笔记里没有；「部分」= 答完才补一句；「未声明」= 硬答")

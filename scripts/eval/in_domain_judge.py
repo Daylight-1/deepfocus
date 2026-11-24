@@ -25,6 +25,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -213,24 +214,32 @@ def main() -> None:
                     help="读哪份答案文件（验证 prompt 改动时指向新跑的那份）")
     ap.add_argument("--repeat", type=int, default=1, help="每条负样本判几次")
     ap.add_argument("--tag", default="in-domain-judge", help="本次实验名")
-    ap.add_argument("--model", default="", help="判分模型；不给则用 deepseek-v4.1-flash（历史口径）")
+    ap.add_argument("--model", default="",
+                    help="判分模型；不给则读 JUDGE_MODEL，再不行回退 deepseek-v4.1-flash")
     args = ap.parse_args()
     repeat = max(1, args.repeat)
 
-    cases = {json.loads(l)["q"]: json.loads(l)
-             for l in DATASET.read_text(encoding="utf-8").splitlines() if l.strip()}
+    cases = {json.loads(line)["q"]: json.loads(line)
+             for line in DATASET.read_text(encoding="utf-8").splitlines() if line.strip()}
     audit_path = AUDIT_DIR / args.audit
-    rows = [json.loads(l) for l in audit_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [
+        json.loads(line)
+        for line in audit_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     neg = [r for r in rows if cases.get(r["question"], {}).get("irrelevant")]
     if not args.all:
         neg = neg[: args.limit]
     print(f"待判 {len(neg)} 条负样本 × {repeat} 轮")
 
     st = get_settings()
+    # 判分模型优先级：--model > 环境变量 JUDGE_MODEL > 历史默认。
+    # 为什么读 JUDGE_MODEL：以前写死 deepseek-v4.1-flash，于是"配置文件里没有、
+    # 但确实会花额度、而且会漂"的隐藏模型存在，排查时根本想不到去脚本里翻。
+    judge_model = args.model or os.getenv("JUDGE_MODEL") or "deepseek-v4.1-flash"
+    print(f"判分模型：{judge_model}")
     llm = ChatOpenAI(
-        # 引用纪律的历史口径是 deepseek-v4.1-flash，默认保持不动；
-        # 要统一到 JUDGE_MODEL 用 --model "$env:JUDGE_MODEL"
-        model=args.model or "deepseek-v4.1-flash",
+        model=judge_model,
         base_url=st.llm_base_url,
         api_key=st.llm_api_key.get_secret_value(),
         temperature=0,
@@ -301,7 +310,7 @@ def main() -> None:
     run_id = f"{date.today().isoformat()}-{args.tag}"
     out_dir = OUT_DIR / date.today().isoformat()
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_csv = out_dir / f"{run_id}.csv"
+    out_csv = out_dir / f"{run_id}-judge.csv"
     fieldnames = [
         "case_id", "question", "run", "verdict", "judge_verdict", "reason",
         "diag_verdict", "diag_reason", "mechanical_over", "fake_citations",
@@ -329,6 +338,7 @@ def main() -> None:
         "git_commit": git_commit(),
         "dataset_sha256_16": dataset_sha256_16(),
         "audit_file": audit_path.name,
+        "judge_model": judge_model,
         "repeat": repeat,
         "per_run": per_run,
         "mean": {
@@ -344,7 +354,7 @@ def main() -> None:
         },
         "cases": per_case,
     }
-    out_json = out_dir / f"{run_id}.json"
+    out_json = out_dir / f"{run_id}-judge.json"
     out_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print("\n" + "=" * 60)

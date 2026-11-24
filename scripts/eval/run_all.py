@@ -15,6 +15,11 @@ import json
 import os
 import subprocess
 import sys
+
+try:
+    sys.stdout.reconfigure(errors="replace")  # Windows GBK 控制台：遇到 ⚠ 等字符会崩
+except Exception:
+    pass
 from datetime import date
 from pathlib import Path
 
@@ -175,6 +180,11 @@ def main() -> int:
         print("[gate] 口径：按节回填开（blind top1）", flush=True)
     else:
         print("[gate] 口径：纯 top-6（回填关）", flush=True)
+# 精排：生产开了就必须在门禁里也开着，否则门禁测的不是线上配置
+    if os.getenv("RAG_RERANK", "0") == "1":
+        retrieval_args += ["--rerank"]
+        print("[gate] 口径：精排开（qwen rerank）", flush=True)
+
     rc = run_script(CHECK_RETRIEVAL, retrieval_args)
     if rc != 0:
         print(f"[gate] check_retrieval 失败，退出码 {rc}")
@@ -221,7 +231,7 @@ def main() -> int:
     base_sha = dataset_base.get("sha256_16")
     now_sha = dataset_now.get("sha256_16")
     if base_sha and now_sha and base_sha != now_sha:
-        print(f"[gate] ⚠ 数据集指纹变化：{base_sha} -> {now_sha}")
+        print(f"[gate] [warn] 数据集指纹变化：{base_sha} -> {now_sha}")
         if not args.allow_dataset_change:
             write_gate(
                 gate_path,
@@ -235,7 +245,7 @@ def main() -> int:
                     "error": "dataset fingerprint changed",
                 },
             )
-            print(f"[gate] 默认不允许数据集变化；要比较请加 --allow-dataset-change")
+            print("[gate] 默认不允许数据集变化；要比较请加 --allow-dataset-change")
             print(f"[gate] 门禁结果：{gate_path}")
             return 2
         print("[gate] --allow-dataset-change：继续比较，但数字仍可能不可比")
@@ -271,7 +281,7 @@ def main() -> int:
                 ["--all", "--tag", f"{args.tag}-ragas"],
                 "RAGAS",
             ),
-            (IN_DOMAIN_JUDGE, ["--all"], "引用纪律"),
+            (IN_DOMAIN_JUDGE, ["--all", "--tag", f"{args.tag}-judge"], "引用纪律"),
         ]
         for path, extra, label in online_commands:
             print(f"\n[gate] 在线层：{label}")

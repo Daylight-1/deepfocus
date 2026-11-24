@@ -10,6 +10,7 @@
 编排在 pipeline.NotesIngestor；这里把常用名字抬到包级，省得记子模块路径。
 """
 
+from deepfocus.core.config import RagSettings, get_rag_settings
 from deepfocus.services.rag.embedding import (
     EMBED_API_MAX_BATCH_SIZE,
     embed_texts,
@@ -23,7 +24,6 @@ from deepfocus.services.rag.formats import (
 )
 from deepfocus.services.rag.loader import get_markitdown, load_documents, parse_file
 from deepfocus.services.rag.pipeline import NotesIngestor, ingest_text
-from deepfocus.core.config import RagSettings, get_rag_settings
 from deepfocus.services.rag.splitter import (
     HEADING_MAX_LEN,
     count_tokens,

@@ -2,13 +2,15 @@ import hashlib
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deepfocus.core.config import get_rag_settings
 from deepfocus.core.contracts import (
     DOCUMENT_CHUNK_EMBEDDING_DIMENSIONS as EMBEDDING_DIMENSIONS,
+)
+from deepfocus.core.contracts import (
     DOCUMENT_CHUNK_HEADING_MAX_LENGTH as HEADING_MAX_LEN,
 )
 from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.repositories import document_chunk_repo, document_repo
-from deepfocus.core.config import get_rag_settings
 from deepfocus.services.rag.splitter import count_tokens
 
 

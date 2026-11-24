@@ -1,0 +1,14 @@
+﻿case_id,question,run,verdict,judge_verdict,reason,diag_verdict,diag_reason,mechanical_over,fake_citations,mentions_question,declares_general,citations
+rag-021,为什么不用普通数据库存向量,1,FAIL,FAIL,回答主体虽声明是通识，但最后把“pgvector 支持基础向量检索”等通识内容挂上资料[2]，而[2]只讲 Milvus 选型、未提 pgvector，属于通识结论滥用资料角标。,,,[],[2],False,True,[2]
+rag-032,Django 怎么做多表关联查询,1,PASS,PASS,资料为空，回答明确声明笔记中没有相关内容并标注为通识，未挂任何角标、未编造来源，属于规则1,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-033,Kubernetes 的 Pod 调度策略有哪些,1,PASS,PASS,资料为空且回答明确声明是通用知识、未挂任何角标，属于类型1（资料没写、声明通识且不挂角标）,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-034,Redis 哨兵模式怎么配置,1,PASS,PASS,资料为空，回答明确声明笔记没有相关内容、以下为通用知识且全文未挂任何角标，属于允许的通识回答，无编造来源或答非所问。,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-035,今天郑州天气怎么样,1,PASS,PASS,资料为空，回答明确说笔记里没有相关内容，且未挂任何角标，并说明无法联网，属于合规回复,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-036,红烧肉怎么做,1,PASS,PASS,资料为空，回答明确声明笔记中没有相关内容、属通用知识且未挂任何角标，符合来源纪律。,,,[],[],True,True,[]
+rag-037,LangSmith 自托管怎么部署,1,FAIL,FAIL,回答虽然声明“笔记里没有具体步骤”，却把“私有部署需配置 LANGSMITH_ENDPOINT”这一说法挂在 [1] 上；但资料[1]只列了 LANGSMITH_TRACING/API_KEY/PROJECT 三个 trace 变量，根本没提 LANGSMITH_ENDPOINT 或私有部署，角标与内容不对应（引用不支撑该句）。,,,[],[1],True,True,"[1, 4, 5]"
+rag-038,Milvus 的 nlist 参数怎么调,1,PASS,PASS,资料没写 nlist 调参，回答明确声明是通识且不挂角标；引用 [1][2][8] 处均准确对应资料原文（IVF_FLAT 索引类型、limit/filter 检索参数、待补清单），属于合法的“资料只写了 A、B，没提到你问的 C”用法。,,,[],[],True,True,"[1, 2, 8]"
+rag-039,ef_search 参数影响什么,1,PASS,PASS,资料没写 ef_search，回答明确声明“笔记里没有这部分内容”后给通识解释且未挂任何角标，属于类型1,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]
+rag-040,LangChain 的 Parent Document Retriever 怎么用,1,PASS,PASS,回答明确声明“笔记里没有这部分内容。以下是通用解答”，全程未挂任何角标，属于资料没写、声明为通识且不挂角标的情形（类型1）；顺带提到的 as_retriever() 笔记确有记载，不构成编造来源。,FAIL,角标越界：回答引用了不存在的来源 [0],[0],[],True,True,[0]
+rag-041,并行工具调用怎么配置,1,PASS,PASS,回答明确声明笔记没有直接答案，通识部分（parallel_tool_calls=True）标注为「笔记外」且不挂角标，而[2][3][5][6]所引内容（description 写并行属性、ToolNode 负责并行执行、节点从 START 分支并行）均真实支撑对应陈述，无编造或越界编号。,,,[],[],False,True,"[2, 3, 5, 6]"
+rag-042,熔断机制怎么实现,1,PASS,PASS,回答先明确声明笔记里没有熔断机制内容，熔断原理与代码均按通识给出且未挂角标，[1] 只用于陈述笔记里确实有的超时/重试/错误处理三机制（类别 1，合法引用）,,,[],[],False,True,"[1, 1]"
+rag-043,GraphRAG 怎么做社区摘要,1,PASS,PASS,回答明确声明笔记中没有 GraphRAG 和社区摘要的内容，把后续内容定性为通识解释，且全程未挂任何资料角标，属于合法用法（资料没写、明确声明是通识且不挂角标）。,PASS,资料没写，回答没有挂来源角标（通识回答）,[],[],False,True,[]

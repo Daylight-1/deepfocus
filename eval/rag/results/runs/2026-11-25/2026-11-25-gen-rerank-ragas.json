@@ -1,0 +1,30 @@
+{
+  "run_id": "2026-11-25-gen-rerank-ragas",
+  "git_commit": "4b2fb6e",
+  "dataset_sha256_16": "8a60834b3a9f9e02",
+  "audit_file": "2026-11-25-gen-rerank-full.jsonl",
+  "repeat": 1,
+  "per_run": [
+    {
+      "run": 1,
+      "n": 68,
+      "metrics": {
+        "faithfulness": 0.8349,
+        "answer_relevancy": 0.7879
+      },
+      "csv": "2026-11-25-gen-rerank-ragas-run1.csv"
+    }
+  ],
+  "mean": {
+    "answer_relevancy": 0.7879,
+    "faithfulness": 0.8349
+  },
+  "min": {
+    "answer_relevancy": 0.7879,
+    "faithfulness": 0.8349
+  },
+  "max": {
+    "answer_relevancy": 0.7879,
+    "faithfulness": 0.8349
+  }
+}

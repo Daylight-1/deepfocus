@@ -49,7 +49,7 @@ def _print_table(m: dict) -> None:
 
     notes = m["health"]
     if notes:
-        print("\n  ⚠️ 提示")
+        print("\n  [提示]")
         for n in notes:
             print(f"    · {n}")
     else:

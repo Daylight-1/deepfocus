@@ -1,13 +1,16 @@
+import logging
 import time
-from langchain_core.messages import HumanMessage, AIMessageChunk
+
+from langchain_core.messages import AIMessageChunk, HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from deepfocus.agent.runtime import runtime
 from deepfocus.core.db import SessionLocal
-from deepfocus.core.exceptions import SpaceNotFound, ConversationNotFound
-from deepfocus.repositories import conversation_repo, space_repo, message_repo, trace_repo
-import logging
-
-from deepfocus.services.rag.retrieval import search,SECTION_EXPAND_ENABLED, backfill_sections
+from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound
+from deepfocus.repositories import conversation_repo, message_repo, space_repo, trace_repo
+from deepfocus.services.rag.rerank import RERANK_ENABLED, search_reranked
+from deepfocus.services.rag.retrieval import SECTION_EXPAND_ENABLED, backfill_sections
+from deepfocus.services.rag.rewrite import search_with_rewrite
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,12 @@ async def chat_stream(conversation_id: int, user_id: int,content: str):
     async with SessionLocal() as db:
         started = time.perf_counter()
         try:
-            chunks = await search(db, user_id, content)# ← 检索
+            # 检索入口：精排开（2026-11-25 实测 chunkR@6 86.7%→95.0%）→ 多取候选再重排；
+            # 否则走普通检索（改写开关默认关，等价于原始 search）。
+            if RERANK_ENABLED:
+                chunks = await search_reranked(db, user_id, content)
+            else:
+                chunks = await search_with_rewrite(db, user_id, content)
             primary_n = len(chunks)  # ← 原始召回条数，后面 trace 要用
             status = "empty" if not chunks else "ok"
             if SECTION_EXPAND_ENABLED and chunks:

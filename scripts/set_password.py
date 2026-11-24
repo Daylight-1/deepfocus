@@ -83,7 +83,7 @@ def main() -> int:
     ap.add_argument(
         "--password-stdin-from-env",
         action="store_true",
-        help=f"从环境变量 DF_PASSWORD 读取密码（自动化用；注意它会留在进程环境里）",
+        help="从环境变量 DF_PASSWORD 读取密码（自动化用；注意它会留在进程环境里）",
     )
     args = ap.parse_args()
 

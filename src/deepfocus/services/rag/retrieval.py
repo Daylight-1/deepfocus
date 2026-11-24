@@ -1,11 +1,10 @@
 import os
 
-from sqlalchemy import select, func, or_
+from sqlalchemy import func, or_, select
 
 from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.repositories import document_chunk_repo
 from deepfocus.services.rag import embed_texts
-
 
 TOP_K_DEFAULT = int(os.getenv("RAG_TOP_K", "6"))
 
@@ -18,13 +17,13 @@ SECTION_EXPAND_PER_HIT  = int(os.getenv("RAG_SECTION_EXPAND_PER_HIT", "3")) # �
 SECTION_EXPAND_WINDOW   = int(os.getenv("RAG_SECTION_EXPAND_WINDOW", "3"))  # 索引兜底半径
 
 async def search(db,user_id,query,top_k=None,min_score=0.5):
-    # min_score 来自 5 问基线实测：相关问题 0.64~0.76，无关问题 0.24~0.33，
-    # 中间 0.34~0.64 是真空区，0.5 落在正中间。
-    # 不是"筛得准"，是让无关问题走"没资料"这条路，而不是硬塞四条噪音进 prompt。
+    # 关于 min_score=0.5（阈值本身是决策，数字随时会变，别写死历史值）：
+    # 用它不是为了"筛得准"，而是为了让无关问题走「没资料」这条路，
+    # 而不是硬塞几条噪音进 prompt。真正的分数分布看 docs/RAG_EVAL.md 的历史记录，
+    # 当前口径以 eval/rag/baseline.json 为准。
     #
-    # top_k=6（2026-11-21 从 4 调上来）：实测锚点题 raw rank 分布是
-    # [1×10, 2×5, 4, 5, 5, 71] —— 只取 4 条会漏掉排第 5 的两条。
-    # Recall@4 84.2% → Recall@6 94.7%，代价是 precision 69.2% → 66.1%、token 约 +50%。
+    # 关于 top_k=6：早期是 4，实测锚点题的 raw rank 会漏掉排第 5 的题，所以调到 6。
+    # 具体数字看 ARCH §11；这里只记结论：k=4 会漏，k=6 更稳。
     top_k = top_k or TOP_K_DEFAULT
     #问题转向量
     vectors, _ = await embed_texts([query])
@@ -123,8 +122,8 @@ async def fetch_section_siblings(db, user_id: int, hit: dict, window: int = 3) -
     conditions = [DocumentChunk.chunk_index.between(low, high)]
     prefix = section_prefix(hit.get("heading"))
     if prefix:                      # ← 空串绝不能拼 like，那会命中整篇
-        # TODO(1)：LIKE 通配符转义 —— heading 里常有 `14_持久化` 这种下划线，
-        # `_` 在 LIKE 里是单字符通配，不转义就会多捞一堆不相干的块。
+        # 转义已处理：heading 里常有 `14_持久化` 这种下划线，`_` 在 LIKE 里是单字符通配，
+        # 不转义会多捞一堆不相干的块。`%` 和 `\` 同理。
         escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         conditions.append(func.coalesce(DocumentChunk.heading, "").like(f"{escaped}%", escape="\\"))
 
