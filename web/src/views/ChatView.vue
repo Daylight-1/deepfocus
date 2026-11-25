@@ -212,15 +212,6 @@ function onCiteClick(e) {
   openCitePop(item, btn);
 }
 
-/* 点「参考来源」列表里的第 n 条：和第 n 个角标走同一个浮层，避免两套 UI */
-function openCiteItem(mi, si, e) {
-  const msg = app.messages[mi];
-  const item = msg && msg.sources ? msg.sources[si] : null;
-  if (!item) return;
-  e.stopPropagation();
-  openCitePop(item, e.currentTarget);
-}
-
 function openCitePop(item, el) {
   const r = el.getBoundingClientRect();
   const width = Math.min(380, window.innerWidth - 24);
@@ -562,25 +553,6 @@ function onKeydown(e) {
                     </div>
                     <div v-else class="md-in" v-html="bodyHtml(m)"></div>
                     </div>
-                    <!-- 参考来源：不能只依赖正文里的 [n] 角标。
-                         Agent 模式下模型是按「文件名 + 章节」描述的（甚至会把 · 写成 -、集写成条），
-                         正文里根本没有 [n] —— 只靠角标的话，用户永远点不开资料。
-                         这里把本轮 sources 按 1..n 列出来，序号即索引，点一下弹同一个浮层。 -->
-                    <div v-if="m.sources && m.sources.length" class="turn-src">
-                      <span class="ts-hd">参考来源</span>
-                      <button
-                        v-for="(s, si) in m.sources"
-                        :key="si"
-                        type="button"
-                        class="ts-item"
-                        @click.stop="openCiteItem(i, si, $event)"
-                      >
-                        <em>{{ si + 1 }}</em>
-                        <span class="ts-nm">{{ shortName(s.source_name) }}</span>
-                        <span v-if="s.backfilled" class="ts-bf">同节补充</span>
-                        <span v-else class="ts-sc">{{ Number(s.score || 0).toFixed(2) }}</span>
-                      </button>
-                    </div>
                     <div v-if="m.interrupted && !m.streaming" class="turn-cut">生成时连接中断</div>
                   </div>
                 </div>
@@ -701,22 +673,4 @@ function onKeydown(e) {
 <style scoped>
 /* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
    scoped 样式够不着里面的 ::after） */
-/* ── 参考来源：不依赖正文 [n] 的入口 ──
-   正文由 v-html 渲染（带不到 scope 属性），角标样式在 app.css；
-   这个列表是我们自己的元素，放 scoped 里更安全。 */
-.turn-src{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.55rem 0 0}
-.ts-hd{font-size:.62rem;letter-spacing:.12em;color:var(--text-heading-muted);margin-right:.15rem}
-.ts-item{
-  display:inline-flex;align-items:center;gap:.32rem;max-width:100%;
-  padding:.2rem .5rem;border-radius:999px;cursor:pointer;
-  border:1px solid var(--surface-card-border);background:var(--surface-input-bg);
-  color:var(--text-heading-muted);font-size:.68rem;transition:.16s;
-}
-.ts-item:hover{border-color:color-mix(in srgb,var(--primary) 40%,transparent);color:var(--primary)}
-.ts-item em{
-  font-style:normal;font-variant-numeric:tabular-nums;
-  color:var(--primary);font-weight:600;min-width:.8rem;text-align:center;
-}
-.ts-nm{max-width:16rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ts-sc,.ts-bf{font-size:.6rem;color:var(--text-heading-muted);opacity:.75;font-variant-numeric:tabular-nums}
 </style>
