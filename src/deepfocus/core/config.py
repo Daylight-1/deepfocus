@@ -71,6 +71,9 @@ class RagSettings(BaseSettings):
     embed_concurrency: int = Field(default=5, ge=1)
     embed_max_attempts: int = Field(default=3, ge=1)
     db_insert_batch_size: int = Field(default=500, ge=1)
+    # 1 = 旧路径（代码先检索、再进图）；0 = 模型自己调工具。
+    # 放进 Settings 而不是 os.getenv：改 .env 不用重启，且一个进程里能跑 A/B。
+    prepass: bool = True
 
     @model_validator(mode="after")
     def validate_chunk_token_limits(self) -> "RagSettings":

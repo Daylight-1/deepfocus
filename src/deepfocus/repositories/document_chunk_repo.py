@@ -46,3 +46,29 @@ async def search_by_vector(
     )
     result = await db.execute(stmt)
     return result.all()
+
+
+async def get_by_id(
+    db: AsyncSession, user_id: int, chunk_id: int
+) -> Row | None:
+    """按 id 取单个分块。
+
+    ⚠️ **必须带 `user_id`**：只按 id 取等于给了跨租户读取的口子 ——
+    模型只要编一个别人的 chunk_id（或者用户自己拿到过别人的），
+    就能把别的用户的笔记内容展开进上下文。这条过滤不是性能优化，是隔离线。
+    """
+    row = (
+        await db.execute(
+            select(
+                DocumentChunk.id,
+                DocumentChunk.source_name,
+                DocumentChunk.chunk_index,
+                DocumentChunk.heading,
+                DocumentChunk.content,
+            ).where(
+                DocumentChunk.id == chunk_id,
+                DocumentChunk.user_id == user_id,
+            )
+        )
+    ).first()
+    return row

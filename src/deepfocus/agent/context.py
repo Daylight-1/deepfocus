@@ -1,0 +1,16 @@
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass
+class AgentContext:
+    """图级上下文：每请求构造一次，经 ainvoke(context=...) 传进图。"""
+
+    user_id: int
+    # ⚠️ 不能标成 ToolBox：会连带 import sqlalchemy（agent/ 不许碰 DB），
+    # 也不能用 Protocol（pydantic 生成 schema 时会炸）。详见 docs/AGENT.md §4.2
+    #
+    # 为什么只有一个 toolbox、不再有 plan_tools：多一个字段就多一处"装配时忘传"，
+    # 实测踩过（resume 没传 context → runtime.context 为 None → 整轮失败）。
+    toolbox: Any
+    tool_mode: bool = True  # ← 新增：这条请求挂不挂工具

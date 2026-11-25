@@ -1,0 +1,183 @@
+"""计划类工具：保存 / 查询 / 删除。
+
+⭐ 分层（用户 2026-11-25 定稿）：
+
+    前端 /plans 接口 ─→ services/plan_service.py ─┐
+                                                  ├─→ repositories/plan_repo.py ─→ df_study_plan
+    Agent 计划工具 ──→ 本文件 ────────────────────┘
+
+**共享点是 `plan_repo`（数据库 CRUD），不是 service**：两条链各自的事务、各自的规则。
+唯一必须共享的不变量（一个用户一周只有一份生效计划）沉在数据库层：部分唯一索引
+`(user_id, week_start) where status='approved'` + `plan_repo.supersede_active`。
+
+为什么只有 3 个、没有单独的"新建/修改"：
+    `create` 和 `update` 对模型来说几乎分不清（都是"把这周安排存下来"），
+    两个描述会互相打架。合并成 `save_plan`，同周就覆盖、新周就新建。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import time
+
+from deepfocus.core.exceptions import DbUnavailable, PlanNotFound, ToolArgsInvalid
+from deepfocus.repositories import plan_repo
+from deepfocus.services.agent.toolbox.base import (
+    BaseTools,
+    _denied,
+    _degraded,
+    _empty,
+    _ok,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_week_start(raw: str) -> dt.date:
+    """校验 week_start：ISO 日期 + 必须是周一。"""
+    try:
+        day = dt.date.fromisoformat(str(raw))
+    except ValueError as exc:
+        raise ToolArgsInvalid(f"week_start 必须是 YYYY-MM-DD：{raw!r}") from exc
+    if day.weekday() != 0:
+        raise ToolArgsInvalid(f"week_start 必须是周一，{raw} 是 {day.strftime('%A')}")
+    return day
+
+
+def _validate_days(days: list) -> list[dict]:
+    """只校验形状与上限，**不校验科目名是否已存在**（用户可能要开始学新科目）。"""
+    if not days or not isinstance(days, list):
+        raise ToolArgsInvalid("days 必须是非空数组")
+    if len(days) > 7:
+        raise ToolArgsInvalid("days 最多 7 项")
+
+    cleaned: list[dict] = []
+    for index, day in enumerate(days):
+        if not isinstance(day, dict):
+            raise ToolArgsInvalid(f"days[{index}] 必须是对象")
+        total = 0
+        for item in day.get("items") or []:
+            minutes = int((item or {}).get("minutes") or 0)
+            if not 15 <= minutes <= 240:
+                raise ToolArgsInvalid(f"days[{index}] 单项时长 {minutes} 不在 15~240 分钟内")
+            total += minutes
+        if total > 480:
+            raise ToolArgsInvalid(f"days[{index}] 合计 {total} 分钟超过 8 小时上限")
+        cleaned.append(dict(day))
+    return cleaned
+
+
+class PlanTools(BaseTools):
+    """计划读写。"""
+
+    async def save_plan(
+        self,
+        week_start: str,
+        days: list,
+        note: str = "",
+        thread_id: str | None = None,
+    ) -> dict:
+        """保存某一周的计划：同周已有生效计划 → 旧的转 superseded，再插新的一份。
+
+        `thread_id` 由**调用层**给（工具从 `runtime.config["configurable"]["thread_id"]` 取）：
+        计划记录要能回指是哪个会话生成的，工具自己猜不出来。前端直接调 CRUD 时这里是 `None`。
+        """
+        started = time.perf_counter()
+        args = {"week_start": week_start, "days": days, "note": note}
+
+        try:
+            week = _parse_week_start(week_start)
+            cleaned = _validate_days(days)
+        except ToolArgsInvalid as exc:
+            result = _denied(exc)
+            await self._trace("save_plan", args, result, started)
+            return result
+
+        try:
+            replaced = await plan_repo.supersede_active(self._db, self._user_id, week)
+            plan = await plan_repo.create(
+                self._db,
+                self._user_id,
+                week,
+                cleaned,
+                note=note or "",
+                thread_id=thread_id,  # 会话 id 由调用层传进来，工具不猜
+            )
+            await self._db.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("save_plan 落库失败", exc_info=True)
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("save_plan", args, result, started)
+            return result
+
+        result = _ok(
+            plan_id=plan.id,
+            week_start=str(week),
+            superseded=replaced,
+            note=plan.note,
+            hint="已保存。若 superseded > 0，说明覆盖了同一周的旧计划，回复时要告诉用户「已替换上一版」。",
+        )
+        await self._trace("save_plan", args, result, started)
+        return result
+
+    async def list_plans(self, limit: int = 5) -> dict:
+        """查最近的计划（含历史版本）。"""
+        started = time.perf_counter()
+        limit = max(1, min(int(limit), 20))
+        args = {"limit": limit}
+        try:
+            plans = await plan_repo.list_by_user(self._db, self._user_id, limit)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("list_plans 查询失败", exc_info=True)
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("list_plans", args, result, started)
+            return result
+
+        if not plans:
+            result = _empty(count=0, plans=[], hint="用户还没有任何计划。")
+        else:
+            result = _ok(
+                count=len(plans),
+                plans=[
+                    {
+                        "plan_id": p.id,
+                        "week_start": str(p.week_start),
+                        "status": p.status,
+                        "note": p.note or "",
+                        "days": p.days,
+                    }
+                    for p in plans
+                ],
+            )
+        await self._trace("list_plans", args, result, started)
+        return result
+
+    async def delete_plan(self, plan_id: int) -> dict:
+        started = time.perf_counter()
+        args = {"plan_id": plan_id}
+        try:
+            plan = await plan_repo.get_by_id(self._db, self._user_id, plan_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("delete_plan 查询失败", exc_info=True)
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("delete_plan", args, result, started)
+            return result
+
+        if plan is None:
+            result = _denied(PlanNotFound(f"计划「{plan_id}」不存在，或不属于当前用户"))
+            await self._trace("delete_plan", args, result, started)
+            return result
+
+        try:
+            await plan_repo.delete(self._db, plan)
+            await self._db.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("delete_plan 删除失败", exc_info=True)
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("delete_plan", args, result, started)
+            return result
+
+        result = _ok(plan_id=plan_id, deleted=True)
+        await self._trace("delete_plan", args, result, started)
+        return result
