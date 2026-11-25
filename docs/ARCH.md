@@ -22,7 +22,7 @@ E:\DeepFocus\
 ├── alembic.ini
 ├── Makefile                          常用命令（dev / migrate / test）
 ├── docs\
-│   ├── API.md                        ⭐ 接口契约 v3.19
+│   ├── API.md                        ⭐ 接口契约 v3.22
 │   ├── ARCH.md                       本文件（ADR 都写在 §9）
 │   └── RAG_CHUNKING.md               切分策略：token 基准 / 合并规则 / 超长降级
 ├── scripts\                          ⭐ 离线脚本（不走 HTTP，不进服务进程）
@@ -148,7 +148,7 @@ HTTP → middleware(分配 request_id)
 HTTP → middleware
      → api/v1/plans.py         返回 StreamingResponse
          ↓
-     services/plan_service.generate(user_id, week_start)
+     services/plan_service.generate(user_id, conversation_id, week_start)
          ↓ 读最近 7 天打卡（repo）
          ↓ 调 agent.run_generate(...)
              ↓
@@ -712,7 +712,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### 相关文档
 
-- 接口契约：`docs/API.md` v3.19（§4.10 列表 / §4.11 上传 / §5.9 文档表 / §7 鉴权含 §7.1.1 注册 / §5.10 `df_user`）
+- 接口契约：`docs/API.md` v3.22（§2 计划 SSE 的 `thread_id` 语义与 `confirm` 三态 / §4.10 列表 / §4.11 上传 / §5.9 文档表 / §7 鉴权含 §7.1.1 注册 / §5.10 `df_user`）
 - 切分策略：`docs/RAG_CHUNKING.md`
 - Docker 学习笔记：`E://mjxstudy//06_Linux与部署//04_Docker实战.md`
 
@@ -819,7 +819,7 @@ HS256 的密钥是 256 bit 随机数，不存在可预计算的字典，盐没�
 
 ### 12.7 相关文档
 
-- 接口契约：`docs/API.md` v3.19 §7 鉴权（登录 / 注册 / 401 两种 code / `X-User-Id` 已废除）、§5.10 `df_user`
+- 接口契约：`docs/API.md` v3.22 §7 鉴权（登录 / 注册 / 401 两种 code / `X-User-Id` 已废除）、§5.10 `df_user`
 - 异常类与统一注册：本文 §6 与 §6.1
 - 实现陷阱的现场记录：§12.5（`SecretStr`、`sub` 必须是字符串）
 

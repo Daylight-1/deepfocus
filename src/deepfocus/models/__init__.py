@@ -8,6 +8,7 @@ from deepfocus.models.conversation import Conversation
 from deepfocus.models.document import Document
 from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.models.message import Message
+from deepfocus.models.plan import StudyPlan
 from deepfocus.models.space import Space
 from deepfocus.models.study_record import StudyRecord
 from deepfocus.models.trace import Trace
@@ -19,6 +20,7 @@ __all__ = [
     "DocumentChunk",
     "Message",
     "Space",
+    "StudyPlan",
     "StudyRecord",
     "Trace",
     "User",

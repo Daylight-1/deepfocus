@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.19
+# DeepFocus · 接口契约 v3.22
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -52,7 +52,8 @@
 | `CONVERSATION_NOT_FOUND` | 404 | 对话不存在，或不属于当前用户（含"所属空间不是你的"） |
 | `DOCUMENT_NOT_FOUND` | 404 | 文档 id 不存在，或不属于当前用户 |
 | `CONFLICT` | 409 | 数据库唯一约束冲突（并发兜底，非业务主动判断） |
-| `PLAN_NOT_FOUND` | 404 | thread_id 不存在或已结束 |
+| `PLAN_NOT_FOUND` | 404 | 计划不存在，或不属于当前用户；也用于 `confirm` 的 `thread_id` 过期/已结束 |
+| `PLAN_CONFLICT` | 409 | 计划状态冲突（如修改一份已被替换的 `superseded` 计划）（v3.22 新增） |
 | `AGENT_FAILED` | 500 | Agent 执行异常 |
 | `INTERNAL` | 500 | 未捕获异常（兜底） |
 | `LLM_TIMEOUT` | 504 | 模型超时 |
@@ -197,14 +198,22 @@
 
 ### 2.2 POST /plans/generate
 
+**⭐ `thread_id` 的语义（v3.20 澄清，与 ADR-007 / ARCH §4.3 对齐）**
+
+- **一个对话 = 一个 thread**：`thread_id = str(conversation_id)`，**不是**"一次计划生成一个 thread"。
+- **Plan 是同一张图里的一个 `mode`**，不是第二张图。中断态只属于这个会话。
+- 前端把 `pending_approval` 里拿到的 `thread_id` **原样**带回 `/plans/confirm`，不要自己拼。
+- ⚠️ 旧示例里的 `plan-u1-20261109-a3f2` 已作废 —— 那种"计划独立 thread"的写法会和会话的 checkpoint 抢同一个 thread（ADR-007 记的反例）。
+
 **请求 `application/json`**
 
 ```json
-{ "week_start": "2026-11-09" }
+{ "conversation_id": 17, "week_start": "2026-11-09" }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `conversation_id` | int | ✅ | 计划挂在哪次对话里（= `thread_id` 的来源）。⚠️ 必填，不接受服务端隐式建会话：`df_conversation` 有 `space_id` 外键，隐式建会话就得替用户猜空间，猜错等于把计划塞进不相干的学习主题 |
 | `week_start` | string | ✅ | 计划起始周（`YYYY-MM-DD`，通常是周一） |
 
 **响应 `200 text/event-stream`**
@@ -216,10 +225,12 @@ data: {"type":"stage","stage":"analyzing","message":"分析薄弱科目…"}
 
 data: {"type":"stage","stage":"drafting","message":"生成计划草案…"}
 
-data: {"type":"pending_approval","thread_id":"plan-u1-20261109-a3f2","revision_round":0,"question":"这样安排行吗？你最近 LangGraph 掉了两天，我放到了周一和周六。","draft":{"week_start":"2026-11-09","days":[{"date":"2026-11-09","dow":"周一","items":[{"subject":"LangGraph","minutes":90,"reason":"中断章掌握一般，补一次"}]}],"note":"总计 8.2 小时"}}
+data: {"type":"pending_approval","thread_id":"17","revision_round":0,"question":"这样安排行吗？你最近 LangGraph 掉了两天，我放到了周一和周六。","draft":{"week_start":"2026-11-09","days":[{"date":"2026-11-09","dow":"周一","items":[{"subject":"LangGraph","minutes":90,"reason":"中断章掌握一般，补一次"}]}],"note":"总计 8.2 小时"}}
 
 data: {"type":"end"}
 ```
+
+⭐ `thread_id` 就是请求里的 `conversation_id` 转成字符串（这里 `17`），**前端原样保存、原样回传**。
 
 ⭐ 若 AI 认为无需确认，把 `pending_approval` 换成：
 
@@ -229,28 +240,35 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 ### 2.3 POST /plans/confirm
 
+> **v3.21**：`action` 对齐 LangChain v1 `HumanInTheLoopMiddleware` 的三态。原来的 `revise` 拆成两条——
+> **想直接改计划** → `edit`；**只是想换一版、让模型重排** → `reject` + 理由（理由会回灌给模型）。
+
 **请求 `application/json`**
 
 ```json
 {
-  "thread_id": "plan-u1-20261109-a3f2",
-  "action": "revise",
-  "feedback": "周三晚上我确实没空，但周日下午可以加两小时"
+  "thread_id": "17",
+  "action": "reject",
+  "message": "周三晚上我真的没空，周日下午可以加两小时"
 }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `thread_id` | string | ✅ | 上一轮 `pending_approval` 里拿到的 |
-| `action` | string | ✅ | `approve` / `revise` |
-| `feedback` | string | ⚠️ | `revise` 时必填，≤200 字 |
+| `thread_id` | string | ✅ | 上一轮 `pending_approval` 里拿到的（= `str(conversation_id)`），**原样回传，不要自己拼** |
+| `action` | string | ✅ | `approve` / `edit` / `reject` |
+| `days` | array | ⚠️ | `edit` 时必填：用户改完的**完整**计划，结构同 `draft.days`（不是增量补丁，避免"合并逻辑"变成第二个真相源） |
+| `message` | string | ⚠️ | `reject` 时必填，≤200 字。会被当作"用户拒绝理由"回灌给模型 |
 
 **响应 `text/event-stream`**
 
 - `action=approve` → `stage(saving)` → `approved` → `end`
-- `action=revise` → `stage(revising)` → `pending_approval`（`revision_round` +1）→ `end`
+- `action=edit` → `stage(saving)` → `approved` → `end`（**直接落库改后的 `days`，不再生成一轮**——用户已经改完了，再让模型重写一遍只是浪费一次调用和一次抖动）
+- `action=reject` → `stage(revising)` → `pending_approval`（`revision_round` +1）→ `end`
 
 ⚠️ `thread_id` 过期或已 approve → 推 `error` + `code: PLAN_NOT_FOUND`，然后 `end`。
+
+⚠️ **已知限制（v3.20 记录）**：`thread_id` 只活在当次 SSE 连接里。**页面刷新后就拿不回去了** —— 此时前端应拿同一个 `conversation_id` 重新调 `POST /plans/generate`；实现必须保证「同一会话里未确认的草案被新草案覆盖」，不会冒出第二份待确认计划。
 
 ### 2.4 GET /plans/current
 
@@ -275,6 +293,75 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | `created_at` | string | 创建时间 |
 
 ⚠️ **没有生效计划时返回 `{"plan_id": null}`，不要 404。**
+
+⚠️ **只返回 `approved` 的计划**（v3.20 澄清）：`pending_approval` 阶段的草案**不在这里出现** —— 草案只活在会话 checkpoint 里，不落 `df_study_plan`（理由见 `docs/AGENT.md` §7）。前端要显示"待确认的草案"，只能靠当次 SSE 的 `pending_approval` 事件。
+
+### 2.5 计划 CRUD（用户直接读写，不经过模型）
+
+> **v3.22 新增**。与 §2.2 / §2.3 的区别：那两个是 **AI 生成**（SSE + 中断确认）；这里是前端直接读写。
+> 两条路都落到 `services/plan_service.py`，所以数据永远一致；Agent 的工具也调同一个 service。
+
+**`PlanOut` 结构**（下面所有接口共用）
+
+```json
+{
+  "plan_id": 42,
+  "week_start": "2026-12-07",
+  "days": [{ "date": "2026-12-07", "dow": "周一",
+             "items": [{ "subject": "LangGraph", "minutes": 90, "reason": "补中断章" }] }],
+  "note": "总计 1.5h",
+  "status": "approved",
+  "created_at": "2026-11-25T21:15:10+08:00"
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `status` | string | `approved`（生效）/ `superseded`（被替换的历史版本） |
+
+#### 2.5.1 GET /plans
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `limit` | int | — | 默认 20，范围 1~100 |
+
+**响应 `200 application/json`**：`PlanOut` 数组，按 `week_start` 倒序，**含历史 `superseded`**。
+
+#### 2.5.2 POST /plans
+
+**请求**
+
+```json
+{ "week_start": "2026-12-07",
+  "days": [{ "date": "2026-12-07", "dow": "周一",
+             "items": [{ "subject": "LangGraph", "minutes": 90, "reason": "补中断章" }] }],
+  "note": "总计 1.5h" }
+```
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `week_start` | string | ✅ | `YYYY-MM-DD`，**必须是周一**（否则 422） |
+| `days` | array | ✅ | 1~7 项；每项 `items[].minutes` 15~240；**单日合计 ≤ 480** |
+| `note` | string | — | ≤120 字 |
+
+⚠️ **幂等**：同一 `week_start` 已有生效计划时，旧计划转 `superseded`，再插入新的一份（**不会堆出多份**）。所以前端"新建"和"编辑后保存"可以用同一个接口。
+
+**响应 `201`**：新的 `PlanOut`。
+
+#### 2.5.3 PATCH /plans/{plan_id}
+
+请求体字段与 POST 相同，但**都可选**（只传要改的）。
+
+| 情况 | 结果 |
+|---|---|
+| 计划不存在 / 不属于你 | `404 PLAN_NOT_FOUND` |
+| 计划已被替换（`superseded`） | `409 PLAN_CONFLICT`——改历史版本没有意义，要回到旧版就再 POST 一次 |
+
+**响应 `200`**：更新后的 `PlanOut`。
+
+#### 2.5.4 DELETE /plans/{plan_id}
+
+**响应 `204`**，无正文。不存在/不属于你 → `404 PLAN_NOT_FOUND`。
 
 ---
 
@@ -732,10 +819,12 @@ data: {"type":"end"}
 | `days` | jsonb | 计划正文 |
 | `note` | text | 汇总说明 |
 | `status` | varchar(20) | `draft` / `approved` / `superseded` |
-| `thread_id` | varchar(80) | 对应 LangGraph 会话 |
+| `thread_id` | varchar(80) | `= str(conversation_id)`：计划在哪次对话里生成（ADR-007：一个对话一个 thread，不做"计划独立 thread"） |
 | `created_at` | timestamptz | 默认 `now()` |
 
-⭐ 每次 approve：旧计划 `approved → superseded`，新计划 `draft → approved`，同一事务内完成。
+⭐ 每次 approve：旧计划 `approved → superseded`，新记录**直接以 `approved` 落库**，同一事务内完成；靠部分唯一索引 `(user_id, week_start) where status='approved'` 兜底"一个用户一周只有一份生效计划"。
+
+⚠️ **草案不落表（v3.20，见 `docs/AGENT.md` §7）**：`status='draft'` 是留给以后「草稿箱」的枚举值，**本期不写**。生成阶段的草案只活在会话 checkpoint 里 —— 用户连改 3 轮就写 3 行 `draft` 是脏数据，且与 ADR-007「checkpoint 是执行真相」冲突。
 
 ### 5.3 df_space
 
@@ -1029,7 +1118,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 |---|---|---|
 | v3.17 及以前 | 只认 `X-User-Id` | 历史 |
 | v3.18 | `Authorization` 优先，`X-User-Id` 回退（临时窗口） | 已结束 |
-| **v3.19（当前）** | **只认 `Authorization`**；`X-User-Id: 1` 现在会得到 401 | ✅ |
+| **v3.19 起（当前）** | **只认 `Authorization`**；`X-User-Id: 1` 现在会得到 401 | ✅ |
 
 能删干净的原因：前端、`audit_answers.py` 已改成 Bearer；`check_retrieval.py` / `ragas_eval.py` / 入库脚本都直连数据库，本来就不经过 HTTP。
 
@@ -1079,3 +1168,6 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.17 | 2026-11-23 | §4.8 `sources.items[]` 新增 **`backfilled`**（bool）：按节回填上线后，`items` 里可能混有「同节兄弟块」——它们不是检索命中，`score` 恒为 `0.0`。前端据此显示「同节补充」而非 `0.00`，且**统计"已找到 N 篇资料"时只数 `backfilled === false`**。角标编号不变（`[n]` ↔ `items[n-1]` 严格同序，回填块在尾部） |
 | v3.18 | 2026-11-24 | **真鉴权落地**：新增 §7（`POST /auth/login` 签发 JWT + 全站 `Authorization: Bearer`）；错误码补 `UNAUTHORIZED` / `INVALID_CREDENTIALS` / `FORBIDDEN`；§0.1 鉴权口径改写，`X-User-Id` 标废弃并给出三阶段退场计划（回退分支必须删，否则是后门）；新增 §5.10 `df_user`；变更记录章节顺延为 §8 |
 | v3.19 | 2026-11-24 | 新增 §7.1.1 `POST /auth/register`（注册即登录，返回与 §7.1 同形状；受 `ALLOW_SIGNUP` 开关控制，默认关闭）+ 错误码 `USERNAME_EXISTS`；**§7.3 过渡期结束**：`X-User-Id` 回退分支已删除，只认 Bearer（`X-User-Id: 1` 现在 401）；`LoginIn.username` 上限 50 → 32 对齐 `varchar(32)`；§7.5 改密码改为脚本 |
+| v3.20 | 2026-11-25 | **`thread_id` 口径修正（与 ADR-007 / ARCH §4.3 对齐）**：`thread_id = str(conversation_id)`，作废旧示例里的计划独立 thread（`plan-u1-...`）；§2.2 新增**必填** `conversation_id`（不接受服务端隐式建会话，会撞 `df_conversation.space_id` 外键）；§2.2 响应补「`thread_id` 原样回传」说明；§2.3 记录刷新丢 `thread_id` 的已知限制与重生成约定；§2.4 明确只返回 `approved` 计划、草案不落表；§5.2 `thread_id` 字段说明同步 |
+| v3.21 | 2026-11-25 | **§2.3 `action` 对齐 LangChain v1 `HumanInTheLoopMiddleware` 三态**：`approve` / `revise` → **`approve` / `edit` / `reject`**；`revise` 拆成"直接改"（`edit` + 完整 `days`，走 `saving`→`approved`，不再生成一轮）与"换一版"（`reject` + `message`，理由回灌模型走 `revising`→`pending_approval`）；`feedback` 改名 `message` 且只在 `reject` 时必填；`days` 为完整计划、非增量补丁。理由：官方三态是事实标准，前端与后端两套语义迟早对不上 |
+| v3.22 | 2026-11-25 | **新增 §2.5 计划 CRUD（4 个接口）**：`GET /plans`（列表，含历史）、`POST /plans`（**幂等**：同周覆盖，旧版转 `superseded`）、`PATCH /plans/{id}`（只能改 `approved`）、`DELETE /plans/{id}`；`PlanOut` 结构统一定义；错误码补 `PLAN_CONFLICT`(409) 并改写 `PLAN_NOT_FOUND` 含义（不再只指 `thread_id`）。定位：**用户直接读写**，与 §2.2/§2.3 的 AI 生成（SSE + 中断）并存，两条路共用 `services/plan_service.py` |

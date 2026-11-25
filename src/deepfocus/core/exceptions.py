@@ -57,6 +57,13 @@ class DocumentNotFound(DomainError):
     code = "DOCUMENT_NOT_FOUND"
     http_status = 404
 
+
+class PlanNotFound(DomainError):
+    """计划不存在，或不属于当前用户（两种情况对外一致，不泄露存在性）。"""
+
+    code = "PLAN_NOT_FOUND"
+    http_status = 404
+
 class Unauthorized(DomainError):
     code = "UNAUTHORIZED"
     http_status = 401
@@ -83,3 +90,65 @@ class UsernameExists(DomainError):
 
     code = "USERNAME_EXISTS"
     http_status = 409
+
+
+# ---------------- 工具层（Agent）错误 ----------------
+# 这些错误的**第一去向是模型**，不是前端：工具箱把它们转成三态返回
+# （status=degraded / denied + error.code），模型据此决定是换个说法再查、
+# 还是老实告诉用户"查不到"。
+#
+# 但仍然继承 DomainError，因为 code 必须只有一处定义（docs/AGENT.md §3.0 现在只是指针）。
+# http_status 照给：万一真有异常漏到接口层，返回一个有意义的码比 500 好排查
+# （502 = 上游挂了、503 = 库连不上、422 = 参数不合法）。
+
+
+class ToolError(DomainError):
+    """工具层错误基类：主要回灌给模型，不直接暴露 HTTP。"""
+
+    code = "TOOL_ERROR"
+    http_status = 502
+
+
+class ToolArgsInvalid(ToolError):
+    """工具参数不合法（越界、id 不属于当前用户、必填缺失）。重试无意义。"""
+
+    code = "TOOL_ARGS_INVALID"
+    http_status = 422
+
+
+class RetrievalDegraded(ToolError):
+    """检索本身挂了（embedding 超时、精排 429）。可以重试一次。"""
+
+    code = "RETRIEVAL_DEGRADED"
+    http_status = 502
+
+
+class DbUnavailable(ToolError):
+    """数据库不可用（连接池耗尽、查询报错）。"""
+
+    code = "DB_UNAVAILABLE"
+    http_status = 503
+
+
+class PlanConflict(ToolError):
+    """计划状态冲突（同一 thread 重复 approve）。"""
+
+    code = "PLAN_CONFLICT"
+    http_status = 409
+
+
+class ToolDisabled(ToolError):
+    """该工具在当前模式下不可用（如 chat 模式不许写计划）。"""
+
+    code = "TOOL_DISABLED"
+    http_status = 403
+
+
+class UserCancelled(ToolError):
+    """用户在中断确认里选择了"不"（如取消删除计划）。
+
+    不是错误，是正常分支：模型应该把它当"用户改主意了"，换方案而不是重试。
+    """
+
+    code = "USER_CANCELLED"
+    http_status = 400
