@@ -1,14 +1,24 @@
 from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
 
-from deepfocus.agent.nodes import call_model
+from deepfocus.agent.context import AgentContext
+from deepfocus.agent.nodes import after_tools, approval, chat_model, dispatch, fallback, plan_model
 from deepfocus.agent.state import ChatState
+from deepfocus.agent.tools import ALL_TOOLS
 
 
 def build_graph(checkpoint):
-    built=StateGraph(state_schema=ChatState)
-    built.add_node("call_model",call_model)
-    built.add_edge(START,"call_model")
-    built.add_edge("call_model",END)
-    graph=built.compile(checkpointer=checkpoint)
-    return graph
+    builder = StateGraph(ChatState, context_schema=AgentContext)   # ⚠️ 漏了它 context 被静默丢弃
+    builder.add_node("dispatch", dispatch)
+    builder.add_node("chat_model", chat_model)
+    builder.add_node("plan_model", plan_model)
+    builder.add_node("approval", approval)
+    builder.add_node("tools", ToolNode(ALL_TOOLS))
+    builder.add_node("after_tools", after_tools)
+    builder.add_node("fallback", fallback)
+
+    # —— 全图只允许这两条静态边，其余都是 Command ——
+    builder.add_edge(START, "dispatch")
+    builder.add_edge("tools", "after_tools")
+    return builder.compile(checkpointer=checkpoint)
 

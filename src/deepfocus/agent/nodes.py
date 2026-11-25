@@ -1,15 +1,40 @@
-from langchain_core.messages import SystemMessage
+import json
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from typing import Literal
+from langgraph.types import Command
+from langgraph.runtime import Runtime
+from deepfocus.agent.context import AgentContext
 from deepfocus.agent.llm import get_chat_model
-from deepfocus.agent.prompts import NO_RAG_PROMPT, RAG_PROMPT, SYSTEM_PROMPT
+from deepfocus.agent.prompts import NO_RAG_PROMPT, RAG_PROMPT, SYSTEM_PROMPT, AGENT_PROMPT
 from deepfocus.agent.state import ChatState
+from deepfocus.agent.tools import ALL_TOOLS
+from langgraph.graph import END
 
 
-def _build_system(state: ChatState) -> str:
+MAX_TOOL_ROUNDS = 4
+CITE_TOOLS = {"search_notes", "fetch_chunk_context"}  # 两级检索的块都要进引用列表（P2，2026-11-26）
+FALLBACK_TEXT = "这一轮我查得有点多，先把已经确认的部分给你；想让我换个方向再查，直接说。"  # 要能独立成话
+
+# ⭐ 聊天只挂只读工具（2026-11-26）：
+#   写/删工具里有 `interrupt`，而聊天接口还没有 resume 入口。用户一旦不理确认、继续发消息，
+#   挂起的 task 会被新的一轮顶掉 —— 历史里留下**没有 ToolMessage 的 tool_calls**，
+#   下一次真实模型调用直接 400（实测复现，见 PITFALLS #34）。所以写工具只在 plan 模式挂。
+READ_ONLY_TOOL_NAMES = {
+    "search_notes",
+    "fetch_chunk_context",
+    "get_study_stats",
+    "list_spaces",
+    "list_plans",
+}
+READ_TOOLS = [t for t in ALL_TOOLS if t.name in READ_ONLY_TOOL_NAMES]
+
+
+def _chat_system(state: ChatState, ctx: AgentContext) -> str:
+    if ctx.tool_mode:
+        return f"{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}"
     chunks = state.get("retrieved") or []
     if not chunks:
-        # 没有召回时也必须约束 —— 否则模型会把「笔记里没有的东西」当成通用知识长篇作答，
-        # 用户会误以为那是他自己的笔记内容
         return f"{SYSTEM_PROMPT}\n\n{NO_RAG_PROMPT}"
     context = "\n\n".join(
         f"[{i}] 《{c['source_name'].split('/')[-1]}》{c['heading']}\n{c['content']}"
@@ -17,7 +42,95 @@ def _build_system(state: ChatState) -> str:
     )
     return f"{SYSTEM_PROMPT}\n\n{RAG_PROMPT.format(context=context)}"
 
-async def call_model(state:ChatState)->dict:
-    msgs = [SystemMessage(content=_build_system(state)), *state["messages"]]
-    ai=await get_chat_model().ainvoke(msgs)
-    return {"messages":[ai]}
+def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model", "plan_model"]]:
+    ctx = runtime.context
+    if ctx is None or ctx.toolbox is None:
+        raise RuntimeError("AgentContext.toolbox 未注入：调用方漏传 context=")
+    reset = {"tool_rounds": 0, "cited_chunks": [], "revision_round": 0}
+    goto = "plan_model" if state.get("mode") == "plan" else "chat_model"
+    return Command(update=reset, goto=goto)
+
+async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: str) -> Command:
+    model = get_chat_model()
+    if runtime.context.tool_mode:
+        # 形状不变，只换工具集：chat 只读、plan 全量（原因见文件头 READ_TOOLS 的注释）
+        tools = ALL_TOOLS if state.get("mode") == "plan" else READ_TOOLS
+        model = model.bind_tools(tools)
+    ai = await model.ainvoke([SystemMessage(content=system), *state["messages"]])
+    return Command(update={"messages": [ai]}, goto="tools" if ai.tool_calls else END)
+
+
+async def chat_model(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools", "__end__"]]:
+    return await _model_step(state, runtime, _chat_system(state, runtime.context))
+
+
+async def plan_model(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools", "__end__"]]:
+    # P1 先复用同一套 prompt；P3 再写 PLAN_PROMPT（排计划的规矩很多，别现在混进来）
+    return await _model_step(state, runtime, _chat_system(state, runtime.context))
+
+def approval(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools"]]:
+    # 确认已经落在工具层（save_plan / delete_plan 各自 interrupt）。
+    # ⚠️ 这里再拦一次 = 用户被问两遍。要上收成"全图唯一中断点"时再改这里（AGENT.md D10）。
+    return Command(goto="tools")
+
+
+def _current_turn(messages: list) -> list:
+    """只取"本轮"的消息（最后一条 HumanMessage 之后）。
+
+    为什么要切：`state["messages"]` 是跨轮累积的（checkpoint 一直活着），而 `dispatch` 每轮都会把
+    `cited_chunks` 清零。如果拿全部 messages 去收引用，上一轮 ToolMessage 里的块会被重新捞回来 ——
+    实测第 2 轮 `cited = [11, 12]`（期望只有本轮那一块），前端就会显示上一轮的引用。
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], HumanMessage):
+            return messages[i + 1:]
+    return messages
+
+
+def _merge_cited(existing: list[dict], messages: list) -> list[dict]:
+    seen = {c["chunk_id"] for c in existing}
+    out = list(existing)
+    for msg in messages:
+        if not isinstance(msg, ToolMessage) or msg.name not in CITE_TOOLS:
+            continue
+        if not isinstance(msg.content, str):
+            continue
+        try:
+            body = json.loads(msg.content)
+        except json.JSONDecodeError:
+            continue
+        if body.get("status") != "ok":
+            continue
+        for c in body.get("chunks") or []:
+            cid = c.get("chunk_id")
+            if cid is None or cid in seen:
+                continue
+            seen.add(cid)
+            out.append({
+                "chunk_id": cid,
+                "source_name": c.get("source_name") or "",
+                "heading": c.get("heading") or "",
+                "score": round(float(c.get("score") or 0.0), 4),
+                "content": c.get("content") or "",
+                "backfilled": bool(c.get("backfilled")),
+            })
+    return out
+
+
+def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model", "plan_model", "fallback"]]:
+    rounds = state.get("tool_rounds", 0) + 1
+    before = state.get("cited_chunks") or []
+    cited = _merge_cited(before, _current_turn(state["messages"]))
+    update = {"tool_rounds": rounds, "cited_chunks": cited}
+    back = "plan_model" if state.get("mode") == "plan" else "chat_model"
+
+    if state["remaining_steps"] <= 2:          # 安全闸
+        return Command(update=update, goto="fallback")
+    if rounds >= MAX_TOOL_ROUNDS:              # 产品闸（4 轮）
+        return Command(update=update, goto="fallback")
+    if len(cited) > len(before):
+        runtime.stream_writer({"type": "sources", "items": cited})   # 引用先于正文到达
+    return Command(update=update, goto=back)
+
+def fallback(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["__end__"]]:
+    return Command(update={"messages": [AIMessage(content=FALLBACK_TEXT)]}, goto=END)

@@ -55,6 +55,9 @@ async def chat(
             elif kind == "stage":
                 yield {"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}
                 continue
+            elif kind == "approval":
+                yield {"type": "pending_approval", **data}
+                continue
             full+=data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
         yield {"type": "end"}
