@@ -64,16 +64,22 @@ class NotesTools(BaseTools):
 
         clipped_any = False
         items = []
-        for c in chunks[:top_k]:
+        picked = chunks[:top_k]
+        cites = await self._alloc_cites(len(picked))
+        for c, cite in zip(picked, cites):
             content, clipped = _clip(c["content"])
             clipped_any = clipped_any or clipped
             items.append(
                 {
                     "chunk_id": c["chunk_id"],
+                    "cite": cite,
+                    # ⭐ 编号直接写在正文开头（2026-11-26，实测）：光在字段里给 `cite: 3`，
+                    #    模型经常不照着写角标；把 `[3]` 放在它要引用的那段文字前面，
+                    #    它抄下来就是 [3] —— 和旧路径「prompt 里编号」同一个道理。
+                    "content": f"[{cite}] {content}",
                     "source_name": c["source_name"],
                     "heading": c.get("heading") or "",
                     "score": round(float(c.get("score") or 0.0), 4),
-                    "content": content,
                 }
             )
 
@@ -81,7 +87,8 @@ class NotesTools(BaseTools):
             count=len(items),
             chunks=items,
             truncated=clipped_any,
-            hint="片段像半句话、缺上文时，用 fetch_chunk_context 展开它再回答。",
+            hint="每段正文开头的 [n] 就是它的引用编号：回答里引用这一段，就在句末写同一个 [n]。"
+            "片段像半句话、缺上文时，用 fetch_chunk_context 展开它再回答。",
         )
         await self._trace("search_notes", args, result, started)
         return result
@@ -131,15 +138,18 @@ class NotesTools(BaseTools):
         else:
             clipped_any = False
             items = []
-            for s in picked:
+            cites = await self._alloc_cites(len(picked))
+            for s, cite in zip(picked, cites):
                 content, clipped = _clip(s["content"])
                 clipped_any = clipped_any or clipped
                 items.append(
                     {
                         "chunk_id": s["chunk_id"],
+                        "cite": cite,
+                        # 编号同 search_notes：写在正文开头，模型抄下来就是引用角标
+                        "content": f"[{cite}] {content}",
                         # ⭐ 这三个字段是给"引用展示"用的（2026-11-26，P2）：
                         #   前端按 source_name 显示文件名、按 backfilled 标「同节补充」。
-                        #   以前没往外放 → fetch 到的片段只能被模型读到，进不了 sources 列表。
                         "source_name": s.get("source_name") or hit["source_name"],
                         "heading": s.get("heading") or "",
                         # ⚠️ 必须是 0.0，不能是 None：前端 `round(c["score"], 2)` 遇到 None 会抛异常，
@@ -154,6 +164,7 @@ class NotesTools(BaseTools):
                 count=len(items),
                 chunks=items,
                 truncated=clipped_any,
+                hint="这些是「同节补充」的相邻段落；引用时同样写纯数字角标 [3]，数字取 cite 字段。",
             )
 
         await self._trace("fetch_chunk_context", args, result, started)

@@ -47,6 +47,10 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
     if ctx is None or ctx.toolbox is None:
         raise RuntimeError("AgentContext.toolbox 未注入：调用方漏传 context=")
     reset = {"tool_rounds": 0, "cited_chunks": [], "revision_round": 0}
+    # 引用编号也要每轮清零：上一轮的 [3] 不能和这一轮的 [3] 指向不同资料
+    reset_cites = getattr(ctx.toolbox, "reset_cites", None)
+    if callable(reset_cites):
+        reset_cites()
     goto = "plan_model" if state.get("mode") == "plan" else "chat_model"
     return Command(update=reset, goto=goto)
 
@@ -108,12 +112,16 @@ def _merge_cited(existing: list[dict], messages: list) -> list[dict]:
             seen.add(cid)
             out.append({
                 "chunk_id": cid,
+                # cite：模型正文里的 [n] 靠它对应到这条资料（工具分配的本轮唯一编号）
+                "cite": c.get("cite"),
                 "source_name": c.get("source_name") or "",
                 "heading": c.get("heading") or "",
                 "score": round(float(c.get("score") or 0.0), 4),
                 "content": c.get("content") or "",
                 "backfilled": bool(c.get("backfilled")),
             })
+    # 按 cite 排序：并发调工具时返回顺序不定，编号顺序才是模型看到/引用的顺序
+    out.sort(key=lambda x: (x.get("cite") is None, x.get("cite") or 0))
     return out
 
 

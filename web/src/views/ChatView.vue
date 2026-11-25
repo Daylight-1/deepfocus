@@ -181,11 +181,12 @@ function scheduleRender() {
 
 function bodyHtml(m) {
   renderTick.value; // 读一下，让模板依赖这个计时器；节流到点后靠它触发重算
-  const count = m.sources ? m.sources.length : 0;
+  const sources = m.sources || [];
   const cached = htmlCache.get(m);
-  if (cached && cached.content === m.content && cached.count === count) return cached.html;
-  const html = renderChatMarkdown(m.content || '', count);
-  htmlCache.set(m, { content: m.content, count, html });
+  // sources 也进缓存键：边流边到引用时，正文里的 [n] 要能重新解析成角标
+  if (cached && cached.content === m.content && cached.srcRef === m.sources) return cached.html;
+  const html = renderChatMarkdown(m.content || '', sources);
+  htmlCache.set(m, { content: m.content, srcRef: m.sources, html });
   return html;
 }
 
@@ -203,7 +204,10 @@ function onCiteClick(e) {
   const holder = btn.closest('.tbody');
   const mi = Number(holder && holder.dataset.mi);
   const msg = app.messages[mi];
-  const item = msg && msg.sources ? msg.sources[Number(btn.dataset.cite) - 1] : null;
+  if (!msg || !msg.sources) return;
+  // 优先用渲染时算好的下标（cite 精确匹配）；老消息没有 idx 才退回"第 n 条"
+  const idx = btn.dataset.idx != null ? Number(btn.dataset.idx) : Number(btn.dataset.cite) - 1;
+  const item = msg.sources[idx];
   if (!item) return;
   openCitePop(item, btn);
 }
@@ -259,7 +263,8 @@ function snippetOf(item) {
 function cleanSnippet(item) {
   const raw = snippetOf(item);
   if (!raw) return '';
-  let text = String(raw).trim();
+  // 工具在正文开头插了引用编号（[3] xxx），浮层里不需要显示它
+  let text = String(raw).trim().replace(/^\[\d+\]\s*/, '');
   const heads = String((item && item.heading) || '')
     .split('>')
     .map(function (s) { return s.trim(); })

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -87,7 +88,7 @@ async def trace_tool_call(
 
 
 class BaseTools:
-    """分类工具的基类：持有请求级依赖，提供 `_trace`。"""
+    """分类工具的基类：持有请求级依赖，提供 `_trace` 与「引用编号」。"""
 
     def __init__(
         self,
@@ -98,6 +99,26 @@ class BaseTools:
         self._db = db
         self._user_id = user_id
         self._telemetry = telemetry
+        # ⭐ 本轮引用编号（2026-11-26）：模型要在正文里写 [n] 角标，就必须先有编号可抄。
+        # 旧路径是代码把 `[i] 《文件》` 拼进 prompt，所以模型自然会写 [i]；
+        # agent 模式下工具返回 JSON，没有编号，模型只能写"文件名+章节"，前端角标全失效。
+        # 这里在 toolbox 上维护一个请求内自增计数：同一轮里 search/fetch 拿到的块编号连续且不重复。
+        # 并发安全：ToolNode 会用 gather 同时跑多个工具，必须加锁，否则两批块会抢到同一个号。
+        self._cite = 0
+        self._cite_lock = asyncio.Lock()
+
+    async def _alloc_cites(self, count: int) -> list[int]:
+        """一次分配 `count` 个连续编号（1-based）。"""
+        if count <= 0:
+            return []
+        async with self._cite_lock:
+            start = self._cite + 1
+            self._cite += count
+            return list(range(start, self._cite + 1))
+
+    def reset_cites(self) -> None:
+        """每轮开始时清零（由 `dispatch` 调）——上一轮的 [3] 不能和这一轮的 [3] 撞。"""
+        self._cite = 0
 
     async def _trace(self, tool: str, args: dict, result: dict, started: float) -> None:
         await trace_tool_call(self._telemetry, tool, args, result, started)

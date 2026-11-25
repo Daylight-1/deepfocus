@@ -42,6 +42,10 @@ async def chat(
                 sources_payload = [
                     {
                         "chunk_id": c["chunk_id"],
+                        # ⭐ cite 必须带上：正文里的 [n] 靠它对应到这条资料。
+                        #    agent 模式下编号是工具按"本轮第几个命中"给的，不能靠数组下标猜
+                        #    （并发调工具时收集顺序会乱、展开块还会插在中间）。
+                        "cite": c.get("cite"),
                         "source_name": c["source_name"],
                         "heading": c["heading"],
                         "score": round(c["score"], 2),

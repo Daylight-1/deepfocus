@@ -33,8 +33,8 @@ class FakeToolBox:
         return {
             "status": "ok",
             "count": 1,
-            "chunks": [{"chunk_id": cid, "source_name": f"note{cid}.md", "heading": "h",
-                        "score": 0.9, "content": "正文"}],
+            "chunks": [{"chunk_id": cid, "cite": cid - 10, "source_name": f"note{cid}.md",
+                        "heading": "h", "score": 0.9, "content": "正文"}],
         }
 
     async def fetch_chunk_context(self, chunk_id, window=1):
@@ -43,7 +43,7 @@ class FakeToolBox:
             "status": "ok",
             "chunk_id": chunk_id,
             "count": 1,
-            "chunks": [{"chunk_id": 99, "source_name": "note99.md", "heading": "h",
+            "chunks": [{"chunk_id": 99, "cite": 9, "source_name": "note99.md", "heading": "h",
                         "score": 0.0, "backfilled": True, "content": "相邻段落"}],
         }
 
@@ -117,6 +117,7 @@ async def test_fetch_chunk_context_also_counts_as_citation():
     assert cited[0]["source_name"] == "note99.md", f"缺文件名前端就没法显示卡片：{cited[0]}"
     assert cited[0]["score"] == 0.0, "展开块必须是 0.0，None 会让前端 round() 打断流"
     assert cited[0]["backfilled"] is True, "缺这个前端不会标「同节补充」"
+    assert cited[0]["cite"] == 9, "cite 必须透传到 cited_chunks，正文里的 [9] 才点得开"
 
 
 async def test_chat_binds_readonly_plan_binds_all():
