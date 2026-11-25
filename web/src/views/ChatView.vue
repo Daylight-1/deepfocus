@@ -315,6 +315,12 @@ async function send() {
         } else if (ev.type === 'stage') {
           // 只在系统降级时推（检索挂了），正常检索不推 —— 所以要显示成一句说明
           app.messages[aiIndex].notice = ev.message;
+        } else if (ev.type === 'pending_approval') {
+          // 这轮要用户点头才能继续（写/删计划）。确认入口是 P3 的事，
+          // 但至少不能让人看到一条空白回答：把问题摆出来，并说清现在点不了。
+          app.messages[aiIndex].notice =
+            (ev.question || '这轮操作需要你确认后才能继续') + '（确认入口还没上线，暂时存不了/删不了计划）';
+          app.messages[aiIndex].streaming = false;
         } else if (ev.type === 'title') {
           const c = convList.value.find((x) => x.id === ev.conversation_id);
           if (c) c.title = ev.title;

@@ -50,6 +50,20 @@ export const docsApi = {
   },
 };
 
+/* 计划（docs/API.md §2.5，v3.22）：用户直接读写，不经过模型。
+ * ⚠️ §2.2/§2.3 的 generate / confirm 是 AI 生成那条路（SSE + 中断确认），
+ * 后端还没落地（P3），这里先不封装，避免前端接一个 404。
+ */
+export const plansApi = {
+  list: (limit = 20) => request(`/plans?limit=${limit}`),
+  /* 没有生效计划时后端返回 plan_id=null（不是 404），见 API.md §2.4 */
+  current: () => request('/plans/current'),
+  /* 幂等：同一 week_start 已有生效计划时旧版转 superseded，不会堆出两份 */
+  create: (payload) => request('/plans', { method: 'POST', body: payload }),
+  update: (planId, payload) => request(`/plans/${planId}`, { method: 'PATCH', body: payload }),
+  remove: (planId) => request(`/plans/${planId}`, { method: 'DELETE' }),
+};
+
 /* 运维：检索层指标快照
  * hours 上限 720（30 天）—— 后端 Query(ge=1, le=720) 会拦，前端也保持一致，
  * 免得用户选了 90 天却拿到 422 说不清原因。
