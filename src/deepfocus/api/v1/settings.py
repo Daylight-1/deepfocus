@@ -45,15 +45,13 @@ async def save_llm_setting(
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    """保存自己的模型 Key / base_url / model / 推理等级。"""
+    """保存自己的模型 Key / base_url / model / 启用模型列表。"""
     return await user_setting_service.save_llm(
         db,
         user_id,
         api_key=payload.api_key,
         base_url=payload.base_url,
         model=payload.model,
-        thinking_level=payload.thinking_level,
-        thinking_enabled=payload.thinking_enabled,
         enabled_models=payload.enabled_models,
         model_group=payload.model_group,
     )

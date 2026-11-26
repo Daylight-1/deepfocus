@@ -29,12 +29,6 @@ class LlmSettingIn(BaseModel):
     api_key: str | None = Field(default=None, max_length=255, description="留空表示不改；清空请用 DELETE")
     base_url: str | None = Field(default=None, max_length=255)
     model: str | None = Field(default=None, max_length=80)
-    thinking_level: Literal["off", "low", "medium", "high"] | None = Field(
-        default=None, description="推理档位（聊天框里选）"
-    )
-    thinking_enabled: bool | None = Field(
-        default=None, description="是否允许选推理等级（设置页开关）"
-    )
     enabled_models: list[str] | None = Field(
         default=None, description="勾选启用的模型 id（聊天框菜单就列这些）"
     )
@@ -51,8 +45,6 @@ class LlmSettingOut(BaseModel):
     api_key_mask: str | None = None
     base_url: str | None = None
     model: str | None = None
-    thinking_level: str = "medium"
-    thinking_enabled: bool = True
     enabled_models: list[str] = []
     model_group: str | None = None
     warning: str | None = None

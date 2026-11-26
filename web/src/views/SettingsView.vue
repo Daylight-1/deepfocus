@@ -19,7 +19,6 @@ let toastTimer = null;
 const form = ref({ api_key: '', base_url: '', model: '', model_group: '' });
 const picked = ref([]);        // 勾选中的（未确认）
 const modelSearch = ref('');   // 可用模型列表的搜索
-const thinkEnabled = ref(true);
 const clearing = ref(false);
 const creatingSpace = ref(false);
 
@@ -48,7 +47,6 @@ async function load() {
     llm.value = cfg;
     form.value.base_url = cfg.base_url || '';
     form.value.model = cfg.model || '';
-    thinkEnabled.value = cfg.thinking_enabled !== false;
     enabled.value = cfg.enabled_models || [];
     picked.value = [...enabled.value];
     form.value.model_group = cfg.model_group || '';
@@ -145,17 +143,6 @@ async function confirmModels() {
   }
 }
 
-async function toggleThinking() {
-  thinkEnabled.value = !thinkEnabled.value;
-  try {
-    llm.value = await settingsApi.saveLlm({ thinking_enabled: thinkEnabled.value });
-    flash(thinkEnabled.value ? '已开启推理（档位在聊天框里选）' : '已关闭推理');
-  } catch (e) {
-    thinkEnabled.value = !thinkEnabled.value;
-    error.value = e.message || '保存失败';
-  }
-}
-
 async function clearKey() {
   clearing.value = true;
   error.value = '';
@@ -228,14 +215,7 @@ onMounted(load);
           <span>Base URL</span>
           <input v-model="form.base_url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
         </label>
-        <label class="set-field">
-          <span>推理（思考过程）</span>
-          <button class="switch" :class="{ on: thinkEnabled }" @click="toggleThinking">
-            <i></i>
-          </button>
-        </label>
       </div>
-      <p class="set-tip">开启后，具体档位（off / low / medium / high）在聊天输入框里选。</p>
 
       <label class="set-field">
         <span>分组标签（可空，例如「阿里」）</span>

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, String, Text, func
+from sqlalchemy import BigInteger, DateTime, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,11 +25,6 @@ class UserSetting(Base):
     llm_api_key: Mapped[str | None] = mapped_column(Text, comment="加密后的模型 API Key（可空）")
     llm_base_url: Mapped[str | None] = mapped_column(String(255), comment="自定义 base_url（可空）")
     llm_model: Mapped[str | None] = mapped_column(String(80), comment="自定义模型名（可空）")
-    thinking_enabled: Mapped[bool] = mapped_column(
-        Boolean,
-        server_default="true",
-        comment="是否允许选推理等级（设置页开关；档位在聊天框选）",
-    )
     model_group: Mapped[str | None] = mapped_column(
         String(40), comment="这批模型的标签（如「阿里」），聊天框里按它分组显示"
     )
@@ -37,11 +32,6 @@ class UserSetting(Base):
         JSONB,
         server_default='[]',
         comment="用户勾选启用的模型 id 列表（来自 Key 的可用模型）",
-    )
-    thinking_level: Mapped[str] = mapped_column(
-        String(10),
-        server_default="medium",
-        comment="思考强度：off / low / medium / high（聊天页可改）",
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), comment="更新时间"

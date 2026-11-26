@@ -17,8 +17,6 @@ async def upsert(
     llm_api_key: str | None = None,
     llm_base_url: str | None = None,
     llm_model: str | None = None,
-    thinking_level: str | None = None,
-    thinking_enabled: bool | None = None,
     enabled_models: list[str] | None = None,
     model_group: str | None = None,
 ) -> UserSetting:
@@ -29,8 +27,6 @@ async def upsert(
             llm_api_key=llm_api_key,
             llm_base_url=llm_base_url,
             llm_model=llm_model,
-            thinking_level=thinking_level or "medium",
-            thinking_enabled=True if thinking_enabled is None else thinking_enabled,
             enabled_models=enabled_models or [],
             model_group=model_group,
         )
@@ -42,10 +38,6 @@ async def upsert(
             row.llm_base_url = llm_base_url
         if llm_model is not None:
             row.llm_model = llm_model
-        if thinking_level is not None:
-            row.thinking_level = thinking_level
-        if thinking_enabled is not None:
-            row.thinking_enabled = thinking_enabled
         if enabled_models is not None:
             row.enabled_models = enabled_models
         if model_group is not None:
@@ -62,5 +54,4 @@ async def clear_llm(db: AsyncSession, user_id: int) -> None:
     row.llm_api_key = None
     row.llm_base_url = None
     row.llm_model = None
-    # thinking_level 不清：那是偏好，不是密钥
     await db.flush()

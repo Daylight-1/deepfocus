@@ -3,12 +3,18 @@
 > **给未来的自己看，也给面试官看。**
 >
 > 每条决策都说清“为什么”，不写“就是这么规定”。
+>
+> **最近更新：2026-11-26**（Agent 阶段落地后整体核对；检索已进图、工具 10 个、
+> 空间成为记忆边界、BYOK 上线）。**当前实施状态与已知缺口以 §11.4 为准。**
 
 ---
 
 ## 1. 一句话架构
 
 > **一个 Python 进程里的分层应用：接口层薄、业务层管事务、Agent 层只管图，长任务用 SSE 边跑边推。**
+>
+> **2026-11-26 起**：检索不再是"回答前必跑的固定流程"，而是模型自己决定要不要调的工具
+> （`RAG_PREPASS=0` 默认，旧链路留作对照组）。这条改动改变了 §4.2 的调用链形状，见 §4.2 / ADR-012。
 
 ---
 
@@ -22,19 +28,28 @@ E:\DeepFocus\
 ├── alembic.ini
 ├── Makefile                          常用命令（dev / migrate / test）
 ├── docs\
-│   ├── API.md                        ⭐ 接口契约 v3.22
+│   ├── API.md                        ⭐ 接口契约 v3.23
 │   ├── ARCH.md                       本文件（ADR 都写在 §9）
-│   └── RAG_CHUNKING.md               切分策略：token 基准 / 合并规则 / 超长降级
+│   ├── AGENT.md                      ⭐ Agent 阶段设计 + 施工依据 + 实施缺口（§1~§13）
+│   ├── RAG_CHUNKING.md               切分策略：token 基准 / 合并规则 / 超长降级
+│   └── RAG_EVAL.md                   评测方法论（为什么"找到"≠"够用"）
+├── eval\                             ⭐ 评测产物（数据集 / 基线 / 结果）
+│   ├── rag\                          73 条标注集 + baseline.json + runs/reports
+│   └── （agent\ 未建：P5 评测尚未开始）
 ├── scripts\                          ⭐ 离线脚本（不走 HTTP，不进服务进程）
 │   ├── _common.py                    脚本共用工具（语料目录解析）
-│   ├── precheck\                     loader / 多格式 / splitter / embedding / tokenizer 校准
+│   ├── metrics.py / set_password.py  运维指标 / 改密码（交互式不回显）
+│   ├── precheck\                     loader / 多格式 / splitter / embedding / tokenizer / ⭐ check_graph_shape
 │   ├── ingest\                       ingest_notes.py / backfill_documents.py
-│   └── eval\                         check_retrieval.py / audit_answers.py / format_eval_cases.py
+│   └── eval\                         check_retrieval.py / run_all.py / ragas_eval.py / audit_answers.py / in_domain_judge.py
 ├── src\deepfocus\                    ⭐ src-layout
 │   ├── main.py                       FastAPI 入口
 │   │   （worker.py 未建：后台任务入口，等上传转异步时再加）
 │   ├── core\
 │   │   ├── config.py                 配置（pydantic-settings，启动即校验）
+│   │   ├── crypto.py                 ⭐ Fernet 密文（BYOK 的 Key，密钥由 JWT_SECRET 派生）
+│   │   ├── security.py               密码哈希（scrypt）+ JWT 签发/验签
+│   │   ├── contracts.py              跨层共享的枚举/常量（避免 services↔schemas 反向依赖）
 │   │   ├── logging.py                结构化日志 + request_id 注入
 │   │   ├── exceptions.py             DomainError 家族
 │   │   └── middleware.py             Request-ID / 异常映射 / CORS
@@ -42,63 +57,89 @@ E:\DeepFocus\
 │   │   ├── router.py                 汇总子路由挂到 /api/v1
 │   │   └── v1\
 │   │       ├── health.py             /health 探活
+│   │       ├── auth.py               登录 / 注册（JWT）
 │   │       ├── checkins.py           打卡 + 热力图
-│   │       ├── spaces.py             空间 CRUD + 对话列表
-│   │       ├── conversations.py      消息存取 + 聊天 SSE
-│   │       └── documents.py          ⭐ 资料库列表 + 上传
-│   ├── schemas\                      API 契约模型（Pydantic）
-│   │   ├── checkin.py
-│   │   ├── space.py
-│   │   ├── conversation.py           含消息
-│   │   └── document.py               ⭐ 资料库列表 / 上传返回
+│   │       ├── spaces.py             空间 CRUD + 科目 + 对话列表 + 空间内资料/笔记
+│   │       ├── conversations.py      消息存取 + 聊天 SSE + ⭐ 确认卡（pending / resume）
+│   │       ├── documents.py          资料详情 + 删除
+│   │       ├── plans.py              计划 CRUD（用户直接读写，不经过模型）
+│   │       ├── memories.py           记忆页（改 / 删）
+│   │       ├── settings.py           账号 / BYOK / 可用模型
+│   │       └── admin.py              运维指标
+│   ├── schemas\                      API 契约模型（Pydantic，⭐ 路由文件里不许再写 class）
+│   │   ├── checkin.py / space.py / conversation.py / document.py
+│   │   ├── plan.py / subject.py / memory.py
+│   │   ├── setting.py                LlmSettingOut / AvailableModelsOut
+│   │   └── user.py
 │   ├── services\                     ⭐ 业务编排 + 事务边界
-│   │   ├── checkin_service.py
-│   │   ├── space_service.py
-│   │   ├── conversation_service.py   对话 + 消息，含二级归属校验
-│   │   ├── document_service.py       ⭐ 上传：校验 → 落临时文件 → 解析 → ingest_text
-│   │   └── rag\                      ⭐ RAG 入库四段，每段都是原子函数
+│   │   ├── checkin_service.py / space_service.py / subject_service.py
+│   │   ├── conversation_service.py   对话 + 消息 + ⭐ 图的两条入口（chat_stream / resume_stream）
+│   │   ├── plan_service.py           计划 CRUD（和工具层共用 repositories/plan_repo.py）
+│   │   ├── document_service.py       上传：校验 → 临时文件 → 解析 → ingest_text
+│   │   ├── user_service.py / user_setting_service.py    鉴权 / BYOK 与模型配置
+│   │   ├── metrics_service.py        运维指标聚合
+│   │   ├── agent\                    ⭐ 工具的**实现**（agent/ 只放 schema 合同）
+│   │   │   ├── tool_trace.py         每次工具调用写一条 df_trace(kind='tool')
+│   │   │   └── toolbox\              base（session 工厂 / cite 分配 / 留痕）+ notes / study / plan / memory
+│   │   ├── memory\                   ⭐ 独立记忆层（M1）
+│   │   │   ├── schema.py             三层作用域：global / space / session
+│   │   │   ├── write.py              写入 + 去重合并
+│   │   │   ├── inject.py             编成 memory_block 注入 system prompt
+│   │   │   └── manage.py             记忆页的读 / 改 / 删
+│   │   └── rag\                      ⭐ RAG：入库四段 + 检索三段，每段都是原子函数
 │   │       ├── __init__.py           包级出口（也是唯一入口）
 │   │       ├── formats.py            后缀常量（md / office / slide）
 │   │       ├── loader.py             ① 文件 → markdown 文本（markitdown）
 │   │       ├── splitter.py           ② 按标题切，token 基准
 │   │       ├── embedding.py          ③ 批量向量化（10 条/批，并发 5，重试 3）
 │   │       ├── store.py              ④ 写 df_document_chunk + df_document（同事务）
-│   │       └── pipeline.py           编排：ingest_text / NotesIngestor
+│   │       ├── pipeline.py           编排：ingest_text / NotesIngestor
+│   │       ├── rewrite.py            查询改写（旧路径 & 检索工具共用）
+│   │       ├── retrieval.py          召回 + 阈值 + 按节回填（space_id 过滤）
+│   │       └── rerank.py             qwen3.7-text-rerank 精排
 │   ├── repositories\                 数据访问（单表 CRUD，不 commit）
-│   │   ├── checkin_repo.py
-│   │   ├── space_repo.py
+│   │   ├── checkin_repo.py / space_repo.py / subject_repo.py
 │   │   ├── conversation_repo.py      含 get_with_owner：JOIN space 校验归属
-│   │   ├── message_repo.py
+│   │   ├── message_repo.py / plan_repo.py / memory_repo.py
+│   │   ├── user_repo.py / user_setting_repo.py
+│   │   ├── trace_repo.py             把 kind='rag' 聚合成运维指标（⚠️ 尚无 tool 维度）
 │   │   ├── document_repo.py          ⭐ df_document（含 upsert：ON CONFLICT DO UPDATE）
 │   │   └── document_chunk_repo.py    ⭐ df_document_chunk
-│   ├── models\                       ORM
+│   ├── models\                       ORM（12 张业务表，全部 df_ 前缀）
 │   │   ├── base.py                   ⭐ DeclarativeBase + 约束命名约定
-│   │   ├── space.py                  df_space（v3 新增）
-│   │   ├── conversation.py           df_conversation（v3 新增）
-│   │   ├── message.py                df_message（v3 新增）
-│   │   ├── study_record.py           df_study_record（打卡）
-│   │   ├── trace.py                  df_trace（⭐ 评估口子：RAG 召回 / 工具调用）
-│   │   ├── document.py               ⭐ df_document（文档表 11 列，含 raw_text）
+│   │   ├── user.py / user_setting.py 账号 / BYOK 与模型设置
+│   │   ├── space.py / subject.py     空间 / 科目（打卡按科目而不是空间名）
+│   │   ├── conversation.py / message.py / study_record.py / plan.py
+│   │   ├── memory.py                 ⭐ df_memory（三层作用域）
+│   │   ├── trace.py                  df_trace（rag / tool / chat 三类）
+│   │   ├── document.py               ⭐ df_document（文档表，含 raw_text）
 │   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
 │   ├── agent\                        ⭐ 图，不懂 HTTP / DB
-│   │   ├── state.py                  TypedDict
-│   │   ├── nodes.py                  analyze / draft / save
-│   │   ├── prompts.py
-│   │   ├── graph.py                  编译 + 对外两个函数
-│   │   └── runtime.py                checkpointer / store 生命周期
+│   │   ├── state.py                  ChatState（messages + mode/retrieved/tool_rounds/cited_chunks/revision_round/remaining_steps）
+│   │   ├── nodes.py                  dispatch / chat_model / plan_model / approval / after_tools / fallback
+│   │   ├── prompts.py                SYSTEM / RAG / NO_RAG / ⭐ AGENT_PROMPT
+│   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
+│   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
+│   │   ├── graph.py                  ⭐ 编译：7 节点、只有 2 条静态边，其余全走 Command
+│   │   ├── runtime.py                checkpointer 生命周期
+│   │   └── tools\                    ⭐ 10 个工具的 schema 合同（本包不许 import sqlalchemy）
+│   │       ├── notes.py              search_notes / fetch_chunk_context
+│   │       ├── study.py              get_study_stats / list_spaces
+│   │       ├── plan.py               save_plan / list_plans / delete_plan（改删都 interrupt）
+│   │       └── memory.py             remember_space / remember_global / recall_memory
 │   └── deps.py                       FastAPI Depends 集合
-├── migrations\                       Alembic 版本
+├── migrations\                       Alembic 版本（当前单头 d1e2f3a4b5c6）
 ├── tests\
-│   ├── unit\                         纯函数、节点、schema
-│   ├── integration\                  跑真 PG 的 repo / service
+│   ├── unit\                         12 个文件 / 79 条：图层 + 工具层 + 评测判分
+│   ├── integration\                  跑真 PG 的 repo / service（⚠️ 尚空）
 │   └── conftest.py
 └── web\                              ⭐ 前端 Vue3 + Vite
     └── src\
-        ├── api\                      http.js（统一错误格式 + FormData）/ index.js
+        ├── api\                      http.js（统一错误格式 + FormData）/ index.js（SSE）
         ├── lib\                      ⭐ markdown.js（marked → DOMPurify 清洗）
-        ├── views\                    Today / Chat / Plan / Stats / Bank / Docs
-        ├── components\               Icon / Modal / DocReader（资料阅读视图）
-        └── styles\                   app.css（13 屏主题化）/ markdown.css（正文排版）
+        ├── views\                    Today / Chat / Plan / Stats / Bank / Docs / Memory / Ops / Settings / Profile / Login
+        ├── components\               Icon / Modal / SideNav / DocReader（资料阅读视图）
+        └── styles\                   app.css（主题化）/ markdown.css（正文排版）
 ```
 
 ---
@@ -123,9 +164,22 @@ repositories   agent   (图)
 | **services** | ⭐ **编排多个 repo + 调 agent + 事务边界** | ❌ 不碰 `Request`、不拼 JSON |
 | **repositories** | **单表查询/写入，返回领域对象** | ❌ 不 `commit`、不做业务判断 |
 | **models** | **表结构映射** | ❌ 不出现在 `api` 的返回里 |
-| ⭐ **agent** | **图的构建与执行** | ❌ 不 import `fastapi`、不碰 DB session |
+| ⭐ **agent** | **图的构建与执行；`agent/tools/` 只放工具 schema 合同** | ❌ 不 import `fastapi`、不碰 DB session、**不 import `sqlalchemy`** |
 
 **⭐⭐ 核心规矩：**`agent/` 必须能脱离 FastAPI 单独跑** —— 这样它可单测、可搬到 `worker.py`、可换框架。**
+
+### 3.1 ⭐ 工具为什么"两层"（2026-11-26 补充）
+
+工具全都要查库，但 `agent/` 又不许碰 DB。解法是把**合同**和**实现**拆开：
+
+| 位置 | 放什么 | 约束 |
+|---|---|---|
+| `agent/tools/*.py` | `@tool` 函数：参数 schema + docstring（**这是模型看到的菜单**）+ 一行转发 | 不许 import `sqlalchemy`；`user_id`/`thread_id` 绝不进签名 |
+| `services/agent/toolbox/*.py` | 真正的实现：开 session、调 repo/service、写 `df_trace` | 由 `AgentContext.toolbox` 注入到 `runtime.context` |
+
+- 身份从 `runtime.context` 取，**模型伪造不了**（对照 11-24 删掉的 `X-User-Id` 后门）。
+- 工具箱改成**每次工具调用自开一个 session**（持 `session_factory`）：`ToolNode` 用 `asyncio.gather` 并发跑同批工具，共用请求级 `AsyncSession` 会报 `concurrent operations are not permitted`（真机 2/3 工具 degraded）。
+- 引用编号 `cite` 也由工具箱按轮分配（`asyncio.Lock` 防并发抢号），**不靠模型自己数**。
 
 ---
 
@@ -142,46 +196,62 @@ HTTP → middleware(分配 request_id)
      → 返回 201
 ```
 
-### 4.2 ⭐ SSE 接口（`POST /plans/generate`）
+### 4.2 ⭐ SSE 接口（`POST /conversations/{id}/messages`）
+
+> ⚠️ **2026-11-26 更正**：本节原来写的是 `POST /plans/generate`，**那个接口没有实现**（计划生成改道到聊天内确认卡，见 §4.3）。
 
 ```
-HTTP → middleware
-     → api/v1/plans.py         返回 StreamingResponse
+HTTP → middleware(分配 request_id)
+     → api/v1/conversations.py     返回 StreamingResponse
          ↓
-     services/plan_service.generate(user_id, conversation_id, week_start)
-         ↓ 读最近 7 天打卡（repo）
-         ↓ 调 agent.run_generate(...)
-             ↓
-         agent/graph.py  →  graph.astream_events(...)
-             ↓  逐个 yield 事件
-         plan_service 转成 SSE 事件（stage / pending_approval / approved）
+     services/conversation_service.chat_stream(conversation_id, user_id, content)
+         ↓ 取 space_id / 记忆块 / 用户 BYOK 模型 → 组装 AgentContext
+         ↓
+         runtime.graph.astream(inputs, config, context=ctx,
+                               stream_mode=["messages","custom","updates"])
+             ↓  models  → token 增量
+             ↓  custom  → sources（工具箱在 after_tools 里通过 stream_writer 推）
+             ↓  updates → __interrupt__（工具层 interrupt 冒上来的）
+         ↓ 逐事件翻成 SSE（title / sources / delta / stage / pending_approval / end）
          ↓
      SSE 推给前端 → 最后推 end
 ```
 
-**⭐⭐ 关键：Agent 的 `interrupt` 不直接暴露给前端。`agent/graph.py` 把 `__interrupt__` 翻译成契约里的 `pending_approval` 事件。**
+**⭐⭐ 关键：前端不知道 LangGraph 的存在。**`conversation_service._stream_graph()` 是 chat 与 resume **共用的唯一翻译层**，
+`__interrupt__` → `pending_approval`，`custom{"type":"sources"}` → `sources`，AIMessageChunk 的正文 → `delta`。
+> ⚠️ 2026-11-27：`reasoning` 这一路已删（生成模型不再产出 `reasoning_content`，见 ADR-014 第 3 条）。
 
-**⭐ 好处：前端不知道 LangGraph 的存在；以后换框架，只改 `agent/graph.py`。**
+**⭐ 两条流式通道的契约完全一样**：前端 `send` 和 `resume` 走同一个事件处理入口（`ChatView` 里唯一的"事件 → 消息对象"函数），
+所以"确认后继续"和"正常提问"在 UI 上不会有第二种渲染路径。
 
-### 4.3 ⭐ 中断怎么落到 HTTP 上
+### 4.3 ⭐ 中断怎么落到 HTTP 上（工具层中断 + 确认卡）
+
+> ⚠️ **2026-11-26 重写**。旧版写的是 `POST /plans/confirm {thread_id, action, feedback}` 三态，**未实现**。
+> 现在确认点落在**工具层**（`save_plan` / `delete_plan` 各自 `interrupt`），`approval` 节点空放行（D10：暂不上收）。
 
 ```
-POST /plans/generate
-   agent 跑到 interrupt → 状态存进 PostgresSaver（thread_id）
-   → graph 返回 __interrupt__
-   → 翻译成 {"type":"pending_approval","thread_id":"..."}
-   → 推给前端，流结束
+POST /conversations/{id}/messages
+   模型决定调 save_plan
+   → 工具内部 interrupt(...) → 图停在 checkpoint（thread_id = conversation_id）
+   → _stream_graph 收到 __interrupt__ → SSE {"type":"pending_approval", ...}
+   → 流结束；前端渲染确认卡
 
-POST /plans/confirm {thread_id, action, feedback}
-   → graph.astream_events(Command(resume=...), config={thread_id})
-   → 要么 approved（保存完），要么又一次 pending_approval（又改了）
+POST /conversations/{id}/resume  {decision: "approve"|"reject", message?}
+   → Command(resume=payload) 重新进图（⚠️ 必须重新传 context，中断不保存上下文）
+   → approve：落库 → 模型继续 → 正文流
+   → reject ：返回 denied + USER_CANCELLED，理由进 error.message → 模型据此重排
 ```
 
-**⭐ `thread_id` 语义（2026-11-15 修正，见 ADR-007）：**
-- **一个 conversation = 一个 thread**（`thread_id = str(conversation_id)`），不是"一次计划生成一个 thread"
-- **Plan 是 mode 不是 thread**：计划走同一张 StateGraph，`state.mode = "plan"`，条件路由到 plan 链
-- confirm 时前端带回的是**同一个 conversation 的 thread_id**（它本来就属于这个对话）
-- ⚠️ **禁止**：Plan 做成第二张图却共用 conversation 的 thread_id —— 两张 state 结构不同的图写同一 thread，channel 互相覆盖，状态错乱
+- ⭐ **刷新页面要能"重新看见"确认卡**：`GET /conversations/{id}/pending` 从 checkpoint 里把挂起的中断捞回来
+  （中断时没有正文产出，消息列表里根本没有它）。
+- ⭐ **新消息进来先收尾**：`_settle_pending()` 用 `reject` 把悬挂的中断结掉，
+  否则历史里留下孤立 `tool_calls` → 下一次模型调用直接 400。
+- **`thread_id` 语义（ADR-007）不变**：一个 conversation = 一个 thread（`thread_id = str(conversation_id)`）。
+- ⚠️ **两处已知缺口**（详见 §11.4）：
+  1. `resume` **只有 approve / reject，没有 `edit`** —— 用户不能"改两个参数再放行"，只能 reject 让模型重排；
+  2. `state.mode` 目前**硬编码 `"chat"`**，`dispatch` 的 plan 分支、`plan_model`、`approval` 三个节点实际不可达 ——
+     "计划模式"是设计里的形状，运行时还没接上。
+- ⚠️ **禁止**：Plan 做成第二张图却共用 conversation 的 thread_id —— 两张 state 结构不同的图写同一 thread，channel 互相覆盖，状态错乱。
 
 ---
 
@@ -326,20 +396,27 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | `RAG_SECTION_EXPAND_TOTAL` | 4 | 回填总条数上限 |
 | `RAG_SECTION_EXPAND_PER_HIT` | 3 | 单条命中最多回填几个 |
 | `RAG_SECTION_EXPAND_WINDOW` | **2** | `chunk_index ± window` 兜底半径。**2 是纯收益**：连贯性 51.8%→58.7%，AllHit 不变，字符 +12.5%。3 才多救 1 条但多花 7% 字符（2026-11-23 从 1 调到 2） |
+| ⭐ `RAG_PREPASS` | **0** | **链路开关**：`0` = agent 自主调工具（默认，ADR-012）；`1` = 旧"回答前必查"管线，留作对照组。切它等于换链路，**指标不可比** |
 
 > 判分模型相关见 §11 生成层：`JUDGE_MODEL`（默认回退 `LLM_MODEL`）、`JUDGE_TEMPERATURE`。
 
 ---
 
-## 8. 测试策略（第一阶段只做前两层）
+## 8. 测试策略（2026-11-26 补充现状）
 
-| 层 | 测什么 | 要不要 DB |
-|---|---|---|
-| ⭐ **unit** | **schema 校验、agent 节点函数（mock 模型）、SSE 事件构造** | ❌ 不要 |
-| **integration** | **repo 的 SQL、service 的事务** | ✅ 要（测试库） |
-| **e2e** | **整条 HTTP** | ✅ 要 |
+| 层 | 测什么 | 要不要 DB | 现状 |
+|---|---|---|---|
+| ⭐ **unit** | **schema 校验、agent 节点函数（mock 模型）、工具层、SSE 事件构造** | ❌ 不要 | ✅ **12 个文件 / 79 条**（`tests/unit/`） |
+| **integration** | **repo 的 SQL、service 的事务** | ✅ 要（测试库） | ⬜ **一条没有** |
+| **e2e** | **整条 HTTP** | ✅ 要 | ⬜ 没有（靠 `scripts/eval/audit_answers.py` 打真服务代替） |
 
-**⭐ 第一阶段只写 `unit`**，把 `agent/nodes.py` 的纯逻辑测住 —— 这层最容易改坏，也最好测。
+**⭐ 现状**：业务/接口层测试是空的，79 条里绝大部分是评测判分逻辑与 agent 图层/工具层。
+补 integration 的前提是测试库（`deepfocus-pg` 之外再起一个），这条一直押后。
+
+**⭐ 另外两条门禁（手动，不自动）**：
+- `scripts/precheck/check_graph_shape.py` —— 图形状 16 条 langgraph 语义断言（**升级 langgraph 前先跑**）
+- `scripts/eval/run_all.py` —— 检索回归门禁（对比 `eval/rag/baseline.json`，跌幅 >2 点 exit 1）
+- ⚠️ 两者都**没有进 CI、没有 pre-commit**：红了只在你记得跑的时候才知道。
 
 ---
 
@@ -492,6 +569,80 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
   - Recall@4 = **4/4**；问"我笔记里记了几个实操坑"答出"4 个"并引用 `[2]`
   - 端到端 latency 330~365ms（含 embedding 往返）
 - **状态**：✅ 已完成（2026-11-18）
+- ⚠️ **状态更新（2026-11-26）：本 ADR 已被 ADR-012 取代。** 检索不再是"图外固定前置"，
+  已改为模型可调用的工具（`RAG_PREPASS=0` 为默认）。旧链路保留为 `RAG_PREPASS=1` 的对照组，
+  本节记录的是那条路的取舍与代价（每轮必查 330~365ms 的浪费就是这么暴露出来的）。
+
+---
+
+### ADR-012 检索从"前置流程"降级为"模型可调用的工具"（agentic RAG）
+
+> 2026-11-26 落地。这一阶段真正的分界线，不是"有没有工具"，而是**模型能不能决定不查**。
+
+- **背景**：ADR-011 的检索是"回答前必跑"——问"你好"也查一次、查不到也照样跑完管线。
+  这不是 Agent，是"把检索结果塞进 prompt 的模板引擎"。整套 RAG（99.5% chunk R@6 那套）
+  在这种形状下只是"更贵的 prompt 拼接器"。
+- **决策**：
+  1. 检索做成工具 `search_notes` / `fetch_chunk_context`，**模型自己决定查 0 次、1 次、3 次**；
+  2. 默认链路 `RAG_PREPASS=0`；旧管线留作 `=1` 的对照组，不删（可 A/B）；
+  3. 引用靠"工具箱按轮分配 `cite` + 编号写进正文开头"，**不靠模型自己数**（它数不对）。
+- **理由**：
+  - ⭐ **"不查"才是能力**：闲聊、常识题、澄清反问都不该付检索成本；
+  - **可测**：工具是普通 async 函数，Mock 掉就能单测；每次调用写 `df_trace(kind='tool')`；
+  - **上下文可控**：82 篇 / 1431 chunks 不可能全进 prompt，让模型按需取。
+- **代价 / 已知问题**：
+  - ⚠️ **指标口径必须重开**：旧 chunk R@6 = 95.0% 是 prepass 口径，**不许和新链路混比**
+    （新链路下"检不检索"本身就是模型行为，分母都不一样了）；
+  - ⚠️ **运维看板归零**：`/admin/metrics` 只聚合 `kind='rag'`，agent 模式写的是 `kind='tool'`，
+    24h 窗口里看起来"没有检索请求"——是缺维度，不是故障；
+  - 预算靠两道闸：`remaining_steps <= 2` 与 4 轮上限 → `fallback` 兜底话术。
+    ⚠️ **这两道闸目前没有任何测试**（§11.4）。
+- **状态**：✅ 已落地（2026-11-26，`RAG_PREPASS=0`）；评测（P5）⬜ 未开始。
+
+---
+
+### ADR-013 空间 = 记忆边界（`space_id` 贯穿，科目在空间之内）
+
+> 2026-11-26。改之前"空间"只是对话的分类目录，改了之后它是**检索与记忆的作用域**。
+
+- **背景**：语料是一个大池子，用户在一个空间里问"我的笔记怎么说"，检索会跨所有课程捞，
+  计划、打卡、记忆也都糊在一起。对"按课程学"的产品来说这是错的。
+- **决策**：
+  1. **文档 / 分块 / 打卡 / 计划 / 记忆全部带 `space_id`**；检索链路每一段（向量召回 / 精排 / 改写 / 二级展开）都按空间过滤；
+  2. **空间内新增"科目"**（`df_subject`）：打卡按科目而不是空间名 —— 一个空间（比如"大模型"）下有多个科目，
+     拿空间名当科目会让统计口径全错；
+  3. **记忆分三层作用域**：`global`（跨空间：身份/目标/偏好）/ `space`（本空间结论）/ `session`；
+     作用域写进**工具名**（`remember_global` / `remember_space`）而不是参数，模型选工具但伪造不了层级。
+- **理由**：
+  - 检索不切空间 = 答非所问，且引用会指向别的课程；
+  - 作用域写进工具名，是"少一个可填错的参数"的典型取舍（对照 ADR-012 的 `cite`）。
+- **代价 / 已知问题**：
+  - ⚠️ **4 张表的 `space_id` 没有外键**，删空间会留孤儿数据；UI 删除入口还没开，策略（禁删/级联/二次确认）**未定**；
+  - ⚠️ **记忆写工具不 interrupt**（`remember_space` / `remember_global` 直接写库），
+    与"改数据必须人工确认"的策略不一致 —— 待定项，见 §11.4。
+- **状态**：✅ 已落地（2026-11-26）。
+
+---
+
+### ADR-014 BYOK：用户自带 Key，模型目录由 Key 决定
+
+> 2026-11-26。"设置页"从一堆开关，变成真正能换模型的地方。
+
+- **背景**：服务端默认 Key 有额度焦虑（`qwen3.7-plus` 走余额、`gte-rerank-v2` 是付费档），
+  而用户可能自带额度；同时"有哪些模型可选"会随 Key / 供应商变化。
+- **决策**：
+  1. **Key 落库加密**：`df_user_setting.llm_api_key` 存 Fernet 密文，密钥由 `JWT_SECRET` 派生，**接口只回掩码**；
+  2. **模型列表按 Key 实时拉**：`GET {base_url}/models`（实测 191 个）→ 搜索 → 勾选 → **显式确认** → 分组标签 `model_group`；
+  3. ~~推理：设置页只管开关，档位在聊天框选~~ → **2026-11-27 已下线**（生成模型换 deepseek-v4.1-flash-1017，
+     它不返回 `reasoning_content`；字段、接口、面板、迁移 `e1f2a3b4c5d6` 一并删净）；
+  4. 检索改写、精排、Agent 生成**统一透传同一个用户 llm**（`build_chat_model` 工厂 + `AgentContext.llm`）。
+- **理由**：
+  - ⭐ **模型目录不能本地维护**：手工维护的"我的模型"表换 Key 就死（试过，已删表删代码）；
+  - **Key 是密文不是明文**：数据库被拖走也不该直接泄露 Key（与 ADR-007 的"AI 真相 vs 展示投影"同一个谨慎度）。
+- **代价**：
+  - 每次进设置页都要打一次外部 `/models`（有缓存前是额外延迟）；
+  - `JWT_SECRET` 一换，旧 Key 全部解不开 → 接口返回"解不开了，请重新填写"而不是 500。
+- **状态**：✅ 已落地（2026-11-26）。
 
 ---
 
@@ -509,13 +660,25 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 **⭐⭐ 这些不是“不重要”，是“现在做会拖慢核心闭环”。核心闭环跑通后再加，每个都有明确的触发条件。**
 
-## 11. 当前状态与路线图（2026-11-23 更新）
+## 11. 当前状态与路线图（2026-11-26 更新）
 
 > ⭐ **RAG 阶段已于 2026-11-23 收口**。阶段复盘（含三处真实浪费与可执行规则）放在 Obsidian 笔记库：
 > `E:\mjxstudy\DeepFocus项目\05_RAG评测阶段\RAG阶段复盘.md`（面试材料在同目录 `面试准备.md`）。
-> 下一个阶段是 **Agent**（计划接口 + 4 个工具 + 工具循环 + 中断）。
+>
+> ⭐ **Agent 阶段进行中（2026-11-26）**：工具 10 个 + 图 7 节点 + 聊天内人工确认已落地，
+> **但计划闭环只完成一半、P5 评测未开始** —— 缺口清单见 **§11.4**，那份清单比下面这些数字更该先看。
 
-### 已完成
+| 阶段 | 状态 |
+|---|---|
+| RAG（检索 + 生成 + 评测体系） | ✅ 完成（旧口径，见 §11.2 / §11.3） |
+| **Agent（工具循环 + 人工确认 + 计划闭环）** | ⚠️ **进行中**，见 §11.4 |
+| 上传 / 多租户 | 多租户 ✅（11-24）；上传状态机 ⬜ |
+| 工程化 | 部分：幂等 / request_id / ruff ✅；CI ❌、业务层测试 0 条 |
+
+### 11.1 已完成（截至 RAG 收口）
+
+> ⚠️ **2026-11-26 后被超越的部分**：业务表已 **12 张**（+`df_user` / `df_subject` / `df_memory` / `df_user_setting`），
+> 前端已 **11 个视图**（+Memory / Ops / Settings / Profile / Login）。下表保留 RAG 收口时的快照。
 
 | 项 | 状态 |
 |---|---|
@@ -528,7 +691,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | ⭐ **文档详情与删除**：`GET` / `DELETE /documents/{id}` | ✅ 两表同事务，无孤儿分块 |
 | ⭐ **资料库前端**：markdown 渲染 + 独立阅读视图 + 搜索 + 行内删除 | ✅ |
 
-### RAG 关键指标（全部实测，不是估算）
+### 11.2 RAG 关键指标（全部实测，不是估算）
 
 **口径版本：v6.2（2026-11-23，73 条标注集 = 60 正 + 13 负；8 条题多证据 + 任一证据命中；按节回填默认开）**
 
@@ -584,7 +747,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 - **本阶段复盘**（哪些投入是浪费、为什么停）在 Obsidian：
   `E:\mjxstudy\DeepFocus项目\05_RAG评测阶段\RAG阶段复盘.md`
 
-### 生成层指标（2026-11-25 最新，精排上线后；RAGAS + LLM judge）
+### 11.3 生成层指标（2026-11-25 最新，精排上线后；RAGAS + LLM judge）
 
 > ⭐ **当前值（两次独立运行，不是单轮）。** 精排上线后重测 73 题，RAGAS 连跑两轮：
 >
@@ -639,7 +802,43 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
   > 注：这句原本写的是"变好 0 条"，那是因为 8 条里有 4 条没标 `answer_points`、测不了。
   > 2026-11-23 补齐 11 条标注后重算，才看到那 1 条。**先确认"有没有度量"，再报"N 条没变"。**
 
-### 下一步（按顺序）
+### 11.4 Agent 阶段现状与缺口（2026-11-26 逐文件核对）
+
+> 📌 **图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染）。
+> 一眼能看出：主循环是 `dispatch → chat_model ⇄ tools → after_tools`，而 `plan_model` / `approval` 是灰色的 —— 它们在图上但永不执行。
+
+> 这一节是**唯一可信的"Agent 做到哪了"**。别拿 `STATUS` 或旧版设计文档的顺序当进度。
+
+**已落地（有证据）**
+
+| 项 | 证据 |
+|---|---|
+| 图：7 节点 / 只有 2 条静态边 / 其余全走 `Command` | `scripts/precheck/check_graph_shape.py` **16/16 passed** |
+| 工具 10 个（检索 2 + 统计 2 + 计划 3 + 记忆 3） | `agent/tools/__init__.py::ALL_TOOLS` |
+| 工具留痕 `df_trace(kind='tool')` + 三态降级 | `services/agent/tool_trace.py`、`toolbox/base.py` |
+| 人工确认（工具层 `interrupt`，approve / reject 两态） | `agent/tools/plan.py`；`GET /pending` + `POST /resume` |
+| 引用：工具箱分配 `cite` + 编号写进正文 + 前端按 `cite` 匹配 | `toolbox/base.py::_alloc_cites`、`nodes.py::_merge_cited` |
+| 空间 = 记忆边界（文档/分块/打卡/计划/记忆全带 `space_id`） | ADR-013 |
+| 默认链路 agent 自主调工具（`RAG_PREPASS=0`） | `.env`；旧链路留 `=1` 对照 |
+| 单测 79 条 | `pytest tests -q`（exit 0） |
+
+**缺口（按严重度）**
+
+| # | 缺口 | 证据 / 影响 |
+|---|---|---|
+| 1 | **计划闭环缺 `edit` 分支** | `resume` 只认 approve / reject，`grep '"edit"' src/` 无命中。用户"改两个参数再存"只能 reject 让模型重排 —— 多一轮模型调用，还可能改别的 |
+| 2 | **`mode` 硬编码 `"chat"`，`plan_model` / `approval` / dispatch 的 plan 分支不可达** | `conversation_service.py` 里 `"mode": "chat"`；全仓无 `goto="approval"` → 图里 7 个节点有 2 个是死的 |
+| 3 | **两道预算闸零测试** | `remaining_steps` / `fallback` 在 `tests/` 里 **0 处引用**：4 轮上限和 `remaining_steps<=2` 从未被验证 |
+| 4 | **记忆写工具绕过确认** | `remember_space` / `remember_global` 直接写库不 interrupt，与"改数据必须确认"策略冲突（待定） |
+| 5 | **`P5` 评测为 0** | `eval/agent/` 不存在；旧 chunk R@6 95.0% **不可比**（口径重开） |
+| 6 | **工具流水前端看不到** | `AGENT.md` §6.3 待定项：调试与演示都缺"模型调了什么"的可见性 |
+| 7 | **运维看板缺 `kind='tool'`** | `trace_repo.py` 只聚合 `kind='rag'`；切 agent 后 24h 窗口看起来"没数据" |
+| 8 | **空间删除无策略** | 4 张表 `space_id` 无外键；`DELETE /spaces/{id}` 存在但 UI 未开 → 删了会留孤儿 |
+
+**所以下一步的顺序**：先补 1 / 2 / 3（闭环与安全闸），再 5（评测），最后 6 / 7 / 8（可观测性与运维）。
+先去跑评测 = 在一个"改不动、保险丝没测过"的系统上测空转。
+
+### 11.5 下一步（按顺序）
 
 | 步 | 做什么 | 为什么现在做 |
 |---|---|---|
@@ -656,7 +855,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | 11 | ~~**生成层评测常态化**：judge 补用户问题 + 3 轮方差；RAGAS 补 per_run/mean/min/max；audit 改每题独立会话~~ | 生成层没版本化，退化看不见 | ✅ 2026-11-22 |
 | 12 | 阶段 2 剩余三件套：Redis / 幂等 / 日志（pytest 已提前到第 8 步） | 工程能力（2026-12） |
 | 13 | ~~**按节回填接生产**：blind top1，`RAG_SECTION_EXPAND` 默认开；三条判据全过（AllHit 78.3%、faithfulness +2.0 点、长度 +4.7%）~~<br>**11-24 窗口 1→2**：连贯性 51.8%→58.7%，生成层三项全正 | RAG 收尾 | ✅ 2026-11-23 |
-| 14 | **Agent 阶段**：计划接口（generate/confirm/current）+ 4 个工具 + tool loop + 中断 + Agent 评测集 | 见 §4.2 / §4.3 / ADR-007 | 进行中 |
+| 14 | **Agent 阶段**：~~计划接口（generate/confirm/current）~~ → 改为**聊天内确认卡**（11-26 改道） | 见 §4.2 / §4.3 / ADR-012 / **§11.4 缺口清单** | ⚠️ 进行中：工具与确认已落地，计划闭环缺 `edit`、P5 评测未开始 |
 
 ⚠️ **第 4 步的检索三态**（必须分开记，否则复盘会误判）：
 
@@ -712,8 +911,10 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### 相关文档
 
-- 接口契约：`docs/API.md` v3.22（§2 计划 SSE 的 `thread_id` 语义与 `confirm` 三态 / §4.10 列表 / §4.11 上传 / §5.9 文档表 / §7 鉴权含 §7.1.1 注册 / §5.10 `df_user`）
+- 接口契约：`docs/API.md` v3.23（§2 计划 SSE 的 `thread_id` 语义与 `confirm` 三态 —— ⚠️ **已标注未实现**；§4.6.1 确认卡 `pending`/`resume`；§4.10 列表 / §4.11 上传 / §5.9 文档表 / §7 鉴权含 §7.1.1 注册 / §5.10 `df_user`）
+- ⭐ **Agent 阶段设计与缺口**：`docs/AGENT.md`（§1 目标与七条硬指标 / §5 图形状与施工顺序 / §6 留痕与降级 / §13 变更记录）
 - 切分策略：`docs/RAG_CHUNKING.md`
+- 评测方法论（为什么"找到"≠"够用"）：`docs/RAG_EVAL.md`
 - Docker 学习笔记：`E://mjxstudy//06_Linux与部署//04_Docker实战.md`
 
 ## 12. 鉴权：密码哈希 + JWT（2026-11-24 起）

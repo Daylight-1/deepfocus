@@ -63,12 +63,11 @@ async def _user_llm(user_id: int):
     try:
         async with SessionLocal() as db:
             cfg = await user_setting_service.get_llm_config(db, user_id)
-        # 不论用谁的 Key：模型名与思考强度都要按用户偏好来（服务端 Key 时也一样）
+        # 不论用谁的 Key：模型名按用户偏好来（服务端 Key 时也一样）
         return build_chat_model(
             api_key=cfg["api_key"],
             base_url=cfg["base_url"],
             model=cfg["model"],
-            thinking_level=cfg.get("thinking_level"),
         )
     except Exception:  # noqa: BLE001
         logger.warning("读取用户模型设置失败，本轮用服务端默认 Key", exc_info=True)
@@ -100,13 +99,8 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
     ):
         if mode == "messages":
             chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
-            if isinstance(chunk, AIMessageChunk):
-                # 思考过程（qwen 的 reasoning_content）单独一条事件，和正文分开渲染
-                reasoning = (chunk.additional_kwargs or {}).get("reasoning_content")
-                if reasoning:
-                    yield "reasoning", reasoning
-                if chunk.content:
-                    yield "delta", chunk.content
+            if isinstance(chunk, AIMessageChunk) and chunk.content:
+                yield "delta", chunk.content
         elif mode == "custom":
             if payload.get("type") == "sources":
                 yield "sources", payload["items"]

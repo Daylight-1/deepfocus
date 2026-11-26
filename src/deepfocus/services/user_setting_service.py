@@ -40,15 +40,13 @@ def _server_defaults() -> dict:
 def view(row) -> dict:
     """对外视图：只回掩码与来源。"""
     if row is None or not row.llm_api_key:
-        # 没配 Key 不代表没配偏好：thinking_level / model 仍然要回显
+        # 没配 Key 不代表没配偏好：model / enabled_models 仍然要回显
         return {
             "configured": False,
             "source": "server",
             "api_key_mask": None,
             "base_url": row.llm_base_url if row else None,
             "model": row.llm_model if row else None,
-            "thinking_level": row.thinking_level if row else "medium",
-            "thinking_enabled": bool(getattr(row, "thinking_enabled", True)) if row else True,
             "enabled_models": list(getattr(row, "enabled_models", []) or []) if row else [],
             "model_group": getattr(row, "model_group", None) if row else None,
         }
@@ -61,8 +59,6 @@ def view(row) -> dict:
             "api_key_mask": None,
             "base_url": row.llm_base_url,
             "model": row.llm_model,
-            "thinking_level": row.thinking_level,
-            "thinking_enabled": bool(row.thinking_enabled),
             "enabled_models": list(row.enabled_models or []),
             "model_group": row.model_group,
             "warning": "已保存的 Key 解不开了（服务密钥变更），请重新填写",
@@ -73,8 +69,6 @@ def view(row) -> dict:
         "api_key_mask": crypto.mask(plain),
         "base_url": row.llm_base_url,
         "model": row.llm_model,
-        "thinking_level": row.thinking_level,
-        "thinking_enabled": bool(row.thinking_enabled),
         "enabled_models": list(row.enabled_models or []),
         "model_group": row.model_group,
     }
@@ -103,8 +97,6 @@ async def save_llm(
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
-    thinking_level: str | None = None,
-    thinking_enabled: bool | None = None,
     enabled_models: list[str] | None = None,
     model_group: str | None = None,
 ) -> dict:
@@ -125,10 +117,6 @@ async def save_llm(
         row.llm_base_url = _check_base_url(base_url) or None
     if model is not None:
         row.llm_model = (model or "").strip() or None
-    if thinking_level is not None:
-        row.thinking_level = thinking_level
-    if thinking_enabled is not None:
-        row.thinking_enabled = thinking_enabled
     if model_group is not None:
         row.model_group = (model_group or '').strip() or None
     if enabled_models is not None:
@@ -153,8 +141,6 @@ async def clear_llm(db: AsyncSession, user_id: int) -> dict:
         "api_key_mask": None,
         "base_url": None,
         "model": None,
-        "thinking_level": "medium",
-        "thinking_enabled": True,
         "enabled_models": [],
         "model_group": None,
     }
@@ -171,23 +157,15 @@ async def get_llm_config(db: AsyncSession, user_id: int) -> dict:
                 "api_key": plain,
                 "base_url": row.llm_base_url or default["base_url"],
                 "model": row.llm_model or default["model"],
-                "thinking_level": (
-                    row.thinking_level if bool(getattr(row, "thinking_enabled", True)) else "off"
-                ),
                 "source": "user",
             }
-    # 没有自己的 Key：用服务端 Key，但**用户的模型/思考偏好仍然生效**
+    # 没有自己的 Key：用服务端 Key，但**用户的模型偏好仍然生效**
     default = _server_defaults()
     row = await user_setting_repo.get(db, user_id)
     return {
         **default,
         "model": (row.llm_model if row and row.llm_model else default["model"]),
         "base_url": (row.llm_base_url if row and row.llm_base_url else default["base_url"]),
-        "thinking_level": (
-            (row.thinking_level if row else "medium")
-            if (not row or bool(getattr(row, "thinking_enabled", True)))
-            else "off"
-        ),
         "source": "server",
     }
 

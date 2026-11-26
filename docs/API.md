@@ -1,8 +1,12 @@
-# DeepFocus · 接口契约 v3.22
+# DeepFocus · 接口契约 v3.26
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
 > 变更看 §8；实现顺序看 §6；**鉴权看 §7（v3.18 起所有接口都要带 token）**。
+>
+> ⚠️ 标题下带「状态：未实现」横幅的小节是**设计留档**，别照着接（§2.2 / §2.3）。
+> 当前后端真实路由共 **39 条**（以 `src/deepfocus/api/v1/*.py` 的 `@router` 为准），
+> 早先"28 条"的口径是漏数（漏了 checkins / 全局 documents / `GET /memories` / `POST /plans`）。
 
 ---
 
@@ -51,9 +55,12 @@
 | `SPACE_NOT_FOUND` | 404 | 空间不存在，或不属于当前用户 |
 | `CONVERSATION_NOT_FOUND` | 404 | 对话不存在，或不属于当前用户（含"所属空间不是你的"） |
 | `DOCUMENT_NOT_FOUND` | 404 | 文档 id 不存在，或不属于当前用户 |
+| `MEMORY_NOT_FOUND` | 404 | 记忆不存在 / 不属于当前用户 / 已软删（v3.25 补充） |
+| `SUBJECT_NOT_FOUND` | 404 | 科目不存在，或不属于当前用户（v3.25 补充） |
 | `CONFLICT` | 409 | 数据库唯一约束冲突（并发兜底，非业务主动判断） |
-| `PLAN_NOT_FOUND` | 404 | 计划不存在，或不属于当前用户；也用于 `confirm` 的 `thread_id` 过期/已结束 |
+| `PLAN_NOT_FOUND` | 404 | 计划不存在，或不属于当前用户；也用于 `confirm` 的 `thread_id` 过期/已结束（⚠️ `confirm` 未实现，见 §2.3 横幅） |
 | `PLAN_CONFLICT` | 409 | 计划状态冲突（如修改一份已被替换的 `superseded` 计划）（v3.22 新增） |
+| `SETTING_INVALID` | 400 | 设置项不合法：Key 校验失败 / `base_url` 不是 http(s) 地址（v3.25 补充） |
 | `AGENT_FAILED` | 500 | Agent 执行异常 |
 | `INTERNAL` | 500 | 未捕获异常（兜底） |
 | `LLM_TIMEOUT` | 504 | 模型超时 |
@@ -83,11 +90,16 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `date` | string | ✅ | `YYYY-MM-DD` |
-| `subject` | string | ✅ | 1~50 字 |
+| `date` | string | ✅ | `YYYY-MM-DD`；**不能是未来日期**（schema 校验，否则 422） |
+| `subject` | string | ✅ | 1~50 字。**空间内的科目名**（对齐 `df_subject.name`，见 §4.15），**不是空间名** |
 | `duration_minutes` | int | ✅ | 1~1440 |
 | `mood` | string | ❌ | `great` / `good` / `normal` / `tired`；**前端暂无输入入口，不传则存 `null`**（不代填 `normal`） |
 | `note` | string | ❌ | ≤200 字；同上，不传存 `null` |
+| `space_id` | int | ❌ | **v3.25 补充**：这条打卡属于哪个空间。不传 = 落进默认空间「未分类」（没有就自动建） |
+
+⭐ **`subject` 只是文本快照**：打卡写入**不校验**该科目是否在 `df_subject` 里，也不会自动建科目。这样改科目名不会改写历史打卡（统计口径不会被追溯修改），代价是"科目名打错"只会在数据里留下一行别的名字 —— 所以前端应让用户从科目列表里选，而不是自由输入。
+
+⚠️ **`space_id` 目前不做归属校验**：传一个不存在/别人的 id 也会写进库（`df_study_record.space_id` 没有外键，服务层也没查）。前端只传自己空间列表里的 id；后端要堵这个口子得在 `create_checkin` 里加一次 `space_repo.get_by_id(user_id, space_id)`。
 
 **响应 `201 application/json`**
 
@@ -120,6 +132,9 @@
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `days` | int | ❌ | 往前推的天数，默认 `7`，范围 `1~365`；越界返回 `422 INVALID_INPUT` |
+| `space_id` | int | ❌ | **v3.25 补充**：只统计这个空间；不传 = 全部空间（旧行为，跨空间混算） |
+
+⚠️ **给了 `space_id` 时，`summary` 与 `records` 都只算这个空间**；热力图/连续天数据此重算。不传时和以前一样是全空间的合计 —— 空间化之后前端应始终带上当前空间，否则"今日专注"会把别的空间的时长也算进来。
 
 **响应 `200 application/json`**
 
@@ -196,7 +211,15 @@
 | `saving` | 保存计划 |
 | `revising` | 按意见重排 |
 
+> ⚠️ **本节是「计划流」的设计约定，别当全站 SSE 规范用**（v3.25 注）。当前真正在跑的 SSE 只有 §4.8（聊天）和 §4.6.1 的 `resume`，
+> 它们的 `type` 只有 `title` / `stage` / `sources` / `delta` / `pending_approval` / `end` ——
+> **没有 `ping` 心跳、也没有 `error` 事件**（原因见 §4.8 的校正段落）。
+
 ### 2.2 POST /plans/generate
+
+> ⚠️ **状态：未实现（2026-11-26 改道）**。计划生成不再走独立接口，改为对话内确认卡：见 §4.6.1。
+> 本节的 `thread_id` 语义与「生成→待确认→生效」流程**仅作设计留档** —— 后端没有这个路由（`api/v1/plans.py` 里没有任何 `generate`）。
+> 改道原因：计划页不再做 AI 生成入口，用户在聊天里说「帮我排下周」，模型调 `save_plan` 工具 + 前端弹确认卡；生成、确认、落库全在同一条对话流里（`docs/AGENT.md` D10 与 §5.9 P3）。
 
 **⭐ `thread_id` 的语义（v3.20 澄清，与 ADR-007 / ARCH §4.3 对齐）**
 
@@ -240,6 +263,12 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 ### 2.3 POST /plans/confirm
 
+> ⚠️ **状态：未实现（2026-11-26 改道）**。确认动作已并入对话：`POST /conversations/{id}/resume`（§4.6.1）。
+> 本节的 `thread_id` / 三态（`approve` / `edit` / `reject`）契约**仅作设计留档** —— 后端没有这个路由。
+> ⚠️ **真实实现只有两态**：`decision` 仅支持 `approve` / `reject`，**没有 `edit` 分支**。
+> 也就是说用户**不能**在确认卡上原地改参数再放行，只能 reject（带理由）让模型重排一版 —— 这是当前**已知缺口**，
+> 不是本节 `edit` 设计的落地。补齐要动 `ResumeIn`（`schemas/conversation.py`）+ `_decision_of`（`agent/tools/plan.py`）+ 前端卡片三处。
+
 > **v3.21**：`action` 对齐 LangChain v1 `HumanInTheLoopMiddleware` 的三态。原来的 `revise` 拆成两条——
 > **想直接改计划** → `edit`；**只是想换一版、让模型重排** → `reject` + 理由（理由会回灌给模型）。
 
@@ -271,6 +300,14 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 ⚠️ **已知限制（v3.20 记录）**：`thread_id` 只活在当次 SSE 连接里。**页面刷新后就拿不回去了** —— 此时前端应拿同一个 `conversation_id` 重新调 `POST /plans/generate`；实现必须保证「同一会话里未确认的草案被新草案覆盖」，不会冒出第二份待确认计划。
 
 ### 2.4 GET /plans/current
+
+**查询参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `space_id` | int | ❌ | **v3.25 补充**：只看这个空间；不传 = 跨空间取 |
+
+⭐ 口径是「**最近一周的生效计划**」，不是「本周」：按 `week_start` 倒序取第一条 `approved`。用户提前排了下周的计划时，`current` 会直接是下周那份（这是刻意的，否则"我下周的计划呢"要看两次）。
 
 **响应 `200 application/json`**
 
@@ -324,6 +361,9 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `limit` | int | — | 默认 20，范围 1~100 |
+| `space_id` | int | — | **v3.25 补充**：只看某个空间的计划；不传 = 全部（会把各空间的计划混在一张列表里） |
+
+⚠️ 计划是**按空间隔离**的（`df_study_plan.space_id`，部分唯一索引是 `(user_id, space_id, week_start)`），但 `PlanOut` **不返回 `space_id`** —— 前端如果把多个空间的计划混在一次请求里，拿到的是几条无法区分归属的行。要么始终带 `space_id`，要么等契约补字段。
 
 **响应 `200 application/json`**：`PlanOut` 数组，按 `week_start` 倒序，**含历史 `superseded`**。
 
@@ -345,6 +385,10 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | `note` | string | — | ≤120 字 |
 
 ⚠️ **幂等**：同一 `week_start` 已有生效计划时，旧计划转 `superseded`，再插入新的一份（**不会堆出多份**）。所以前端"新建"和"编辑后保存"可以用同一个接口。
+
+⚠️ **当前缺口（v3.25 记录）**：`PlanCreate` 没有 `space_id` 字段，`plan_service.save_plan` 不传时落到默认空间「未分类」。
+所以**通过 HTTP 建的计划永远进默认空间**，而 `GET /plans?space_id=` 能按空间筛 —— 这两头口径对不上。
+Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给 `PlanCreate` 加 `space_id`（并做归属校验）后透传给 service，属于一处小改动。
 
 **响应 `201`**：新的 `PlanOut`。
 
@@ -516,7 +560,9 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | int | 消息 id |
-| `role` | string | `auth.py` / `assistant` |
+| `role` | string | `user` / `assistant`（**v3.25 更正**：原文档写成 `auth.py`，是笔误） |
+| `kind` | string | `chat`（普通聊天）/ `tool`（工具消息），默认 `chat` |
+| `interrupted` | bool | 这条 assistant 消息是否被用户中断（流被 `close()` 打断时为 `true`），默认 `false` |
 | `content` | string | 消息正文 |
 | `sources` | array \| null | **v3.16 新增**：这条 assistant 消息当时引用的 chunk 明细，结构同 §4.8 `sources` 事件；`null` = 用户消息或无召回 |
 | `created_at` | string | 创建时间 |
@@ -539,20 +585,38 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 ```
 
 没有待确认时返回 `{"pending": null}`。
-⭐ 为什么需要它：中断只活在 checkpoint 里，SSE 那条流结束就没了；用户刷新/切走再回来，
+
+**载荷取决于被拦下的工具**（`action` 字段区分）：
+
+| `action` | 额外字段 | 说明 |
+|---|---|---|
+| `save_plan` | `week_start` + `question` + `draft{week_start, days, note}` | 存/覆盖某一周的计划；`draft` 可直接渲染成计划卡 |
+| `delete_plan` | `plan_id` + `question` | 删计划；**没有 `draft`**，前端按 `plan_id` 显示"要删 #42" |
+
+⭐ 两种载荷都带 `thread_id`。为什么需要它：中断只活在 checkpoint 里，SSE 那条流结束就没了；用户刷新/切走再回来，
 消息列表里没有卡片（中断时没产出正文）——不查一次就永远点不了。
 
-**`POST /conversations/{id}/resume`（SSE，事件同 §4.8）**
+**`POST /conversations/{id}/resume`（SSE，事件表同 §4.8；⚠️ 不会推 `title`——改名只发生在发新消息那一步）**
 
 ```json
 {"decision": "approve"}
 {"decision": "reject", "message": "周三别排，我那天最累"}
 ```
 
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `decision` | string | ✅ | **只有 `approve` / `reject` 两个值**（`Literal`，其他值 422） |
+| `message` | string | ❌ | ≤200 字；`reject` 时是给模型的理由（会回灌，它据此重排）。`approve` 时忽略 |
+
 | decision | 图里发生什么 |
 |---|---|
 | `approve` | 恢复中断 → 工具真落库 → 模型回一句「已保存」 |
 | `reject` | 恢复中断（带理由）→ 工具返回 `denied` + 理由 → 模型按理由重排 → 再弹一次确认卡 |
+
+⚠️ **已知缺口：没有 `edit` 分支**（2026-11-26 记录）。用户**不能**在卡片上改完 `days` 再放行，只能二选一：
+确认，或 reject + 一句话理由让模型重排。`schemas/conversation.py` 的 `ResumeIn.decision` 是 `Literal["approve","reject"]`，
+`agent/tools/plan.py::_decision_of` 也只认同意/不同意两态。想补 `edit` 要同时改「schema + `_decision_of` + 前端卡片」三处，
+别只改后端 —— 单改一处会得到一个静默忽略 `days` 的假功能。
 
 ⚠️ `resume` 会**继续产出正文**（"已保存"），所以是 SSE 不是普通 JSON；这段正文同样会落库。
 ⚠️ 用户不点确认、直接发下一条消息时，服务端先按 `reject` 把悬挂中断收尾（避免孤立 `tool_calls` 让下次模型调用 400）。
@@ -565,14 +629,20 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 **`GET /settings/account` → `200`**
 
 ```json
-{"user_id": 1, "username": "xiaoxin"}
+{"user_id": 1, "username": "xiaoxin", "created_at": "2026-11-24T10:00:00+08:00"}
 ```
 
-**`GET /settings/llm` → `200`**
+| 字段 | 说明 |
+|---|---|
+| `user_id` / `username` | 当前登录账号；`user_id` 与 token 里的 `sub` 是同一个值 |
+| `created_at` | 注册时间；用户行查不到时为 `null`（理论上不会，token 有效就说明人有） |
+
+**`GET /settings/llm` → `200`**（v3.25 补 `enabled_models` / `model_group`）
 
 ```json
 {"configured": true, "source": "user", "api_key_mask": "sk-a…1234",
- "base_url": null, "model": "qwen3.7-plus", "thinking_level": "medium"}
+ "base_url": null, "model": "qwen3.7-plus",
+ "enabled_models": ["qwen3.7-plus", "qwen3-max"], "model_group": "阿里"}
 ```
 
 | 字段 | 说明 |
@@ -580,25 +650,58 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | `configured` | 是否已配置自己的 Key |
 | `source` | `user` = 用你的；`server` = 服务端默认 |
 | `api_key_mask` | **永远只回掩码**，接口不返回明文 |
+| `base_url` | 自定义 OpenAI 兼容地址；`null` = 用服务端默认 |
 | `model` | 模型名；`null` = 服务端默认。**即使没配 Key 也会生效** |
-| `thinking_level` | 思考强度：`off` / `low` / `medium` / `high`（聊天页可改） |
+| `enabled_models` | **v3.25 新增**：勾选启用的模型 id 列表（聊天框菜单只列这些）。去重保序；空数组 = 一个都没勾，前端要回落到 `model` |
+| `model_group` | **v3.25 新增**：这批模型的标签（如「阿里」），聊天框按它分组显示；`null` = 不分组 |
 | `warning` | 可选：Key 解不开（服务端密钥变更）时提示重填 |
 
-**`PUT /settings/llm`**
+**`PUT /settings/llm`**（请求体全部可选）
 
 ```json
 {"api_key": "sk-...", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
- "model": "qwen3.7-plus", "thinking_level": "high"}
+ "model": "qwen3.7-plus", "enabled_models": ["qwen3.7-plus"], "model_group": "阿里"}
 ```
 
-- 字段传 `null`/省略 = 不改；**传空串 = 清空并回落默认**；清空 Key 用 `DELETE`
-- `thinking_level` 与 `model` 在没有自带 Key 时同样生效（服务端 Key + 你的偏好）
+| 字段 | 类型 | 约束 / 语义 |
+|---|---|---|
+| `api_key` | string | ≤255；传非空会**先拿它真发一次最小请求**，失败 400 `SETTING_INVALID` 且不落库；传空串 = 清 Key |
+| `base_url` | string | ≤255；必须是 `http(s)` 且有 host，否则 400 `SETTING_INVALID`；末尾 `/` 会被去掉 |
+| `model` | string | ≤80；空串 = 回落服务端默认 |
+| `enabled_models` | string[] | 服务端**去重保序 + 裁掉空串**后落库，前端不必自己洗 |
+| `model_group` | string | ≤40；空串 = 清成 `null` |
+
+- 字段传 `null` / 省略 = 不改；**传空串 = 清空并回落默认**；清空 Key 用 `DELETE`
+- `model` / `enabled_models` 在**没有自带 Key 时同样生效**（服务端 Key + 你的偏好）
 - 保存前会用一次最小请求校验 Key；失败返回 `400 SETTING_INVALID`，不落库
 - Key 以 Fernet 密文入库（密钥由 `JWT_SECRET` 派生）
 
 **`DELETE /settings/llm` → `200`**
 
-清空自己的 Key，回落服务端默认。
+清空自己的 Key（连带 `base_url` / `model`），回落服务端默认。
+⚠️ **只清密钥类字段，不清偏好**：`enabled_models` / `model_group` 留在库里（`model` 随 Key 一起清，见上一行）。
+⚠️ 但这个接口的返回体是**硬编码的默认视图**（`model: null`、`enabled_models: []`、`model_group: null`），
+和库里实际保留的值不一致 —— 想要真实值要紧接着再 `GET /settings/llm`。前端别拿 DELETE 的返回当状态源。
+
+**`GET /settings/models/available` → `200`**（v3.25 补）
+
+**用当前生效的 Key 真打一次 `GET {base_url}/models`**，把供应商那边真实存在的模型列出来。
+
+```json
+{"count": 2, "models": ["qwen3-max", "qwen3.7-plus"], "source": "user",
+ "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `models` | 供应商返回的模型 id，**去重 + 字典序**；前端拿它填「勾选启用的模型」 |
+| `count` | `models.length` |
+| `source` | 这次探测实际用的 Key 来源（`user` / `server`） |
+| `base_url` | 实际请求的地址，排查用 |
+
+⭐ 为什么不在本地维护一份「我的模型」：换 Key 或供应商上新模型时列表必须立刻跟着变。代价是**每次都真打上游**（15 秒超时），
+所以别在页面加载时无脑调 —— 放在用户点开模型选择器时调，并自己缓存一小会儿。
+⚠️ 失败（没 `base_url` / 上游 4xx / 超时）统一 400 `SETTING_INVALID`，`message` 带上游原文片段，用来分清"Key 错了"还是"网络不通"。
 
 ### 4.7 DELETE /conversations/{conversation_id}
 
@@ -632,7 +735,7 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `content` | string | ✅ | 用户消息正文 |
+| `content` | string | ✅ | 用户消息正文，**1~2000 字**（超了 422 `INVALID_INPUT`） |
 
 **响应 `200 text/event-stream`**
 
@@ -640,28 +743,48 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 | `type` | 载荷示例 | 说明 |
 |---|---|---|
-| `title` | `{"type":"title","conversation_id":93,"title":"检查点是什么"}` | ⭐ 对话被自动改名时推一次 |
-| `stage` | `{"type":"stage","stage":"检索","message":"正在检索空间资料…"}` | 进度提示（检索 / 重排 / 生成），可多次 |
+| `title` | `{"type":"title","conversation_id":93,"title":"检查点是什么"}` | ⭐ 对话被自动改名时推一次（流的第一帧） |
+| `stage` | `{"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}` | 降级/进度提示，可多次。⚠️ **当前只有一个取值**：检索链路抛异常才推一次（"复习进度"之类的阶段文案还没接） |
 | `sources` | 见下方「`sources` 事件」 | RAG 召回的参考资料，**有命中才推一次**，位置在第一个 `delta` 之前 |
-| `delta` | `{"type":"delta","text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换 |
-| `ping` | `{"type":"ping"}` | 心跳，每 15 秒 |
-| `error` | `{"type":"error","code":"AGENT_FAILED","message":"生成失败"}` | 出错时推一次，随后 `end` |
+| `delta` | `{"type":"delta","conversation_id":93,"text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换 |
+| `pending_approval` | `{"action":"save_plan","week_start":"2026-11-30","question":"…","draft":{…},"thread_id":"93","type":"pending_approval"}` | **v3.25 新增**：模型要写库（存/删计划）时图中断，推一次后这条流就结束（不再有正文）。载荷同 §4.6.1 的 `pending` |
 | `end` | `{"type":"end"}` | 流结束，前端收到后关闭连接 |
+
+⚠️ **`ping` / `error`：文档约定里有，当前代码不推**（v3.25 校正）。
+- `ping`：`fastapi.sse.EventSourceResponse` 只是 `text/event-stream` 的 `StreamingResponse`，**不发心跳**。就算以后加了，也是 SSE 注释行（`: ping`），不是 `{"type":"ping"}` 事件 —— 前端 `streamSSE` 只认 `data:` 开头，收到注释会直接跳过。
+- `error`：`conversations.py` 里没有 `yield {"type":"error"}`。建流前的失败（401 / 无效 `conversation_id` / 请求体不合法）走 §0 的 JSON 错误响应；**流开始之后**抛异常就是直接断流（没有 `end`）。
+- 所以前端必须两条腿走路：`error` 分支保留（将来接上不用改），同时把「fetch 抛异常 / 流意外结束」当失败处理。
+
+⚠️ **`reasoning` 已下线（v3.26）**：生成模型换成 `deepseek-v4.1-flash-1017` 后不再返回 `reasoning_content`，这条事件不再推送。
 
 **完整报文示例**
 
 ```
 data: {"type":"title","conversation_id":93,"title":"检查点是什么"}
 
-data: {"type":"stage","stage":"检索","message":"正在检索空间资料…"}
+data: {"type":"sources","items":[{"chunk_id":1024,"cite":1,"source_name":"12.子图.md","heading":"子图","score":0.78,"content":"子图是把一组节点打包成一个节点…","backfilled":false}]}
 
-data: {"type":"sources","items":[{"chunk_id":1024,"source_name":"12.子图.md","heading":"子图","score":0.78,"snippet":"子图是把一组节点打包成一个节点…"}]}
-
-data: {"type":"delta","text":"检查点"}
-data: {"type":"delta","text":"是 LangGraph 用来保存对话状态的。"}
+data: {"type":"delta","conversation_id":93,"text":"检查点"}
+data: {"type":"delta","conversation_id":93,"text":"是 LangGraph 用来保存对话状态的。"}
 
 data: {"type":"end"}
 ```
+
+**要写库时的结尾（确认卡）**
+
+```
+data: {"type":"delta","conversation_id":93,"text":"我把下周排好了，"}
+
+data: {"type":"pending_approval","action":"save_plan","week_start":"2026-11-30","question":"确认保存「2026-11-30」这一周的计划吗？同一周会覆盖旧版。","draft":{"week_start":"2026-11-30","days":[…],"note":"总计 8.2 小时"},"thread_id":"93"}
+
+data: {"type":"end"}
+```
+
+⭐ 卡出来之后**这一轮就没有正文了**：模型停在 `interrupt` 上等人回话。前端要弹卡、把 `thread_id` 存下来，
+用户点完再走 §4.6.1 的 `resume`。刷新页面则用 `GET /conversations/{id}/pending` 把卡捞回来。
+
+⭐ **检索降级时**，`sources` 的位置会是一条 `stage`（`stage:"retrieval"`），且整轮没有任何 `sources` —— 这不是 bug，
+是检索层挂了之后按"无资料直接答"降级。前端别因此显示"0 篇资料"。
 
 **`sources` 事件（v3.14 新增，v3.15 载荷调整，v3.17 加 `backfilled`）**
 
@@ -669,9 +792,9 @@ data: {"type":"end"}
 {
   "type": "sources",
   "items": [
-    { "chunk_id": 1024, "source_name": "12.子图.md", "heading": "子图", "score": 0.78,
+    { "chunk_id": 1024, "cite": 1, "source_name": "12.子图.md", "heading": "子图", "score": 0.78,
       "content": "子图是把一组节点打包成一个节点…", "backfilled": false },
-    { "chunk_id": 1031, "source_name": "12.子图.md", "heading": "子图 > 三、两种用法", "score": 0.0,
+    { "chunk_id": 1031, "cite": 7, "source_name": "12.子图.md", "heading": "子图 > 三、两种用法", "score": 0.0,
       "content": "…", "backfilled": true }
   ]
 }
@@ -681,6 +804,7 @@ data: {"type":"end"}
 |---|---|---|
 | `items` | array | 本次回答参考的 chunk，按 `score` 降序；**前 N 条是真召回，后面可能有按节回填块**（最多 6 + 4 条） |
 | `items[].chunk_id` | int | `df_document_chunk.id`，前端用作列表 key |
+| `items[].cite` | int \| null | **v3.25 补充**：正文里 `[n]` 的编号。**角标与资料的对应关系只认它**，不认数组下标（原因见下方 ⭐） |
 | `items[].source_name` | string | 来源文档名，直接展示 |
 | `items[].heading` | string | chunk 所属小节标题，**可能为空串** |
 | `items[].score` | float | 余弦相似度，两位小数。**回填块恒为 `0.0`**（它们不是检索命中的） |
@@ -690,7 +814,7 @@ data: {"type":"end"}
 ⭐ **前端必须用 `backfilled` 区分这两类**：
 - 浮层里回填块显示「同节补充」，**不要显示 `0.00` 分**（会让人以为检索质量差）；
 - 气泡上的"已找到 N 篇资料"只数 `backfilled === false` 的，否则会虚报召回量；
-- **角标编号不能重排**：`[n]` 与 `items[n-1]` 严格同序，回填块在尾部，所以 `[7][8][9]` 落在回填块上是正常的。
+- **角标必须按 `cite` 匹配，不能按数组下标**（v3.25 校正）：正文里的 `[n]` 是工具按"本轮第几个命中"编的，agent 模式下并发调工具、回填块插队都会让 `items` 的顺序和编号错位。原来的说法「`[n]` ↔ `items[n-1]` 严格同序」**已作废**——那是检索在进图之前、只有一个来源时的巧合。前端用 `cite` 找到对应条目；老消息没有 `cite` 时才退回"第 n 条"兜底。
 
 ⚠️ **两条硬约束**：
 1. **不下发 `embedding`** —— 8 KB/条，纯浪费。
@@ -709,17 +833,22 @@ data: {"type":"end"}
 
 ⚠️ **以后升级为 C 方案（LLM 起名）只改"生成标题"这一处**：把"取前 14 字"换成调小模型总结，事件和接口形状都不变。
 
-⚠️ 中途出错沿用 §0 统一错误格式推 `error` 事件；出题等结构化输出以后加 `quiz` 事件，v3 不做。
+⚠️ **流内出错没有 `error` 事件**（v3.25 校正）：建流前的失败走 §0 的 JSON 错误响应；流开始之后抛异常就是直接断流，前端按"流意外结束"兜底。结构化输出（出题等）以后再加 `quiz` 事件，v3 不做。
 
-### 4.9 POST /spaces/{space_id}/documents（已废弃）
+### 4.9 POST /spaces/{space_id}/documents（旧设计已废弃，路径已按新形状启用）
 
 ~~请求 `{ "filename": "LangGraph笔记.md" }` → 响应 `{ "id": 7, ... }`~~
 
-⚠️ **这个设计作废**（2026-11-17）。原因：**资料库按用户隔离，不按空间。**
+⚠️ **这个设计作废**（2026-11-17）：让服务端凭一个文件名去磁盘上找文件，等于把"文件在哪"变成隐式契约。
 
-`df_document` / `df_document_chunk` 都只有 `user_id`，没有 `space_id`——资料是跨空间共享的：在"A 空间"里问的问题，可以用任何空间传上来的资料回答。把资料挂在空间下，会导致同一份笔记在两处各存一份、各算一次 embedding。
+~~原因：**资料库按用户隔离，不按空间**；`df_document` / `df_document_chunk` 都只有 `user_id`，没有 `space_id`。~~
 
-上传改为用户级的 `POST /documents`，见 §4.11。
+⚠️ **上面这条理由已过期（v3.25 更正）**：2026-11-26 空间化之后，`df_document` / `df_document_chunk` **都加了 `space_id`**，
+唯一键变成 `(user_id, space_id, source_name)`，检索也只在本空间内做（`services/rag/retrieval.py` 带 `space_id` 过滤）。
+"资料跨空间共享"不再是事实，别再按那个前提设计前端。
+
+⭐ **同一个路径已经以另一个形状回来了**：`POST /spaces/{space_id}/documents` 现在是 **multipart 上传**（字段 `file`），见 §4.17 ——
+**接这个接口，不要接本节那个 JSON 形状**。用户级的 `POST /documents`（§4.11）仍然保留，落进默认空间「未分类」。
 
 ### 4.10 GET /documents
 
@@ -731,6 +860,7 @@ data: {"type":"end"}
 {
   "documents": [
     {
+      "id": 254,
       "source_name": "LangGraph/知识点章节/03_State.md",
       "chunk_count": 22,
       "token_count": 5277,
@@ -767,6 +897,7 @@ data: {"type":"end"}
 
 ```json
 {
+  "id": 260,
   "source_name": "第 3 讲 状态管理.pptx",
   "chunk_count": 24,
   "token_count": 3812,
@@ -783,8 +914,9 @@ data: {"type":"end"}
 | 超过 20 MB | 413 | `FILE_TOO_LARGE` | |
 | 解析不出文字 | 400 | `PARSE_FAILED` | 如扫描版 PDF。**同步版不写 `status='failed'` 行**（当场 400 即可），转异步才写 |
 
-⭐ **同名文件是覆盖，不是新增**。`source_name` 取上传的文件名，`(user_id, source_name)` 是唯一键。
-同一个文件传两次，第二次替换第一次的 chunk 和文档行——这是幂等，不是 bug。
+⭐ **同名文件是覆盖，不是新增**。`source_name` 取上传的文件名，`(user_id, space_id, source_name)` 是唯一键。
+同一个文件在**同一个空间**传两次，第二次替换第一次的 chunk 和文档行——这是幂等，不是 bug。
+⚠️ **不同空间可以各存一份同名文件**（空间化之后唯一键才带上 `space_id`）；`/documents` 这条全局路径因为落的是默认空间，同名覆盖也就发生在那一个空间里。
 
 ⭐ **`source_name` 必须用 `Path(filename).name` 取最后一段**。客户端可能传 `../../.env` 这种名字，直接拼到磁盘路径上会写到目录外面去。
 
@@ -799,7 +931,7 @@ data: {"type":"end"}
 ⚠️ **同步实现的四条已知限制**（现在接受，后面才治）：
 
 1. 大 PDF 解析 + 向量化要几十秒，部署在 nginx 后面会撞 60 秒超时 → 将来改异步任务 + 前端轮询状态
-2. 没有 `DELETE /documents/{id}`，传错了只能跑脚本清库
+2. ~~没有 `DELETE /documents/{id}`，传错了只能跑脚本清库~~ → **已补上**（§4.13，2026-11-18）
 3. 不做重名确认，直接覆盖
 4. **markitdown 对损坏文件不抛异常**：实测把乱写的 `.docx` 解析成 `'this is not a real docx'`（原始字节当文本返回）。这类垃圾会进库变成能检索到的脏数据。正常笔记/课件不受影响，只在文件本身损坏时出现；`load_documents` 的 `skip_errors` 挡不住它（因为没抛异常）
 
@@ -870,6 +1002,184 @@ data: {"type":"end"}
 
 ---
 
+### 4.14 记忆（`/memories`，v3.25 补）
+
+> `df_memory` 是**从对话里提炼出来的结论**（不是原文，原文在 `df_message`），三层作用域：
+> `global`（跨空间）/ `space`（本空间）/ `session`（本会话）。
+> 写入由 Agent 工具做（对话里说"记住我周三晚上没空"），用户侧只做**看 / 改 / 删**——所以这里没有 `POST`。
+> 表结构见 §5.11。
+
+#### 4.14.1 GET /memories
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `scope` | string | ❌ | `global` / `space` / `session`；不传 = 三层全给 |
+| `space_id` | int | ❌ | 按空间过滤。⚠️ 只作用于 `scope='space'` 的行，`global` / `session` 照常返回 |
+| `conversation_id` | int | ❌ | 只在 `scope='session'` 时生效，别的 scope 传了也忽略 |
+
+**响应 `200`**：`MemoryOut` 数组，按 `id` 倒序（新的在前）。
+
+```json
+[{"id": 31, "scope": "space", "kind": "preference", "content": "周三晚上不排计划",
+   "importance": 4, "space_id": 2, "conversation_id": null,
+   "status": "active", "created_at": "2026-11-26T21:00:00+08:00",
+   "observed_at": "2026-11-26T21:00:00+08:00"}]
+```
+
+| 字段 | 说明 |
+|---|---|
+| `scope` | `global` / `space` / `session` |
+| `kind` | `fact`（事实）/ `preference`（偏好）/ `decision`（决定）/ `episode`（一次经历） |
+| `content` | 一句话结论，≤200 字 |
+| `importance` | 1~5，注入排序用 |
+| `space_id` / `conversation_id` | 作用域锚点，可为 `null` |
+| `status` | 只会是 `active`（软删的查不到） |
+| `observed_at` | 这条事实什么时候被观察到（和 `created_at` 不同：补记旧事时会更早） |
+
+⚠️ **只返回 `status='active'`**，且**最多 100 条**（`limit` 写死没开放成参数）。记忆攒到 100 条以上就只能靠 `scope` / `space_id` 缩小范围——要分页得先给接口加游标。
+⚠️ `space_id` 的过滤是**安全边界**不是便利功能：`scope='space'` 的记忆只属于那个空间，放开就是跨空间泄露。
+
+#### 4.14.2 PATCH /memories/{memory_id}
+
+```json
+{"content": "周三晚上和周五上午都不排计划", "importance": 5}
+```
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `content` | string | 1~200 字；服务端会**压缩连续空白**后再存 |
+| `importance` | int | 1~5，越界 422 |
+
+**响应 `200`**：更新后的 `MemoryOut`。
+⚠️ **不能改作用域**：改层级等于换一条记忆（`global` 变 `space` 是"这句话的适用范围变了"，不是编辑），要那样做就删了重记。
+❌ `404 MEMORY_NOT_FOUND`：不存在 / 不是你的 / 已经软删。
+
+#### 4.14.3 DELETE /memories/{memory_id}
+
+**响应 `204`**，无正文。
+⭐ **软删**（`status='deleted'`）：记忆是用户资产，误删要能查回来；物理清理由后台任务按策略做。
+⚠️ 所以**连删两次，第二次 404** —— 第一次之后它就不在 `active` 集合里了。
+
+---
+
+### 4.15 科目（空间内 `df_subject`，v3.25 补）
+
+> 空间内部的分类：**打卡、计划、统计都按它聚合**。以前"今天页"直接拿**空间名**当科目写库，空间化之后那是错的
+> —— 一个空间里可以有好几个科目（如「LangGraph」空间里学科目「中断」「子图」）。
+> 表结构见 §5.12。
+
+**`SubjectOut`**
+
+```json
+{"id": 7, "name": "LangGraph", "space_id": 2}
+```
+
+#### 4.15.1 GET /spaces/{space_id}/subjects
+
+**响应 `200`**：`SubjectOut` 数组。空间不存在/不属于你 → `404 SPACE_NOT_FOUND`。
+
+#### 4.15.2 POST /spaces/{space_id}/subjects
+
+```json
+{"name": "MySQL"}
+```
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `name` | string | ✅ | 1~30 字；服务端折叠空白后存 |
+
+**响应 `201`**：`SubjectOut`。
+⭐ **幂等**：同一空间内同名科目已存在时，**直接返回已有的那条**（`201`，不报 409、不重复插）。所以前端"新建科目"可以放心重试。
+⚠️ 唯一约束是 `(user_id, space_id, name)` —— 不同空间允许同名。
+
+#### 4.15.3 DELETE /spaces/{space_id}/subjects/{subject_id}
+
+**响应 `204`**，无正文。**硬删**（科目本身没有历史价值）。
+❌ 不存在 / 不属于你 → `404 SUBJECT_NOT_FOUND`。
+
+⚠️ **删科目不改历史打卡**：`df_study_record.subject` 存的是**文本快照**，不是外键。删掉「MySQL」之后，
+以前的打卡仍然算在「MySQL」名下（统计不会凭空少一块）—— 这是有意的，否则改一次科目名就把历史数据洗了。
+⚠️ 删空间会**级联删科目**（`df_subject.space_id` 有 `ON DELETE CASCADE`），但空间里的打卡/计划不受影响。
+
+---
+
+### 4.16 手写笔记（`POST /spaces/{space_id}/notes`，v3.25 补）
+
+> 用户直接在界面里写一篇 markdown 笔记，走**和上传同一条入库链**（切分 → 向量化 → 落 `df_document` + `df_document_chunk`），
+> 所以写完立刻能被检索到。**同步执行**，请求会阻塞到入库完成（和 §4.11 一样）。
+
+**请求 `application/json`**
+
+```json
+{"title": "B+ 树索引复习", "content": "# B+ 树\n\n所有数据都在叶子节点…"}
+```
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `title` | string | ✅ | 1~80 字 |
+| `content` | string | ✅ | 1~200000 字（markdown 原文，不渲染直接入库） |
+
+**响应 `201 application/json`**：`DocumentOut`（同 §4.10 列表项，前端可直接插进资料列表）。
+
+⭐ **`source_name = 标题.md`，同标题再写一次是覆盖**（幂等），不是再存一版。
+用户心智是"我改的是这篇笔记"，不是"又多了第 10 版"；要留旧版得靠版本控制，不是靠多传几次。
+⚠️ 标题/正文去空白后为空 → `400 PARSE_FAILED`（不是 422：schema 的 `min_length` 拦不住纯空格）。
+⚠️ 空间不存在/不属于你 → `404 SPACE_NOT_FOUND`（写之前先校验，和 §4.6 一个道理）。
+
+---
+
+### 4.17 空间内的资料（`/spaces/{id}/documents`，v3.25 补）
+
+> §4.10 / §4.11 是**用户级**的资料接口；这两个是**空间版**，形状完全一样，只是多一层空间归属（先校验空间，再查/写）。
+> ⚠️ 与 §4.9 区分：§4.9 作废的是那个 `{filename}` JSON 形状，**不是"按空间分区"这件事** —— 现在资料确实带 `space_id`，检索也只在本空间内做。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /spaces/{space_id}/documents` | 响应同 §4.10 的 `DocumentListOut`，只列这个空间的文档 |
+| `POST /spaces/{space_id}/documents` | `multipart/form-data`，字段/限制/错误码同 §4.11；响应 `201 DocumentOut` |
+
+⚠️ 两者都先校验空间归属，查不到 → `404 SPACE_NOT_FOUND`（不是空列表：空列表会让"空间不是你的"看起来像"这个空间没资料"）。
+⭐ 前端 `docsApi.list(spaceId)` / `docsApi.upload(file, spaceId)` 传了空间就走这两个接口，不传走 §4.10 / §4.11 的全局接口。
+
+---
+
+### 4.18 运维指标（`GET /admin/metrics`，v3.25 补）
+
+> 把 `df_trace` 里的检索日志（`kind='rag'`）聚合成一屏能看懂的指标。**只读**、不写库、不调模型。
+> 定位是"我自己看检索有没有变差"，不是产品功能。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `hours` | int | ❌ | 统计窗口（小时），默认 `24`，范围 `1~720`（30 天）；越界 422 |
+
+**响应 `200 application/json`**
+
+```json
+{
+  "window_hours": 24,
+  "total_requests": 137,
+  "latency_ms": {"p50": 210.5, "p95": 640.0, "p99": 980.0, "max": 1620},
+  "status": {"ok": 120, "empty": 12, "degraded": 5},
+  "rates": {"degraded": 0.0365, "zero_recall": 0.0876},
+  "context": {"avg_chunks": 5.24, "avg_backfilled": 1.1, "backfill_rate": 0.62},
+  "health": ["零召回率 8.8% —— 这是「知识库缺内容」，不是故障"]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `status` | 三态分布：`ok` 正常 / `empty` 没召回 / `degraded` 检索挂了 |
+| `rates.degraded` | **真故障**占比，>5% 要查 LLM / 数据库连接 |
+| `rates.zero_recall` | **不是故障**：知识库缺内容。>30% 说明该补资料或换问法 |
+| `context.avg_chunks` | 模型这一轮实际看到的 chunk 数（含回填），长期 >12 要查 `RAG_SECTION_EXPAND_WINDOW` |
+| `health` | 人话结论数组，**空数组 = 一切正常**；每条都带具体数字 |
+
+⭐⭐ **`N/A ≠ 0`**：窗口内没有请求时，分位数是 `null` 而不是 `0`（"没有请求"和"平均耗时 0ms"是两件事）。前端渲染成 `—`，别显示 `0.0`。
+⚠️ **没有独立的 admin 权限体系**：`user_id` 来自 token，**每个人只能看到自己的指标**。真上多租户要先加权限校验，否则谁都能看别人的调用量。
+⚠️ 这个接口**不因为数据难看而报错**（阈值只是给 `health` 加结论），只有真连不上库才会 5xx —— 否则"出问题时连指标都看不到"。
+
+---
+
 ## 5. 数据模型
 
 ### 5.1 df_study_record
@@ -877,9 +1187,10 @@ data: {"type":"end"}
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | bigserial PK | |
-| `user_id` | bigint | 索引 `(user_id, date)` |
+| `user_id` | bigint | 索引 `(user_id, date)`、`(user_id, space_id)` |
+| `space_id` | bigint | **v3.25 补充**：所属空间（记忆边界）。无外键；不传时落默认空间「未分类」 |
 | `date` | date | 打卡日期 |
-| `subject` | varchar(50) | 学习主题 |
+| `subject` | varchar(50) | **科目名**（对齐 `df_subject.name`，但**不是外键**：存文本快照，见 §4.15） |
 | `duration_minutes` | int | 1~1440 |
 | `mood` | varchar(10) | 可空 |
 | `note` | text | 可空 |
@@ -891,14 +1202,15 @@ data: {"type":"end"}
 |---|---|---|
 | `id` | bigserial PK | |
 | `user_id` | bigint | |
-| `week_start` | date | 部分唯一索引 `(user_id, week_start) where status='approved'` |
+| `space_id` | bigint | **v3.25 补充**：所属空间；部分唯一索引 `(user_id, space_id, week_start) where status='approved'` |
+| `week_start` | date | 计划起始周。⚠️ 唯一键是 `(user_id, space_id, week_start)`，**不是** 只有 `(user_id, week_start)` |
 | `days` | jsonb | 计划正文 |
 | `note` | text | 汇总说明 |
-| `status` | varchar(20) | `draft` / `approved` / `superseded` |
+| `status` | varchar(20) | `approved` / `superseded`（`draft` 预留，当前不写） |
 | `thread_id` | varchar(80) | `= str(conversation_id)`：计划在哪次对话里生成（ADR-007：一个对话一个 thread，不做"计划独立 thread"） |
 | `created_at` | timestamptz | 默认 `now()` |
 
-⭐ 每次 approve：旧计划 `approved → superseded`，新记录**直接以 `approved` 落库**，同一事务内完成；靠部分唯一索引 `(user_id, week_start) where status='approved'` 兜底"一个用户一周只有一份生效计划"。
+⭐ 每次 approve：旧计划 `approved → superseded`，新记录**直接以 `approved` 落库**，同一事务内完成；靠部分唯一索引 `(user_id, space_id, week_start) where status='approved'` 兜底"一个用户在同一空间里一周只有一份生效计划"。
 
 ⚠️ **草案不落表（v3.20，见 `docs/AGENT.md` §7）**：`status='draft'` 是留给以后「草稿箱」的枚举值，**本期不写**。生成阶段的草案只活在会话 checkpoint 里 —— 用户连改 3 轮就写 3 行 `draft` 是脏数据，且与 ADR-007「checkpoint 是执行真相」冲突。
 
@@ -953,8 +1265,10 @@ data: {"type":"end"}
 |---|---|---|
 | `id` | bigserial PK | |
 | `user_id` | bigint | 资料按用户隔离；索引 `(user_id, source_name)` |
+| `space_id` | bigint | **v3.25 补充**：所属空间；索引 `(user_id, space_id, source_name)`。同名 chunk 可以存在于不同空间 |
 | `source_name` | varchar(255) | 来源文档名，如 `12.子图.md` |
 | `chunk_index` | int | 该 chunk 在原文档中的序号（从 1 开始） |
+| `heading` | varchar | **v3.25 补充**：chunk 的小节标题（可空）。§4.8 `sources.items[].heading` 就是它 |
 | `content` | text | chunk 文本（切分后的一段，几百字） |
 | `embedding` | **vector(1024)** | DashScope embedding 生成的向量（依赖 pgvector 扩展）；换模型必须全库重灌 |
 | `token_count` | int | 可空，本段 token 数 |
@@ -977,7 +1291,8 @@ data: {"type":"end"}
 |---|---|---|
 | `id` | bigserial PK | |
 | `user_id` | bigint | 所属用户 |
-| `source_name` | varchar(255) | 文档身份；**唯一键 `(user_id, source_name)`** |
+| `space_id` | bigint | **v3.25 补充**：所属空间；**唯一键 `(user_id, space_id, source_name)`** |
+| `source_name` | varchar(255) | 文档身份；**唯一键 `(user_id, space_id, source_name)`** |
 | `origin_filename` | varchar(255) | 用户看到的原始文件名，可空 |
 | `status` | varchar(20) | `pending` / `processing` / `done` / `failed`，默认 `done` |
 | `error_message` | text | 失败原因（如"扫描版 PDF 无可提取文字"），可空 |
@@ -987,7 +1302,7 @@ data: {"type":"end"}
 | `created_at` | timestamptz | 默认 `now()` |
 | `updated_at` | timestamptz | 重灌时刷新 |
 
-索引：`(user_id, source_name)` 唯一、`(user_id, status)` 复合。
+索引：`(user_id, space_id, source_name)` 唯一（v3.25 更正，原为 `(user_id, source_name)`）、`(user_id, space_id)` 复合、`(user_id, status)` 复合。
 
 ⭐ **为什么不从 chunk 表反推文档列表**：
 
@@ -1013,6 +1328,69 @@ data: {"type":"end"}
 
 ⚠️ **账号从哪来**：`POST /auth/register`（§7.1.1，受 `ALLOW_SIGNUP` 开关控制）；改密码用 `scripts/set_password.py`。
 `id=1` 是历史数据所有者（82 篇笔记 / 3 个空间 / 656 条 trace），不动它。
+
+---
+
+### 5.11 df_memory（Agent 记忆，2026-11-26 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | `bigserial` | PK | |
+| `user_id` | bigint | 索引 `(user_id, scope, space_id)` | |
+| `scope` | varchar(10) | | `global` / `space` / `session`（三层作用域） |
+| `space_id` | bigint | 可空 | `scope='space'` 时必填；`global` / `session` 为空 |
+| `conversation_id` | bigint | 可空 | `scope='session'` 时必填 |
+| `kind` | varchar(16) | | `fact` / `preference` / `decision` / `episode` |
+| `content` | text | | 一句话结论（**不是原文**，原文在 `df_message`） |
+| `embedding` | `vector(1024)` | 可空 | 写入时做冲突判定的向量（同作用域相似度 ≥0.92 视为同一条，走更新而非新增）；**注入侧还没用向量召回** |
+| `source_refs` | jsonb | 默认 `[]` | 来源：`message_id` / `tool_trace_id` / `document_id` 列表 |
+| `confidence` | float | 默认 `0.8` | 置信度 0~1 |
+| `importance` | int | 默认 `3` | 1~5，注入排序用 |
+| `status` | varchar(12) | 默认 `active` | `active` / `superseded` / `deleted`（**不做 candidate**：即时生效，用户可删） |
+| `supersedes_id` | bigint | 可空 | 被这条替代的旧记忆 id（版本链，**不覆盖历史**） |
+| `observed_at` | timestamptz | 默认 `now()` | 这条事实什么时候被观察到 |
+| `valid_from` / `valid_to` | timestamptz | 可空 | 事实的生效区间；`valid_to` 为空 = 仍有效 |
+| `created_at` / `updated_at` | timestamptz | 默认 `now()` | |
+
+⭐⭐ **和另外三张表别混**（这是最容易理解错的一处）：
+
+| 存什么 | 在哪 |
+|---|---|
+| 会话原文（照原样，不提炼） | `df_message` + LangGraph checkpoint |
+| 空间里的资料原文（RAG 检索） | `df_document_chunk` |
+| **提炼后的一句话结论（跨会话复用）** | **`df_memory`** |
+
+⭐ **注入侧现在是"按作用域各取最近几条"，不是向量召回**（v3.25 据 `services/memory/inject.py` 校正）：每轮对话取 global ≤5 条 / space ≤8 条 / session ≤3 条，
+再按字符预算（300 / 800 / 300）拼成一段塞进 system prompt。embedding 目前的用途是**写入时判重**（同作用域相似度 ≥ `0.92` 当同一条，走更新）。
+将来改成"先按 scope/space 过滤再算相似度"时，**别退化成先全库搜再过滤** —— 过滤必须在相似度之前，否则近似索引会把该看到的行挤掉。
+⚠️ `space` 层记忆是**空间隔离**的一部分：把别的空间的记忆注入进来等于跨空间串味，比检索结果串味更严重（它是"结论"不是"资料"）。
+
+### 5.12 df_subject（空间内科目，2026-11-26 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | `bigserial` | PK | |
+| `user_id` | bigint | 索引 `(user_id, space_id)` | |
+| `space_id` | bigint | FK → `df_space`，`ON DELETE CASCADE` | 删空间级联删科目 |
+| `name` | varchar(30) | 唯一 `(user_id, space_id, name)` | 科目名，如 `LangGraph` / `MySQL` / `复盘` |
+| `created_at` | timestamptz | 默认 `now()` | |
+
+⭐ **为什么要这张表**（而不是继续用自由文本）：打卡、计划、统计都按 `subject` 聚合，自由文本会出现「LangGraph / langgraph / LangGraph 中断」三个名字各算一份，统计直接失真。
+⚠️ 它是**分类字典**，不是打卡的外键：`df_study_record.subject` 仍是文本快照（删科目不改历史，见 §4.15）。
+
+### 5.13 df_user_setting（用户设置，2026-11-26 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `user_id` | bigint | PK（1:1 用户） | |
+| `llm_api_key` | text | 可空 | **Fernet 密文**（密钥由 `JWT_SECRET` 派生）；接口只回掩码 |
+| `llm_base_url` | varchar(255) | 可空 | 自定义 OpenAI 兼容地址 |
+| `llm_model` | varchar(80) | 可空 | 自定义模型名 |
+| `enabled_models` | jsonb | 默认 `[]` | 勾选启用的模型 id（去重保序） |
+| `model_group` | varchar(40) | 可空 | 模型分组标签，如「阿里」 |
+| `updated_at` | timestamptz | 默认 `now()` | |
+
+⚠️ **为什么不塞进 `df_user`**：设置会继续长（主题、默认空间、导出偏好…），塞进账号表会让每次鉴权查询都拖着这些列；而且 Key 要加密、和口令哈希是两套处理，混在一张表容易被一把 `select` 带走。
 
 ---
 
@@ -1206,6 +1584,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | 接口 | 说明 |
 |---|---|
 | `POST /auth/login` | 当然 |
+| `POST /auth/register` | **v3.25 补充**：注册本来就发生在登录前，不可能已经有 token；受 `ALLOW_SIGNUP` 开关控制（关闭时 403 `FORBIDDEN`） |
 | `GET /health` | 探活；要 token 的话容器编排探不到，会一直判死 |
 | `GET /docs`、`GET /openapi.json` | FastAPI 自带；**生产环境应关闭**（`docs_url=None`） |
 
@@ -1247,3 +1626,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.20 | 2026-11-25 | **`thread_id` 口径修正（与 ADR-007 / ARCH §4.3 对齐）**：`thread_id = str(conversation_id)`，作废旧示例里的计划独立 thread（`plan-u1-...`）；§2.2 新增**必填** `conversation_id`（不接受服务端隐式建会话，会撞 `df_conversation.space_id` 外键）；§2.2 响应补「`thread_id` 原样回传」说明；§2.3 记录刷新丢 `thread_id` 的已知限制与重生成约定；§2.4 明确只返回 `approved` 计划、草案不落表；§5.2 `thread_id` 字段说明同步 |
 | v3.21 | 2026-11-25 | **§2.3 `action` 对齐 LangChain v1 `HumanInTheLoopMiddleware` 三态**：`approve` / `revise` → **`approve` / `edit` / `reject`**；`revise` 拆成"直接改"（`edit` + 完整 `days`，走 `saving`→`approved`，不再生成一轮）与"换一版"（`reject` + `message`，理由回灌模型走 `revising`→`pending_approval`）；`feedback` 改名 `message` 且只在 `reject` 时必填；`days` 为完整计划、非增量补丁。理由：官方三态是事实标准，前端与后端两套语义迟早对不上 |
 | v3.22 | 2026-11-25 | **新增 §2.5 计划 CRUD（4 个接口）**：`GET /plans`（列表，含历史）、`POST /plans`（**幂等**：同周覆盖，旧版转 `superseded`）、`PATCH /plans/{id}`（只能改 `approved`）、`DELETE /plans/{id}`；`PlanOut` 结构统一定义；错误码补 `PLAN_CONFLICT`(409) 并改写 `PLAN_NOT_FOUND` 含义（不再只指 `thread_id`）。定位：**用户直接读写**，与 §2.2/§2.3 的 AI 生成（SSE + 中断）并存，两条路共用 `services/plan_service.py` |
+| v3.23 | 2026-11-26 | **新增 §4.6.1 对话内确认卡**：`GET /conversations/{id}/pending`（刷新后把卡捞回来）+ `POST /conversations/{id}/resume`（SSE，`decision=approve/reject`，`reject` 的理由回灌给模型重排）。背景：AI 在聊天里要写库（存/删计划）时用 `interrupt` 硬停，不再走"计划页 AI 生成"那条路 |
+| v3.24 | 2026-11-26 | **新增 §4.6.2 用户设置与自带模型 Key（BYOK）**：`GET /settings/account`、`GET/PUT/DELETE /settings/llm`；Key 以 Fernet 密文入库、接口只回掩码、保存前先真发一次最小请求校验；`model` / `thinking_level` 在没配 Key 时同样生效（服务端 Key + 你的偏好） |
+| v3.25 | 2026-11-26 | **把文档对齐代码（`api/v1/*.py` + `schemas/*.py` 逐条核过）**：① §2.2/§2.3 加「**未实现**」横幅 —— `POST /plans/generate` / `POST /plans/confirm` 在代码里不存在，2026-11-26 已改道对话内确认卡（§4.6.1），并记录真实 `resume` **只有 approve/reject、没有 `edit` 分支**这个缺口；② 补缺失接口：§4.14 记忆（`GET/PATCH/DELETE /memories`，三层作用域）、§4.15 空间科目（`df_subject`，打卡/计划/统计按科目聚合）、§4.16 手写笔记（`POST /spaces/{id}/notes`，同标题覆盖）、§4.17 空间版资料（`/spaces/{id}/documents`，并更正 §4.9 已作废的理由）、§4.6.2 补 `thinking_enabled` / `enabled_models` / `model_group` 与 `GET /settings/models/available`、§4.18 运维指标（`GET /admin/metrics`，此前整节缺失）；③ §4.8 SSE 事件表**增 `reasoning`**（qwen `reasoning_content`）与 `pending_approval`，并校正 `stage` 实际只有一个取值、`ping`/`error` **当前代码不推**、角标必须按 `items[].cite` 匹配而非数组下标（原"`[n]`↔`items[n-1]` 严格同序"作废）；④ §1 打卡补 `space_id`（含"不校验归属"的已知缺口）；⑤ 数据模型补 `space_id`（`df_study_record` / `df_study_plan` / `df_document` / `df_document_chunk`）与三张新表 `df_memory` / `df_subject` / `df_user_setting`；§0 补 `MEMORY_NOT_FOUND` / `SUBJECT_NOT_FOUND` / `SETTING_INVALID`；更正 `role` 的笔误（`auth.py` → `user`）。真实路由共 **39 条**（原口径"28 条"是漏数） |
+| v3.26 | 2026-11-27 | **下线整套「思考/推理」契约**：生成模型换为 `deepseek-v4.1-flash-1017`（不返回 `reasoning_content`），删除 SSE `reasoning` 事件与 `df_user_setting.thinking_*` 两列（迁移 `e1f2a3b4c5d6`）；旧客户端再传 `thinking_level` / `thinking_enabled` 会被 Pydantic 忽略，不报 500 |

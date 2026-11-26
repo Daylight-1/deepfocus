@@ -69,8 +69,8 @@ async def chat(
                 yield {"type": "pending_approval", **data}
                 continue
             elif kind == "reasoning":
-                # 思考过程：和正文分开推，前端放在可折叠面板里
-                yield {"type": "reasoning", "conversation_id": conversation_id, "text": data}
+                # 2026-11-27 下线：生成模型不再产出 reasoning_content（见 agent/llm.py 注释）。
+                # 保留这个分支只为兼容旧客户端 —— 正常不会再触发。
                 continue
             full+=data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
@@ -124,7 +124,7 @@ async def resume(
                 yield {"type": "pending_approval", **data}
                 continue
             elif kind == "reasoning":
-                yield {"type": "reasoning", "conversation_id": conversation_id, "text": data}
+                # 同上（resume 通道）：已下线，不再向前端推。
                 continue
             full += data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
