@@ -7,12 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.agent.context import AgentContext
+from deepfocus.agent.llm import build_chat_model
 from deepfocus.agent.runtime import runtime
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound
 from deepfocus.models import Conversation
 from deepfocus.repositories import conversation_repo, message_repo, space_repo, trace_repo
+from deepfocus.services import user_setting_service
 from deepfocus.services.agent import ToolBox, make_tool_trace_writer
 from deepfocus.services.memory import build_context as build_memory_context
 from deepfocus.services.rag.rerank import RERANK_ENABLED, search_reranked
@@ -23,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 def _agent_ctx(
-    user_id: int, tool_mode: bool = True, space_id: int | None = None
+    user_id: int, tool_mode: bool = True, space_id: int | None = None, llm=None
 ) -> AgentContext:
     """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。
 
@@ -36,9 +38,11 @@ def _agent_ctx(
             user_id,
             telemetry=make_tool_trace_writer(user_id),
             space_id=space_id,
+            llm=llm,
         ),
         tool_mode=tool_mode,
         space_id=space_id,
+        llm=llm,
     )
 
 
@@ -52,6 +56,23 @@ async def _conversation_space_id(conversation_id: int) -> int | None:
 
 def _agent_config(conversation_id: int) -> dict:
     return {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+
+
+async def _user_llm(user_id: int):
+    """BYOK：用户配了自己的 Key 就用他的模型，否则返回 None（节点回落服务端默认）。"""
+    try:
+        async with SessionLocal() as db:
+            cfg = await user_setting_service.get_llm_config(db, user_id)
+        # 不论用谁的 Key：模型名与思考强度都要按用户偏好来（服务端 Key 时也一样）
+        return build_chat_model(
+            api_key=cfg["api_key"],
+            base_url=cfg["base_url"],
+            model=cfg["model"],
+            thinking_level=cfg.get("thinking_level"),
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("读取用户模型设置失败，本轮用服务端默认 Key", exc_info=True)
+    return None
 
 
 async def _settle_pending(config: dict, ctx: AgentContext) -> None:
@@ -138,7 +159,8 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
     # 不能像以前那样把请求级 session 塞进去 —— ToolNode 会 gather 并发调多个工具，
     # 共用一个 AsyncSession 会报 concurrent operations are not permitted（实测过）。
     space_id = await _conversation_space_id(conversation_id)
-    ctx = _agent_ctx(user_id, tool_mode, space_id=space_id)
+    user_llm = await _user_llm(user_id)
+    ctx = _agent_ctx(user_id, tool_mode, space_id=space_id, llm=user_llm)
     # 三层记忆（global / space / session）→ 一段文本；读不到就空串，不影响对话
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
@@ -152,9 +174,13 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
                 # 检索入口：精排开（2026-11-25 实测 chunkR@6 86.7%→95.0%）→ 多取候选再重排；
                 # 否则走普通检索（改写开关默认关，等价于原始 search）。
                 if RERANK_ENABLED:
-                    chunks = await search_reranked(db, user_id, content, space_id=space_id)
+                    chunks = await search_reranked(
+                        db, user_id, content, space_id=space_id, llm=user_llm
+                    )
                 else:
-                    chunks = await search_with_rewrite(db, user_id, content, space_id=space_id)
+                    chunks = await search_with_rewrite(
+                        db, user_id, content, space_id=space_id, llm=user_llm
+                    )
                 primary_n = len(chunks)  # ← 原始召回条数，后面 trace 要用
                 status = "empty" if not chunks else "ok"
                 if SECTION_EXPAND_ENABLED and chunks:
@@ -243,7 +269,8 @@ async def resume_stream(
     拒绝理由会回灌给模型，它据此重排 —— 只传 False 的话它只会原样再排一遍。
     """
     space_id = await _conversation_space_id(conversation_id)
-    ctx = _agent_ctx(user_id, space_id=space_id)
+    user_llm = await _user_llm(user_id)
+    ctx = _agent_ctx(user_id, space_id=space_id, llm=user_llm)
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
             _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id

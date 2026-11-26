@@ -18,3 +18,5 @@ class AgentContext:
     space_id: int | None = None
     # 三层记忆编译好的 prompt 片段（service 层调 services/memory 编好，agent/ 只负责拼进去）
     memory_block: str = ""
+    # 本请求用的模型实例（BYOK：用户自己的 Key）；None = 用服务端默认
+    llm: Any = None

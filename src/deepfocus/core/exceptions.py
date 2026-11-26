@@ -60,6 +60,13 @@ class MemoryNotFound(DomainError):
     http_status = 404
 
 
+class SettingInvalid(DomainError):
+    """设置项不合法（Key 校验失败 / base_url 格式错）。"""
+
+    code = "SETTING_INVALID"
+    http_status = 400
+
+
 class SubjectNotFound(DomainError):
     """科目不存在，或不属于当前用户。"""
 

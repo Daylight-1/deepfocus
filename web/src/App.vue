@@ -24,6 +24,8 @@ import DocsView from './views/DocsView.vue';
 import StatsView from './views/StatsView.vue';
 import OpsView from './views/OpsView.vue';
 import MemoryView from './views/MemoryView.vue';
+import SettingsView from './views/SettingsView.vue';
+import ProfileView from './views/ProfileView.vue';
 import LoginView from './views/LoginView.vue';
 import { clearToken, getToken } from './api/token';
 
@@ -80,11 +82,17 @@ const VIEWS = {
   docs: DocsView,
   stats: StatsView,
   memory: MemoryView,
+  settings: SettingsView,
+  profile: ProfileView,
   ops: OpsView,
 };
 
 const currentView = computed(() => VIEWS[app.page] || TodayView);
-const currentLabel = computed(() => (NAV.find((n) => n.key === app.page) || NAV[0]).label);
+const currentLabel = computed(() => {
+  if (app.page === 'settings') return '设置';
+  if (app.page === 'profile') return '个人主页';
+  return (NAV.find((n) => n.key === app.page) || NAV[0]).label;
+});
 
 const authed = ref(!!getToken());
 
@@ -125,7 +133,7 @@ onMounted(() => {
   if (getToken()) loadSpaces();
   document.documentElement.setAttribute('data-scene', app.scene);
   const h = (location.hash || '').replace('#', '');
-  if (NAV.some((n) => n.key === h)) app.page = h;
+  if (VIEWS[h]) app.page = h;   // 设置页不在 NAV 里，但也是合法页面
   app.entered = true;
   window.addEventListener('df:unauthorized', () => {
     authed.value = false;
@@ -146,6 +154,8 @@ onMounted(() => {
       @go="go"
       @toggle="toggleRail"
       @scene="pickScene"
+      @settings="go('settings')"
+      @profile="go('profile')"
       @logout="logout"
     />
 

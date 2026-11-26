@@ -15,6 +15,7 @@ from deepfocus.models.study_record import StudyRecord
 from deepfocus.models.subject import Subject
 from deepfocus.models.trace import Trace
 from deepfocus.models.user import User
+from deepfocus.models.user_setting import UserSetting
 
 __all__ = [
     "Conversation",
@@ -28,4 +29,5 @@ __all__ = [
     "Subject",
     "Trace",
     "User",
+    "UserSetting",
 ]

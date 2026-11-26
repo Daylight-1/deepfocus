@@ -65,10 +65,10 @@ def _clean_lines(text: str) -> list[str]:
     return uniq[:REWRITE_MAX_QUERIES]
 
 
-async def expand_queries(question: str) -> list[str]:
+async def expand_queries(question: str, llm=None) -> list[str]:
     """生成额外的检索式（不含原问题）。任何异常都返回空列表 —— 改写失败不能拖垮检索。"""
     try:
-        resp = await get_chat_model().ainvoke(
+        resp = await (llm or get_chat_model()).ainvoke(
             [SystemMessage(content=REWRITE_PROMPT), HumanMessage(content=question)]
         )
     except Exception as exc:  # noqa: BLE001
@@ -99,6 +99,7 @@ async def search_with_rewrite(
     min_score: float = 0.5,
     force: bool = False,
     space_id: int | None = None,
+    llm=None,
 ) -> list[dict]:
     """先正常检索；最高分低于阈值时才改写重检，多路结果合并。
 
@@ -113,7 +114,7 @@ async def search_with_rewrite(
         if best >= REWRITE_TRIGGER:
             return base  # 已经查得够好，不花这笔钱
 
-    variants = await expand_queries(question)
+    variants = await expand_queries(question, llm=llm)
     if not variants:
         return base
 

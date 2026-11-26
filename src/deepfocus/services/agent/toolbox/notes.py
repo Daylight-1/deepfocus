@@ -43,11 +43,13 @@ class NotesTools(BaseTools):
                 # 与 chat_stream 走同一条链路：精排开就多取候选再重排，否则走原始检索
                 if RERANK_ENABLED:
                     chunks = await search_reranked(
-                        db, self._user_id, query, top_k=top_k, space_id=self._space_id
+                        db, self._user_id, query, top_k=top_k,
+                        space_id=self._space_id, llm=self._llm,
                     )
                 else:
                     chunks = await search_with_rewrite(
-                        db, self._user_id, query, top_k=top_k, space_id=self._space_id
+                        db, self._user_id, query, top_k=top_k,
+                        space_id=self._space_id, llm=self._llm,
                     )
         except Exception as exc:  # noqa: BLE001
             logger.warning("search_notes 检索失败", exc_info=True)

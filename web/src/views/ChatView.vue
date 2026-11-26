@@ -13,7 +13,7 @@ import {
   openSpace,
   spaceName,
 } from '../store/app';
-import { convApi } from '../api';
+import { convApi, docsApi, modelsApi, settingsApi } from '../api';
 import { renderChatMarkdown, renderMarkdown } from '../lib/markdown';
 import Modal from '../components/Modal.vue';
 import Icon from '../components/Icon.vue';
@@ -44,8 +44,85 @@ function onDocClick(e) {
   if (!e.target.closest('.cite-pop')) citePop.value = null;
 }
 
+/* —— 模型 / 思考强度（BYOK，改完下一轮生效） —— */
+const spaceDocs = ref([]);
+const THINK_LABEL = { off: 'off', low: 'low', medium: 'medium', high: 'high' };
+const THINK_LONG = { off: 'off', low: 'low', medium: 'medium', high: 'high' };
+const llmCfg = ref({
+  configured: false,
+  model: null,
+  thinking_level: 'medium',
+  thinking_enabled: true,
+  source: 'server',
+});
+const modelOpen = ref(false);
+const thinkOpen = ref(false);
+const modelDraft = ref('');
+
+const modelLabel = computed(() => llmCfg.value.model || '服务端默认');
+const thinkFullLabel = computed(() => THINK_LONG[llmCfg.value.thinking_level] || 'Medium');
+
+
+async function loadSpaceDocs() {
+  if (!app.openSpaceId) {
+    spaceDocs.value = [];
+    return;
+  }
+  try {
+    const data = await docsApi.list(app.openSpaceId);
+    spaceDocs.value = data.documents || [];
+  } catch (e) {
+    spaceDocs.value = [];
+  }
+}
+
+function fileLabel(name) {
+  const n = name || '';
+  return n.split('/').pop();
+}
+
+/* 输入框跟着内容长高（最多 140px） */
+function autoGrow(e) {
+  const el = e.target;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 140) + 'px';
+}
+
+function resetInputHeight() {
+  document.querySelectorAll('.inbox textarea').forEach((el) => {
+    el.style.height = 'auto';
+  });
+}
+
+async function loadLlmCfg() {
+  try {
+    llmCfg.value = await settingsApi.getLlm();
+  } catch (e) {}
+}
+
+async function saveModel(name) {
+  const model = (name || '').trim();
+  modelOpen.value = false;
+  /* 空串 = 清空模型，回落服务端默认 */
+  try {
+    llmCfg.value = await settingsApi.saveLlm({ model });
+  } catch (e) {
+    alert(e.message || '模型设置保存失败');
+  }
+}
+
+async function saveThinking(level) {
+  thinkOpen.value = false;
+  try {
+    llmCfg.value = await settingsApi.saveLlm({ thinking_level: level });
+  } catch (e) {
+    alert(e.message || '思考强度保存失败');
+  }
+}
+
 onMounted(async () => {
   await loadSpaces();
+  await Promise.all([loadLlmCfg(), loadSpaceDocs()]);
   document.addEventListener('click', onDocClick);
   // 从别的页面切回聊天页时组件会重新挂载，滚动位置归零 —— 恢复到最后一条
   if (app.messages.length) await scrollToBottom();
@@ -330,6 +407,7 @@ async function send() {
   }
 
   input.value = '';
+  resetInputHeight();
   app.sending = true;
 
   // 本地先显示用户消息（服务端也会存一份）
@@ -457,6 +535,7 @@ function onKeydown(e) {
     <div class="chat-main">
       <div class="chat-flex" :class="{ rail: !!activeConv, 'rail-closed': activeConv && !railOpen }">
         <div class="chat-col">
+          <!-- 会话标题（必须在输入区之前：之前放在 chat-shell 后面，会跑到输入框下面） -->
           <button
             v-if="activeConv"
             class="rail-toggle"
@@ -465,10 +544,9 @@ function onKeydown(e) {
           >{{ railOpen ? '›' : '‹' }}</button>
           <div v-if="activeConv" class="chat-hd">
             <div class="chat-hd-l">
-                  <div class="chat-hd-t">{{ currentSpaceName }}</div>
+              <div class="chat-hd-t">{{ activeConv ? activeConv.title : "新对话" }}</div>
             </div>
           </div>
-
           <div class="chat-shell">
             <!-- 首页状态 -->
             <div v-if="!activeConv" class="chat-home on">
@@ -489,14 +567,43 @@ function onKeydown(e) {
                       v-model="input"
                       rows="1"
                       placeholder="今天学点什么？问吧，或让它出题…"
-                      @keydown="onKeydown"
+                      @keydown="onKeydown" @input="autoGrow"
                     ></textarea>
-                    <button v-if="!app.sending" class="send" :disabled="!input.trim()" @click="send">
-                      <Icon name="send" :size="16" />
-                    </button>
-                    <button v-else class="send stop" title="停止生成" @click="stopGenerating">
-                      <span class="stop-sq"></span>
-                    </button>
+                    <div class="composer-foot">
+                        <span class="cf-hint">Enter 发送 · Shift+Enter 换行</span>
+                        <div class="cf-right">
+                          <div class="cf-pop-wrap">
+                            <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen; thinkOpen = false">
+                              {{ modelLabel }}<Icon name="chevronDown" :size="11" />
+                            </button>
+                            <div v-if="modelOpen" class="mpop">
+                                                            <div v-if="llmCfg.model_group" class="mp-group">{{ llmCfg.model_group }}</div>
+                              <button v-for="m in llmCfg.enabled_models || []" :key="m" class="mp-item" @click="saveModel(m)">
+                                {{ m }}<span v-if="llmCfg.model === m">✓</span>
+                              </button>
+                              <div v-if="!(llmCfg.enabled_models || []).length" class="mp-item" style="opacity:.7">先到设置里勾选并确认模型</div>
+
+                            </div>
+                          </div>
+
+                          <div v-if="llmCfg.thinking_enabled !== false" class="cf-pop-wrap">
+                            <button class="cf-chip" title="推理等级（下一轮生效）" @click="thinkOpen = !thinkOpen; modelOpen = false">
+                              {{ thinkFullLabel }}<Icon name="chevronDown" :size="11" />
+                            </button>
+                            <div v-if="thinkOpen" class="mpop">
+                              <button v-for="lv in ['off','low','medium','high']" :key="lv" class="mp-item" @click="saveThinking(lv)">
+                                {{ THINK_LONG[lv] }}<span v-if="llmCfg.thinking_level === lv">✓</span>
+                              </button>
+                            </div>
+                          </div>
+                          <button v-if="!app.sending" class="send" :disabled="!input.trim()" @click="send">
+                            <Icon name="send" :size="16" />
+                          </button>
+                          <button v-else class="send stop" title="停止生成" @click="stopGenerating">
+                            <span class="stop-sq"></span>
+                          </button>
+                        </div>
+                      </div>
                   </div>
                 </div>
               </div>
@@ -576,16 +683,43 @@ function onKeydown(e) {
                   id="input"
                   v-model="input"
                   rows="1"
-                  :disabled="app.sending"
-                  placeholder="继续问…"
-                  @keydown="onKeydown"
+                  placeholder="问点什么，或者让它整理这周的笔记…"
+                  @keydown="onKeydown" @input="autoGrow"
                 ></textarea>
-                <button v-if="!app.sending" class="send" :disabled="!input.trim()" @click="send">
-                  <Icon name="send" :size="16" />
-                </button>
-                <button v-else class="send stop" title="停止生成" @click="stopGenerating">
-                  <span class="stop-sq"></span>
-                </button>
+                <div class="composer-foot">
+                        <span class="cf-hint">Enter 发送 · Shift+Enter 换行</span>
+                        <div class="cf-right">
+                          <div class="cf-pop-wrap">
+                            <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen; thinkOpen = false">
+                              {{ modelLabel }}<Icon name="chevronDown" :size="11" />
+                            </button>
+                            <div v-if="modelOpen" class="mpop">
+                                                            <button v-for="m in modelFiltered.slice(0, 30)" :key="m" class="mp-item" @click="saveModel(m)">
+                                {{ m }}<span v-if="llmCfg.model === m">✓</span>
+                              </button>
+                              <div v-if="!modelFiltered.length" class="mp-item" style="opacity:.7">先到设置里勾选模型</div>
+
+                            </div>
+                          </div>
+
+                          <div v-if="llmCfg.thinking_enabled !== false" class="cf-pop-wrap">
+                            <button class="cf-chip" title="推理等级（下一轮生效）" @click="thinkOpen = !thinkOpen; modelOpen = false">
+                              {{ thinkFullLabel }}<Icon name="chevronDown" :size="11" />
+                            </button>
+                            <div v-if="thinkOpen" class="mpop">
+                              <button v-for="lv in ['off','low','medium','high']" :key="lv" class="mp-item" @click="saveThinking(lv)">
+                                {{ THINK_LONG[lv] }}<span v-if="llmCfg.thinking_level === lv">✓</span>
+                              </button>
+                            </div>
+                          </div>
+                          <button v-if="!app.sending" class="send" :disabled="!input.trim()" @click="send">
+                            <Icon name="send" :size="16" />
+                          </button>
+                          <button v-else class="send stop" title="停止生成" @click="stopGenerating">
+                            <span class="stop-sq"></span>
+                          </button>
+                        </div>
+                      </div>
               </div>
             </template>
           </div>
@@ -593,22 +727,26 @@ function onKeydown(e) {
 
         <aside v-if="activeConv" class="ctx-rail">
           <div class="cx-card">
-            <div class="cx-hd">空间资料</div>
-            <button class="cx-file on"><Icon name="file" :size="14" />检查点与持久化.pdf</button>
-            <button class="cx-file on"><Icon name="file" :size="14" />12.子图.md</button>
-            <button class="cx-file"><Icon name="file" :size="14" />错题本.md</button>
-            <div class="cx-note">勾选的资料会作为回答依据（RAG 待接入）</div>
+            <div class="cx-hd">{{ currentSpaceName }} · 空间资料</div>
+            <button
+              v-for="d in spaceDocs.slice(0, 4)"
+              :key="d.id"
+              class="cx-file"
+              :title="d.source_name"
+              @click="app.page = 'docs'; location.hash = 'docs'"
+            >
+              <Icon name="file" :size="14" />{{ fileLabel(d.origin_filename || d.source_name) }}
+            </button>
+            <div v-if="!spaceDocs.length" class="cx-note">这个空间还没有资料，去「资料」页上传或写笔记。</div>
           </div>
           <div class="cx-card">
             <div class="cx-hd">快捷操作</div>
-            <button class="cx-act" @click="input = '基于本空间的资料，给我出 3 道练习题'"><Icon name="spark" :size="14" />出 3 道练习题</button>
             <button class="cx-act" @click="input = '帮我总结这段对话的要点'"><Icon name="file" :size="14" />生成对话摘要</button>
           </div>
           <div class="cx-card">
             <div class="cx-hd">本空间</div>
             <div class="cx-stat"><span>对话数</span><b>{{ convList.length }}</b></div>
-            <div class="cx-stat"><span>累计专注</span><b>—</b></div>
-            <div class="cx-stat"><span>连续打卡</span><b>—</b></div>
+            <div class="cx-stat"><span>资料数</span><b>{{ spaceDocs.length }}</b></div>
           </div>
         </aside>
       </div>
@@ -679,6 +817,85 @@ function onKeydown(e) {
 </template>
 
 <style scoped>
+.mp-group {
+  padding: 4px 9px 3px; font-size: 10.5px; font-weight: 600;
+  color: var(--ink-3); letter-spacing: .04em;
+}
+
+/* 去掉输入框里的“小边框”：全局 textarea 样式会钻进来 */
+.inbox textarea, .inbox #input {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  padding: 2px 0 !important;
+}
+
+/* 输入框跟着内容长高：父级是 column flex，必须把 #input 的 flex:1 关掉，
+   否则高度被 flex 分配吃掉，JS 设 height 也不生效。 */
+.inbox #input { flex: none; height: auto; }
+
+/* 输入框两段式：上面写字，下面一行是模型/推理等级 + 发送 */
+.inbox { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px 8px; }
+.composer-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px;
+}
+.cf-hint { font-size: 10.5px; color: var(--ink-3); opacity: 0.75; }
+.cf-right { display: inline-flex; align-items: center; gap: 4px; }
+.cf-pop-wrap { position: relative; }
+.cf-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 8px; border-radius: 8px;
+  border: none; background: transparent;
+  color: var(--ink-3); font-size: 11.5px; cursor: pointer;
+  transition: background 140ms, color 140ms;
+}
+.cf-chip:hover { background: rgba(20, 22, 26, 0.05); color: var(--ink); }
+html[data-scene="dark"] .cf-chip:hover { background: rgba(255, 255, 255, 0.07); }
+.composer-foot .mpop { bottom: calc(100% + 8px); top: auto; right: 0; }
+
+/* 顶部工具条：模型 + 思考强度（常驻） */
+.chat-tools {
+  display: flex; justify-content: flex-end; gap: 6px;
+  padding: 2px 0 6px; flex: none;
+}
+.chat-tools-inner { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 模型 / 思考强度 chips */
+.chat-hd { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.chat-hd-r { display: inline-flex; align-items: center; gap: 6px; }
+.mch { position: relative; }
+.mchip {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 10px;
+  border-radius: 999px; border: 1px solid var(--glass-line);
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--ink-2); font-size: 11.5px; cursor: pointer;
+  transition: background 140ms;
+}
+.mchip:hover { background: #fff; color: var(--ink); }
+.mchip-k { color: var(--ink-3); font-size: 10.5px; }
+.mpop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 50;
+  min-width: 168px; padding: 5px;
+  border-radius: 12px; border: 1px solid var(--glass-border);
+  background: var(--surface); box-shadow: var(--shadow-2);
+}
+.mp-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 10px; border: none; border-radius: 8px; background: transparent;
+  color: var(--ink-2); font-size: 12px; cursor: pointer; text-align: left;
+}
+.mp-item:hover { background: rgba(20, 22, 26, 0.06); color: var(--ink); }
+.mp-sep { height: 1px; margin: 4px 6px; background: var(--glass-line); }
+.mp-input {
+  width: 100%; box-sizing: border-box; height: 30px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--glass-line);
+  background: var(--surface-2); color: var(--ink); font-size: 12px;
+}
+
 /* 思考过程：和正文分开，可折叠 */
 .reason {
   margin: 2px 0 10px;

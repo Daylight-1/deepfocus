@@ -557,6 +557,49 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 ⚠️ `resume` 会**继续产出正文**（"已保存"），所以是 SSE 不是普通 JSON；这段正文同样会落库。
 ⚠️ 用户不点确认、直接发下一条消息时，服务端先按 `reject` 把悬挂中断收尾（避免孤立 `tool_calls` 让下次模型调用 400）。
 
+### 4.6.2 用户设置与自带模型 Key（BYOK）
+
+> **v3.24 新增（2026-11-26）**。用户可以在「设置」页填自己的模型 Key，
+> 之后对话与排计划都走他自己的额度；不填则回落服务端默认 Key。
+
+**`GET /settings/account` → `200`**
+
+```json
+{"user_id": 1, "username": "xiaoxin"}
+```
+
+**`GET /settings/llm` → `200`**
+
+```json
+{"configured": true, "source": "user", "api_key_mask": "sk-a…1234",
+ "base_url": null, "model": "qwen3.7-plus", "thinking_level": "medium"}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `configured` | 是否已配置自己的 Key |
+| `source` | `user` = 用你的；`server` = 服务端默认 |
+| `api_key_mask` | **永远只回掩码**，接口不返回明文 |
+| `model` | 模型名；`null` = 服务端默认。**即使没配 Key 也会生效** |
+| `thinking_level` | 思考强度：`off` / `low` / `medium` / `high`（聊天页可改） |
+| `warning` | 可选：Key 解不开（服务端密钥变更）时提示重填 |
+
+**`PUT /settings/llm`**
+
+```json
+{"api_key": "sk-...", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+ "model": "qwen3.7-plus", "thinking_level": "high"}
+```
+
+- 字段传 `null`/省略 = 不改；**传空串 = 清空并回落默认**；清空 Key 用 `DELETE`
+- `thinking_level` 与 `model` 在没有自带 Key 时同样生效（服务端 Key + 你的偏好）
+- 保存前会用一次最小请求校验 Key；失败返回 `400 SETTING_INVALID`，不落库
+- Key 以 Fernet 密文入库（密钥由 `JWT_SECRET` 派生）
+
+**`DELETE /settings/llm` → `200`**
+
+清空自己的 Key，回落服务端默认。
+
 ### 4.7 DELETE /conversations/{conversation_id}
 
 **路径参数**

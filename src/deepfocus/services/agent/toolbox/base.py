@@ -105,11 +105,14 @@ class BaseTools:
         user_id: int,
         telemetry: TelemetryWriter | None = None,
         space_id: int | None = None,
+        llm: Any = None,
     ) -> None:
         self._session_factory = session_factory
         self._user_id = user_id
         # 空间是记忆边界：检索、计划、统计都只在这个空间内
         self._space_id = space_id
+        # BYOK：检索链（改写/精排）也要走用户自己的模型
+        self._llm = llm
         self._telemetry = telemetry
         # ⭐ 本轮引用编号（2026-11-26）：模型要在正文里写 [n] 角标，就必须先有编号可抄。
         # 旧路径是代码把 `[i] 《文件》` 拼进 prompt，所以模型自然会写 [i]；

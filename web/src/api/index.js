@@ -109,3 +109,19 @@ export const subjectsApi = {
   remove: (spaceId, subjectId) =>
     request(`/spaces/${spaceId}/subjects/${subjectId}`, { method: 'DELETE' }),
 };
+
+/* 用户设置：账号 / 自带模型 Key（BYOK） */
+export const settingsApi = {
+  account: () => request('/settings/account'),
+  getLlm: () => request('/settings/llm'),
+  saveLlm: (payload) => request('/settings/llm', { method: 'PUT', body: payload }),
+  clearLlm: () => request('/settings/llm', { method: 'DELETE' }),
+};
+
+/* 我的模型目录 + 用当前 Key 探测供应商可用模型 */
+export const modelsApi = {
+  list: () => request('/settings/models'),
+  add: (payload) => request('/settings/models', { method: 'POST', body: payload }),
+  remove: (pk) => request(`/settings/models/${pk}`, { method: 'DELETE' }),
+  available: () => request('/settings/models/available'),
+};

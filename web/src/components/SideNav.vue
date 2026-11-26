@@ -15,7 +15,8 @@
  *   └─────────────────────┘
  *   折叠后：64px 图标条，只留图标，悬停出 tooltip
  */
-import { computed } from 'vue';
+import { computed, onMounted, ref } from 'vue';
+import { settingsApi } from '../api';
 import Icon from './Icon.vue';
 
 const props = defineProps({
@@ -24,7 +25,17 @@ const props = defineProps({
   open: { type: Boolean, default: false },
   scene: { type: String, default: 'white' },
 });
-const emit = defineEmits(['go', 'toggle', 'scene', 'logout']);
+const emit = defineEmits(['go', 'toggle', 'scene', 'settings', 'profile', 'logout']);
+
+const menu = ref(false);
+const username = ref('');
+onMounted(async () => {
+  try {
+    const acc = await settingsApi.account();
+    username.value = acc.username || '';
+  } catch (e) {}
+});
+const initial = computed(() => (username.value || '?').slice(0, 1).toUpperCase());
 
 const items = computed(() => props.groups.flatMap((g) => g.items));
 </script>
@@ -79,18 +90,16 @@ const items = computed(() => props.groups.flatMap((g) => g.items));
             <Icon name="x" :size="12" /> 暗
           </button>
         </div>
-        <button class="side-icon" title="退出登录" @click="emit('logout')">
-          <Icon name="chevronRight" :size="15" />
-        </button>
       </template>
-      <template v-else>
-        <button class="side-icon" :title="scene === 'dark' ? '切到亮色' : '切到暗色'" @click="emit('scene', scene === 'dark' ? 'white' : 'dark')">
-          <Icon name="spark" :size="16" />
-        </button>
-        <button class="side-icon" title="退出登录" @click="emit('logout')">
-          <Icon name="chevronRight" :size="16" />
-        </button>
-      </template>
+      <button class="side-avatar" :title="username || '账号'" @click="menu = !menu">
+        {{ initial }}
+      </button>
+      <div v-if="menu" class="side-menu">
+        <button class="sm-item" @click="menu = false; emit('profile')">个人主页</button>
+        <button class="sm-item" @click="menu = false; emit('settings')">设置</button>
+        <div class="sm-sep"></div>
+        <button class="sm-item danger" @click="menu = false; emit('logout')">退出登录</button>
+      </div>
     </div>
   </aside>
 </template>
@@ -98,6 +107,9 @@ const items = computed(() => props.groups.flatMap((g) => g.items));
 <style scoped>
 .side {
   position: relative;
+  /* ⚠️ backdrop-filter 会创建层叠上下文：不给 z-index 的话，
+     里面的浮层（头像菜单）会被后面的主面板整块盖住 —— 点得到、看不见。 */
+  z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -236,4 +248,28 @@ html[data-scene="dark"] .side-seg { background: rgba(255, 255, 255, 0.08); }
 }
 .side-icon:hover { background: rgba(20, 22, 26, 0.05); color: var(--ink); }
 html[data-scene="dark"] .side-icon:hover { background: rgba(255, 255, 255, 0.07); }
+
+.side-avatar {
+  width: 30px; height: 30px; flex: none;
+  border-radius: 10px; border: 1px solid var(--glass-line);
+  background: var(--accent-solid); color: var(--ink-invert);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; cursor: pointer;
+  transition: transform 140ms;
+}
+.side-avatar:hover { transform: scale(1.05); }
+.side-menu {
+  position: absolute; left: calc(100% + 10px); bottom: 10px; z-index: 60;
+  min-width: 132px; padding: 5px;
+  border-radius: 12px; border: 1px solid var(--glass-border);
+  background: var(--surface); box-shadow: var(--shadow-2);
+}
+.sm-item {
+  width: 100%; text-align: left; padding: 7px 10px;
+  border: none; border-radius: 8px; background: transparent;
+  color: var(--ink-2); font-size: 12.5px; cursor: pointer;
+}
+.sm-item:hover { background: rgba(20, 22, 26, 0.06); color: var(--ink); }
+.sm-item.danger { color: var(--danger); }
+.sm-sep { height: 1px; margin: 4px 6px; background: var(--glass-line); }
 </style>

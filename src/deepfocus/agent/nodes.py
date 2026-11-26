@@ -64,7 +64,8 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
     return Command(update=reset, goto=goto)
 
 async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: str) -> Command:
-    model = get_chat_model()
+    # BYOK：用户自己配了 Key 就用他的模型实例；没配才回落到服务端默认
+    model = runtime.context.llm or get_chat_model()
     if runtime.context.tool_mode:
         # 形状不变，只换工具集：现在两种模式都挂全量（写工具走确认卡 + resume）
         model = model.bind_tools(ALL_TOOLS)

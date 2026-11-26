@@ -110,6 +110,7 @@ async def search_reranked(
     candidates: int | None = None,
     force: bool = False,
     space_id: int | None = None,
+    llm=None,
 ) -> list[dict]:
     """先多取候选，再 rerank，最后截 top_k。
 
@@ -131,7 +132,7 @@ async def search_reranked(
 # 「证据块能回答问题但排在后面」。两者口径不同 —— 交叉编码器会把"讲同一话题
 # 但不含答案"的块排上来。LLM 排序可以直接下"能不能回答"的指令。
 
-async def llm_rerank(query: str, chunks: list[dict], top_k: int = 6) -> list[dict]:
+async def llm_rerank(query: str, chunks: list[dict], top_k: int = 6, llm=None) -> list[dict]:
     """让生成模型按"能否回答问题"排序；失败则原序返回。"""
     from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -142,7 +143,7 @@ async def llm_rerank(query: str, chunks: list[dict], top_k: int = 6) -> list[dic
 
     listing = "\n".join(f"[{i}] {c['content'][:300]}" for i, c in enumerate(chunks))
     try:
-        resp = await get_chat_model().ainvoke(
+        resp = await (llm or get_chat_model()).ainvoke(
             [SystemMessage(content=RERANK_PROMPT), HumanMessage(content=f"问题：{query}\n\n候选片段：\n{listing}")]
         )
         text = (resp.content if isinstance(resp.content, str) else str(resp.content)).strip()
