@@ -5,7 +5,7 @@
  * 视觉：7 列彩色周视图（参考图的课表块），科目按名字映射到固定粉彩色。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { plansApi } from '../api';
+import { plansApi, subjectsApi } from '../api';
 import { app, spaceName } from '../store/app';
 import Icon from '../components/Icon.vue';
 import Modal from '../components/Modal.vue';
@@ -14,7 +14,17 @@ const loading = ref(true);
 const error = ref('');
 const plan = ref(null);
 const history = ref([]);
+const subjectNames = ref([]);   // 供输入框提示（科目是空间内的分类）
 const pendingDelete = ref(null);
+const detailItem = ref(null);      // 正在看全文的那一项
+const view = ref(localStorage.getItem('df.planView') || 'week');   // week | list
+
+function setView(v) {
+  view.value = v;
+  try {
+    localStorage.setItem('df.planView', v);
+  } catch (e) {}
+}
 const deleting = ref(false);
 
 /* ── 新建计划 ── */
@@ -168,8 +178,24 @@ async function confirmDelete() {
   }
 }
 
-onMounted(load);
-watch(() => app.openSpaceId, load);
+async function loadSubjects() {
+  if (!app.openSpaceId) return;
+  try {
+    const rows = await subjectsApi.list(app.openSpaceId);
+    subjectNames.value = (rows || []).map((s) => s.name);
+  } catch (e) {
+    subjectNames.value = [];
+  }
+}
+
+onMounted(async () => {
+  await load();
+  await loadSubjects();
+});
+watch(() => app.openSpaceId, async () => {
+  await load();
+  await loadSubjects();
+});
 </script>
 
 <template>
@@ -188,6 +214,10 @@ watch(() => app.openSpaceId, load);
       </div>
       <div class="plan-tools">
         <button class="btn-ghost" :disabled="loading" @click="load">刷新</button>
+        <div class="seg">
+          <button class="seg-item" :class="{ on: view === 'week' }" @click="setView('week')">周视图</button>
+          <button class="seg-item" :class="{ on: view === 'list' }" @click="setView('list')">列表</button>
+        </div>
         <button class="btn-ghost" @click="creating ? (creating = false) : openCreate()">
           {{ creating ? '收起' : '新建计划' }}
         </button>
@@ -213,12 +243,13 @@ watch(() => app.openSpaceId, load);
           <b>{{ d.dow }}</b><span>{{ fmtDate(d.date) }}</span><i>{{ dayMinutes(d) }} 分钟</i>
         </div>
         <div v-for="(it, ii) in d.items" :key="ii" class="pf-item">
-          <input v-model="it.subject" class="w-sub" placeholder="科目" maxlength="50" />
+          <input v-model="it.subject" class="w-sub" placeholder="科目" maxlength="50" list="subject-options" />
           <input v-model.number="it.minutes" class="w-min" type="number" min="15" max="240" step="5" />
+          <input v-model="it.detail" class="grow" placeholder="具体学什么（章节/知识点）" maxlength="160" />
           <input v-model="it.reason" class="grow" placeholder="为什么排这项（可空）" maxlength="120" />
           <button class="pf-x" title="删掉这项" @click="d.items.splice(ii, 1)">×</button>
         </div>
-        <button class="pf-add" @click="d.items.push({ subject: '', minutes: 60, reason: '' })">＋ 加一项</button>
+        <button class="pf-add" @click="d.items.push({ subject: '', minutes: 60, reason: '', detail: '' })">＋ 加一项</button>
       </div>
 
       <p v-if="formError" class="pf-err">{{ formError }}</p>
@@ -252,7 +283,7 @@ watch(() => app.openSpaceId, load);
         <div class="ps-note" v-if="plan.note">{{ plan.note }}</div>
       </div>
 
-      <div class="day-board">
+      <div v-if="view === 'week'" class="day-board">
         <article v-for="day in weekDays" :key="day.date" class="day-col" :class="{ empty: !(day.items || []).length }">
           <header class="dc-hd">
             <b>{{ day.dow }}</b>
@@ -260,14 +291,47 @@ watch(() => app.openSpaceId, load);
             <i>{{ dayMinutes(day) }}′</i>
           </header>
           <div class="dc-body">
-            <div v-for="(it, i) in day.items || []" :key="i" class="ev" :class="toneOf(it.subject)">
+            <button
+              v-for="(it, i) in day.items || []"
+              :key="i"
+              class="ev"
+              :class="toneOf(it.subject)"
+              :title="it.detail || it.subject"
+              @click="detailItem = { ...it, date: day.date, dow: day.dow }"
+            >
               <span class="ev-s">{{ it.subject }}</span>
               <span class="ev-m">{{ it.minutes }}′</span>
+              <span v-if="it.detail" class="ev-d">{{ it.detail }}</span>
               <span v-if="it.reason" class="ev-r">{{ it.reason }}</span>
-            </div>
+            </button>
             <p v-if="!(day.items || []).length" class="dc-none">无安排</p>
           </div>
         </article>
+      </div>
+
+      <!-- 列表视图：每项一行，detail 全文，点开看详情 -->
+      <div v-else class="plan-list">
+        <section v-for="day in weekDays" :key="'l' + day.date" class="pl-day">
+          <div class="pl-hd">
+            <b>{{ day.dow }}</b>
+            <span>{{ fmtDate(day.date) }}</span>
+            <i>{{ dayMinutes(day) }} 分钟</i>
+          </div>
+          <p v-if="!(day.items || []).length" class="pl-none">无安排</p>
+          <button
+            v-for="(it, i) in day.items || []"
+            :key="i"
+            class="pl-item"
+            @click="detailItem = { ...it, date: day.date, dow: day.dow }"
+          >
+            <span class="pl-subj" :class="toneOf(it.subject)">{{ it.subject }}</span>
+            <span class="pl-main">
+              <b>{{ it.detail || '（没写具体内容）' }}</b>
+              <i v-if="it.reason">{{ it.reason }}</i>
+            </span>
+            <span class="pl-min">{{ it.minutes }}′</span>
+          </button>
+        </section>
       </div>
 
       <div class="plan-foot">
@@ -286,6 +350,24 @@ watch(() => app.openSpaceId, load);
         </button>
       </div>
     </template>
+
+    <datalist id="subject-options">
+      <option v-for="n in subjectNames" :key="n" :value="n" />
+    </datalist>
+
+    <Modal
+      :open="!!detailItem"
+      :title="detailItem ? `${detailItem.dow || ''} ${fmtDate(detailItem.date)} · ${detailItem.subject}` : ''"
+      :description="detailItem ? `时长 ${detailItem.minutes} 分钟` : ''"
+      confirm-text="关闭"
+      @confirm="detailItem = null"
+      @cancel="detailItem = null"
+    >
+      <div class="dt">
+        <div class="dt-row"><span>具体内容</span><p>{{ detailItem && detailItem.detail ? detailItem.detail : '（模型/表单没写具体内容）' }}</p></div>
+        <div class="dt-row" v-if="detailItem && detailItem.reason"><span>为什么排</span><p>{{ detailItem.reason }}</p></div>
+      </div>
+    </Modal>
 
     <Modal
       :open="!!pendingDelete"
@@ -348,7 +430,8 @@ html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
 }
 .ev-s { font-size: 11.5px; font-weight: 600; }
 .ev-m { font-size: 10.5px; opacity: 0.72; font-variant-numeric: tabular-nums; }
-.ev-r { font-size: 10px; opacity: 0.66; line-height: 1.5; }
+.ev-d { font-size: 10px; opacity: 0.8; line-height: 1.5; }
+.ev-r { font-size: 10px; opacity: 0.55; line-height: 1.5; }
 .ev.mint { background: var(--mint); }
 .ev.peach { background: var(--peach); }
 .ev.lilac { background: var(--lilac); }
@@ -411,4 +494,55 @@ html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
   .day-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .plan-foot { flex-direction: column; }
 }
+
+/* 视图切换 */
+.seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: 999px; background: rgba(20, 22, 26, 0.05); }
+.seg-item {
+  height: 26px; padding: 0 12px; border-radius: 999px; border: none;
+  background: transparent; color: var(--ink-3); font-size: 12px; cursor: pointer;
+}
+.seg-item.on { background: #fff; color: var(--ink); font-weight: 550; box-shadow: 0 1px 2px rgba(20,22,26,.12); }
+
+/* 周视图条目：可点、detail 最多两行 */
+.ev { width: 100%; text-align: left; cursor: pointer; border: none; font-family: inherit; }
+.ev:hover { filter: brightness(0.98); }
+.ev-d {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* 列表视图 */
+.plan-list { display: flex; flex-direction: column; gap: 10px; }
+.pl-day {
+  padding: 12px 14px; border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.55); border: 1px solid var(--glass-border);
+}
+.pl-hd { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.pl-hd b { font-size: 12.5px; }
+.pl-hd span { font-size: 11px; color: var(--ink-3); }
+.pl-hd i { margin-left: auto; font-style: normal; font-size: 11px; color: var(--ink-3); }
+.pl-none { font-size: 11.5px; color: var(--ink-3); margin: 0; }
+.pl-item {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%;
+  padding: 9px 0; border: none; border-top: 1px solid var(--glass-line);
+  background: transparent; text-align: left; cursor: pointer; font-family: inherit;
+}
+.pl-item:hover .pl-main b { color: var(--ink); }
+.pl-subj {
+  flex: none; font-size: 10.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; color: var(--ink);
+}
+.pl-subj.mint { background: var(--mint); }
+.pl-subj.peach { background: var(--peach); }
+.pl-subj.lilac { background: var(--lilac); }
+.pl-subj.sky { background: var(--sky); }
+.pl-subj.rose { background: var(--rose); }
+.pl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pl-main b { font-size: 12.5px; font-weight: 500; color: var(--ink-2); line-height: 1.6; }
+.pl-main i { font-style: normal; font-size: 11px; color: var(--ink-3); }
+.pl-min { flex: none; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+/* 详情弹窗内容 */
+.dt { display: flex; flex-direction: column; gap: 12px; }
+.dt-row { display: flex; flex-direction: column; gap: 4px; }
+.dt-row span { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.dt-row p { margin: 0; font-size: 12.5px; line-height: 1.8; color: var(--ink); }
 </style>

@@ -11,7 +11,13 @@ from deepfocus.repositories import space_repo
 from deepfocus.schemas.conversation import ConversationCreate, ConversationOut
 from deepfocus.schemas.document import DocumentListOut, DocumentOut, NoteIn
 from deepfocus.schemas.space import SpaceCreate, SpaceOut
-from deepfocus.services import conversation_service, document_service, space_service
+from deepfocus.schemas.subject import SubjectCreate, SubjectOut
+from deepfocus.services import (
+    conversation_service,
+    document_service,
+    space_service,
+    subject_service,
+)
 
 router=APIRouter()
 
@@ -93,3 +99,39 @@ async def create_space_note(
     return await document_service.create_note(
         db, user_id, space_id, payload.title, payload.content
     )
+
+
+# ---------------------------------------------------------------- 空间内的科目
+# 科目是空间内部的分类：打卡、计划、统计都按它聚合；同一空间内同名唯一。
+
+@router.get("/{space_id}/subjects", response_model=list[SubjectOut])
+async def list_subjects(
+    space_id: int,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    await _require_space(db, user_id, space_id)
+    return await subject_service.list_subjects(db, user_id, space_id)
+
+
+@router.post("/{space_id}/subjects", status_code=201, response_model=SubjectOut)
+async def create_subject(
+    space_id: int,
+    payload: SubjectCreate,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """新建科目。同名已存在时直接返回已有的（幂等，不报错）。"""
+    await _require_space(db, user_id, space_id)
+    return await subject_service.create_subject(db, user_id, space_id, payload.name)
+
+
+@router.delete("/{space_id}/subjects/{subject_id}", status_code=204)
+async def delete_subject(
+    space_id: int,
+    subject_id: int,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    await _require_space(db, user_id, space_id)
+    return await subject_service.delete_subject(db, user_id, subject_id)

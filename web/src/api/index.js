@@ -100,3 +100,12 @@ export const memoryApi = {
 export const adminApi = {
   metrics: (hours = 24) => request(`/admin/metrics?hours=${hours}`),
 };
+
+/* 空间内的科目：打卡、计划、统计都按它聚合 */
+export const subjectsApi = {
+  list: (spaceId) => request(`/spaces/${spaceId}/subjects`),
+  create: (spaceId, name) =>
+    request(`/spaces/${spaceId}/subjects`, { method: 'POST', body: { name } }),
+  remove: (spaceId, subjectId) =>
+    request(`/spaces/${spaceId}/subjects/${subjectId}`, { method: 'DELETE' }),
+};

@@ -292,6 +292,11 @@ function applyEvent(ev, m) {
     m.content = (m.content || '') + (ev.text || '');
     scheduleRender(); // 90ms 内多次 delta 合并成一次渲染
     scrollToBottom(false);
+  } else if (ev.type === 'reasoning') {
+    // 思考过程：单独累积，渲染成可折叠面板（默认展开，等正文开始写才收起）
+    m.reasoning = (m.reasoning || '') + (ev.text || '');
+    if (m.reasoningOpen === undefined) m.reasoningOpen = true;
+    scheduleRender();
   } else if (ev.type === 'sources') {
     // 召回的资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
     m.sources = ev.items;
@@ -518,6 +523,15 @@ function onKeydown(e) {
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
                     <!-- 降级说明：检索不可用时告知"这次没参考你的资料"，放在正文前 -->
+                    <!-- 思考过程（qwen 的 reasoning_content）：默认展开，可收起 -->
+                    <div v-if="m.reasoning" class="reason" :class="{ open: m.reasoningOpen }">
+                      <button class="reason-hd" @click="m.reasoningOpen = !m.reasoningOpen">
+                        <span class="reason-dot"></span>
+                        <span>思考过程</span>
+                        <span class="reason-toggle">{{ m.reasoningOpen ? '收起' : '展开' }}</span>
+                      </button>
+                      <div v-if="m.reasoningOpen" class="reason-body">{{ m.reasoning }}</div>
+                    </div>
                     <div v-if="m.notice" class="turn-note">{{ m.notice }}</div>
                     <!-- 流式期间也走同一个 markdown 管线（节流 90ms），光标用 CSS 伪元素
                          挂在最后一个块元素末尾，不塞进 v-html 里破坏结构 -->
@@ -665,6 +679,34 @@ function onKeydown(e) {
 </template>
 
 <style scoped>
+/* 思考过程：和正文分开，可折叠 */
+.reason {
+  margin: 2px 0 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(20, 22, 26, 0.03);
+  border: 1px dashed rgba(20, 22, 26, 0.12);
+}
+html[data-scene="dark"] .reason { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.12); }
+.reason-hd {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 0; border: none; background: transparent;
+  color: var(--ink-3); font-size: 11.5px; cursor: pointer; text-align: left;
+}
+.reason-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: #8f7fd0;
+  box-shadow: 0 0 0 3px rgba(143, 127, 208, 0.18);
+}
+.reason-toggle { margin-left: auto; opacity: 0.8; }
+.reason-body {
+  margin-top: 8px;
+  font-size: 12px; line-height: 1.75;
+  color: var(--ink-3);
+  white-space: pre-wrap;
+  max-height: 260px; overflow-y: auto;
+}
+
 /* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
    scoped 样式够不着里面的 ::after） */
 /* 确认卡：模型要写库时停在这里，等用户点头 */

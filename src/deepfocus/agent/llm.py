@@ -1,8 +1,28 @@
 from functools import lru_cache
 
 from langchain_openai import ChatOpenAI
+from langchain_openai.chat_models import base as _oai_base
 
 from deepfocus.core.config import get_settings
+
+# ⭐ 2026-11-26：qwen 的流式响应里带 `reasoning_content`（思考过程），
+# 但 langchain_openai 的 delta 转换器只认 content/tool_calls，会把它丢掉。
+# 这里包一层，把它塞进 additional_kwargs，后面就能当 SSE 事件推给前端。
+_orig_convert_delta = _oai_base._convert_delta_to_message_chunk
+
+
+def _convert_delta_with_reasoning(_dict, default_class):
+    chunk = _orig_convert_delta(_dict, default_class)
+    reasoning = _dict.get("reasoning_content")
+    if reasoning:
+        chunk.additional_kwargs = {
+            **(chunk.additional_kwargs or {}),
+            "reasoning_content": reasoning,
+        }
+    return chunk
+
+
+_oai_base._convert_delta_to_message_chunk = _convert_delta_with_reasoning
 
 
 @lru_cache
@@ -14,6 +34,8 @@ def get_chat_model()->ChatOpenAI:
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
         temperature=settings.llm_temperature,
+        # 打开思考模式：qwen3 系列会先输出 reasoning_content，再给正文
+        extra_body={"enable_thinking": True},
     )
 
 

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from typing import Literal
@@ -23,10 +24,22 @@ FALLBACK_TEXT = "这一轮我查得有点多，先把已经确认的部分给你
 #   所以放开；兜底见 conversation_service._settle_pending（新消息进来先收尾悬挂中断）。
 
 
+def _today_line() -> str:
+    """把今天的日期写进系统提示。
+
+    为什么必须显式给：模型没有时钟。之前它排计划写了「8-26」这种日期 —— 今天明明是 11-26，
+    它凭空编了一个，计划和统计全对不上。
+    """
+    now = datetime.now()
+    weekday = "一二三四五六日"[now.weekday()]
+    return f"【今天】{now:%Y-%m-%d}（周{weekday}）"
+
+
 def _chat_system(state: ChatState, ctx: AgentContext) -> str:
     # 记忆块由 service 层编好（agent/ 不碰 DB）；有就放在最前面，让模型先看到"已知事实"
     memo = (ctx.memory_block or "").strip()
-    prefix = f"{memo}\n\n" if memo else ""
+    today = _today_line()
+    prefix = f"{today}\n\n{memo}\n\n" if memo else f"{today}\n\n"
     if ctx.tool_mode:
         return f"{prefix}{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}"
     chunks = state.get("retrieved") or []

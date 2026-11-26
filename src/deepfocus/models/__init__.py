@@ -12,6 +12,7 @@ from deepfocus.models.message import Message
 from deepfocus.models.plan import StudyPlan
 from deepfocus.models.space import Space
 from deepfocus.models.study_record import StudyRecord
+from deepfocus.models.subject import Subject
 from deepfocus.models.trace import Trace
 from deepfocus.models.user import User
 
@@ -24,6 +25,7 @@ __all__ = [
     "Space",
     "StudyPlan",
     "StudyRecord",
+    "Subject",
     "Trace",
     "User",
 ]

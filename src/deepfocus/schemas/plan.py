@@ -7,6 +7,11 @@ class PlanItem(BaseModel):
     subject: str = Field(..., min_length=1, max_length=50, description="科目名（建议取自用户的科目清单）")
     minutes: int = Field(..., ge=15, le=240, description="单项时长（分钟），15~240")
     reason: str = Field(default="", max_length=120, description="为什么排这一项")
+    detail: str = Field(
+        default="",
+        max_length=160,
+        description="这一项具体学什么：章节 / 知识点，例如「B+ 树索引结构、回表与覆盖索引」",
+    )
 
 
 class PlanDay(BaseModel):

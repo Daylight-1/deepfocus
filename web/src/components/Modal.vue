@@ -72,6 +72,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 
         <p v-if="description" class="df-modal-desc">{{ description }}</p>
 
+        <!-- 默认插槽：需要放富内容（比如计划条目的全文）时用 -->
+        <div v-if="$slots.default" class="df-modal-body">
+          <slot />
+        </div>
+
         <input
           v-if="withInput"
           ref="inputEl"

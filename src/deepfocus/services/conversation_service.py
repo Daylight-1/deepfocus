@@ -79,8 +79,13 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
     ):
         if mode == "messages":
             chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
-            if isinstance(chunk, AIMessageChunk) and chunk.content:
-                yield "delta", chunk.content
+            if isinstance(chunk, AIMessageChunk):
+                # 思考过程（qwen 的 reasoning_content）单独一条事件，和正文分开渲染
+                reasoning = (chunk.additional_kwargs or {}).get("reasoning_content")
+                if reasoning:
+                    yield "reasoning", reasoning
+                if chunk.content:
+                    yield "delta", chunk.content
         elif mode == "custom":
             if payload.get("type") == "sources":
                 yield "sources", payload["items"]

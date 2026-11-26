@@ -17,7 +17,9 @@ from langgraph.types import interrupt
 from pydantic import Field
 
 from deepfocus.agent.context import AgentContext
-from deepfocus.core.exceptions import UserCancelled
+from datetime import date, timedelta
+
+from deepfocus.core.exceptions import ToolArgsInvalid, UserCancelled
 from deepfocus.schemas.plan import PlanDay
 
 
@@ -52,7 +54,12 @@ def _thread_id_from(runtime) -> str | None:
 @tool
 async def save_plan(
     week_start: Annotated[str, Field(description="计划起始周，必须是周一，格式 YYYY-MM-DD")],
-    days: Annotated[list[PlanDay], Field(description="每天的安排，1~7 项")],
+    days: Annotated[
+        list[PlanDay],
+        Field(
+            description="每天的安排，1~7 项；每一项都要带 detail（具体学什么章节/知识点）"
+        ),
+    ],
     note: Annotated[str, Field(max_length=120, description="汇总说明，如「总计 8.2 小时」")] = "",
     *,
     runtime: ToolRuntime[AgentContext],
@@ -68,6 +75,42 @@ async def save_plan(
     按理由重排一版再提交；**不要**把同一版原样再交一次。
     """
     cleaned = [d.model_dump(mode="json") for d in days]
+
+    # ⭐ 落库前先在工具层挡住三类错误（模型最容易犯的）：日期不是周一、日期在过去、单日超 8 小时。
+    # 这些不抛异常，而是返回 denied + 明确 hint —— 模型能看懂并自己改，比整轮失败好。
+    today = date.today()
+    next_monday = today + timedelta(days=((7 - today.weekday()) % 7 or 7))
+    try:
+        start = date.fromisoformat(str(week_start))
+    except ValueError:
+        return {
+            "status": "denied",
+            "error": {"code": ToolArgsInvalid.code, "message": f"week_start 不是合法日期：{week_start}"},
+            "hint": f"今天 {today}，最近的下周一是 {next_monday}（格式 YYYY-MM-DD）。",
+        }
+    if start.weekday() != 0:
+        return {
+            "status": "denied",
+            "error": {"code": ToolArgsInvalid.code, "message": f"week_start {start} 不是周一"},
+            "hint": f"必须用周一。今天 {today}，最近的下周一是 {next_monday}。",
+        }
+    if start < today - timedelta(days=7):
+        return {
+            "status": "denied",
+            "error": {"code": ToolArgsInvalid.code, "message": f"week_start {start} 在过去"},
+            "hint": f"今天 {today}，请用 {next_monday} 或之后的那一周。",
+        }
+    for d in cleaned:
+        total = sum(int(item.get("minutes") or 0) for item in d.get("items") or [])
+        if total > 480:
+            return {
+                "status": "denied",
+                "error": {
+                    "code": ToolArgsInvalid.code,
+                    "message": f"{d.get('date')} 单日合计 {total} 分钟，超过 480 分钟上限",
+                },
+                "hint": "把单日压到 8 小时以内；如果要学很久，拆到多天或提醒用户强度偏高。",
+            }
 
     # ⭐ 改数据必须先让人点头（2026-11-25）：interrupt 是硬停，图会停在等人回话。
     # 载荷对齐 `API.md` §2.1 的 pending_approval：question + draft，前端拿 draft 就能直接渲染这一版计划。

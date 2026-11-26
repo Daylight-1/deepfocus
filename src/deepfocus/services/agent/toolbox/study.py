@@ -11,7 +11,7 @@ import logging
 import time
 
 from deepfocus.core.exceptions import DbUnavailable
-from deepfocus.repositories import document_repo
+from deepfocus.repositories import document_repo, subject_repo
 from deepfocus.services import checkin_service, space_service
 from deepfocus.services.agent.toolbox.base import (
     STATS_BY_DATE_DAYS,
@@ -84,6 +84,11 @@ class StudyTools(BaseTools):
                 spaces = await space_service.list_spaces(db, self._user_id)
                 counts = await document_repo.count_by_space(db, self._user_id)
                 documents = await document_repo.list_by_user(db, self._user_id, space_id=self._space_id)
+                subject_rows = (
+                    await subject_repo.list_by_space(db, self._user_id, self._space_id)
+                    if self._space_id is not None
+                    else []
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("list_spaces 查询失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
@@ -110,7 +115,8 @@ class StudyTools(BaseTools):
                     for s in spaces
                 ],
                 notes_total=notes_total,
-                hint="只列空间清单用；检索本来就只在当前空间内，不需要跨空间查。",
+                subjects=[s.name for s in subject_rows],
+                hint="subjects 是当前空间的科目清单：排计划时用它，不要自己编新的科目名。",
             )
 
         await self._trace("list_spaces", {}, result, started)

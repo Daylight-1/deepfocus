@@ -68,6 +68,10 @@ async def chat(
             elif kind == "approval":
                 yield {"type": "pending_approval", **data}
                 continue
+            elif kind == "reasoning":
+                # 思考过程：和正文分开推，前端放在可折叠面板里
+                yield {"type": "reasoning", "conversation_id": conversation_id, "text": data}
+                continue
             full+=data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
         yield {"type": "end"}
@@ -118,6 +122,9 @@ async def resume(
             elif kind == "approval":
                 # reject 之后模型可能又排一版，再要一次确认
                 yield {"type": "pending_approval", **data}
+                continue
+            elif kind == "reasoning":
+                yield {"type": "reasoning", "conversation_id": conversation_id, "text": data}
                 continue
             full += data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}

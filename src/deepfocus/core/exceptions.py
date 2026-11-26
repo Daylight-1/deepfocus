@@ -60,6 +60,13 @@ class MemoryNotFound(DomainError):
     http_status = 404
 
 
+class SubjectNotFound(DomainError):
+    """科目不存在，或不属于当前用户。"""
+
+    code = "SUBJECT_NOT_FOUND"
+    http_status = 404
+
+
 class DocumentNotFound(DomainError):
     code = "DOCUMENT_NOT_FOUND"
     http_status = 404
