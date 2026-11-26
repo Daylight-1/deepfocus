@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { app, setScene } from './store/app';
+import { app, loadSpaces, setScene } from './store/app';
 import { audio, SOUNDS } from './lib/audio';
 import Icon from './components/Icon.vue';
+import SpaceBar from './components/SpaceBar.vue';
 import ChatView from './views/ChatView.vue';
 import TodayView from './views/TodayView.vue';
 import PlanView from './views/PlanView.vue';
@@ -10,6 +11,7 @@ import BankView from './views/BankView.vue';
 import DocsView from './views/DocsView.vue';
 import StatsView from './views/StatsView.vue';
 import OpsView from './views/OpsView.vue';
+import MemoryView from './views/MemoryView.vue';
 import LoginView from './views/LoginView.vue';
 import { clearToken, getToken } from './api/token';
 
@@ -20,6 +22,7 @@ const NAV = [
   { key: 'bank', label: '题库', icon: 'book' },
   { key: 'docs', label: '资料', icon: 'folder' },
   { key: 'stats', label: '统计', icon: 'insight' },
+  { key: 'memory', label: '记忆', icon: 'spark' },
   { key: 'ops', label: '运维', icon: 'gear' },
 ];
 
@@ -30,6 +33,7 @@ const VIEWS = {
   bank: BankView,
   docs: DocsView,
   stats: StatsView,
+  memory: MemoryView,
   ops: OpsView,
 };
 
@@ -119,6 +123,8 @@ function toggleNotice() {
 }
 
 onMounted(() => {
+  // 空间是全局上下文：所有页面都要知道"现在在哪个空间"，所以在这里统一加载一次
+  if (getToken()) loadSpaces();
   document.documentElement.setAttribute('data-scene', app.scene);
   const h = (location.hash || '').replace('#', '');
   if (NAV.some((n) => n.key === h)) app.page = h;
@@ -279,6 +285,9 @@ onMounted(() => {
         <span>{{ n.label }}</span>
       </button>
     </nav>
+
+    <!-- 空间是记忆边界：所有页面都在一个空间里，切换后资料/对话/计划/统计/记忆一起换 -->
+    <SpaceBar />
 
     <section class="product-page on" :class="'p-' + app.page">
       <component :is="currentView" />

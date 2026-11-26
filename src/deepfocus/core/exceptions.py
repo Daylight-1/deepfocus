@@ -53,6 +53,13 @@ class UpstreamError(DomainError):
     code = "UPSTREAM_ERROR"
     http_status = 502
 
+class MemoryNotFound(DomainError):
+    """记忆不存在，或不属于当前用户（两种情况对外一致）。"""
+
+    code = "MEMORY_NOT_FOUND"
+    http_status = 404
+
+
 class DocumentNotFound(DomainError):
     code = "DOCUMENT_NOT_FOUND"
     http_status = 404

@@ -1,6 +1,15 @@
 from fastapi import APIRouter
 
-from deepfocus.api.v1 import admin, auth, checkins, conversations, documents, plans, spaces
+from deepfocus.api.v1 import (
+    admin,
+    auth,
+    checkins,
+    conversations,
+    documents,
+    memories,
+    plans,
+    spaces,
+)
 from deepfocus.api.v1.health import router as health_router
 
 router=APIRouter()
@@ -10,5 +19,7 @@ router.include_router(conversations.router, prefix="/conversations", tags=["conv
 router.include_router(checkins.router, prefix="/checkins", tags=["checkins"])
 router.include_router(documents.router, prefix="/documents", tags=["documents"])
 router.include_router(plans.router, prefix="/plans", tags=["plans"])
+# 记忆（三层作用域）：用户自己的记忆资产，可看/改/删
+router.include_router(memories.router, prefix="/memories", tags=["memories"])
 router.include_router(auth.router, prefix="/auth", tags=["auth"])
 router.include_router(admin.router, prefix="/admin", tags=["admin"])

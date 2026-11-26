@@ -109,17 +109,18 @@ async def search_reranked(
     min_score: float = 0.5,
     candidates: int | None = None,
     force: bool = False,
+    space_id: int | None = None,
 ) -> list[dict]:
     """先多取候选，再 rerank，最后截 top_k。
 
     force=True 让评测脚本不受环境变量影响。
     """
     if not (RERANK_ENABLED or force):
-        return await search(db, user_id, query, top_k=top_k, min_score=min_score)
+        return await search(db, user_id, query, top_k=top_k, min_score=min_score, space_id=space_id)
 
     top_k = top_k or TOP_K_DEFAULT
     cand = candidates or max(RERANK_CANDIDATES, top_k)
-    pool = await search(db, user_id, query, top_k=cand, min_score=min_score)
+    pool = await search(db, user_id, query, top_k=cand, min_score=min_score, space_id=space_id)
     if len(pool) <= 1:
         return pool[:top_k]
 

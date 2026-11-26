@@ -15,6 +15,8 @@ const props = defineProps({
   withInput: { type: Boolean, default: false },
   inputPlaceholder: { type: String, default: '' },
   inputMax: { type: Number, default: 30 },
+  // 打开时预填的内容（编辑已有文本时用；不传就是空）
+  inputValue: { type: String, default: '' },
 });
 
 const emit = defineEmits(['confirm', 'cancel']);
@@ -27,7 +29,7 @@ watch(
   () => props.open,
   async (v) => {
     if (!v) return;
-    value.value = '';
+    value.value = props.inputValue || '';
     await nextTick();
     if (props.withInput) inputEl.value?.focus();
     else confirmEl.value?.focus();

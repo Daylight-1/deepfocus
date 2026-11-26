@@ -26,12 +26,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.core.exceptions import PlanConflict, PlanNotFound
 from deepfocus.models.plan import StudyPlan
 from deepfocus.repositories import plan_repo
+from deepfocus.services.space_service import ensure_default_space
 
 
 async def save_plan(
     db: AsyncSession,
     user_id: int,
     *,
+    space_id: int | None = None,
     week_start,
     days: list[dict],
     note: str = "",
@@ -48,9 +50,11 @@ async def save_plan(
     并发兜底：唯一索引 `(user_id, week_start) where status='approved'` 保证即使两个请求
     同时进来，也只会有一份生效计划；后到的那个会在 UPDATE/INSERT 时撞约束，由中间件转成 409。
     """
-    await plan_repo.supersede_active(db, user_id, week_start)
+    if space_id is None:
+        space_id = (await ensure_default_space(db, user_id)).id
+    await plan_repo.supersede_active(db, user_id, space_id, week_start)
     plan = await plan_repo.create(
-        db, user_id, week_start, days, note=note, thread_id=thread_id
+        db, user_id, space_id, week_start, days, note=note, thread_id=thread_id
     )
     await db.commit()
     await db.refresh(plan)
@@ -90,10 +94,14 @@ async def delete_plan(db: AsyncSession, user_id: int, plan_id: int) -> None:
     await db.commit()
 
 
-async def list_plans(db: AsyncSession, user_id: int, limit: int = 20) -> Sequence[StudyPlan]:
-    return await plan_repo.list_by_user(db, user_id, limit)
+async def list_plans(
+    db: AsyncSession, user_id: int, limit: int = 20, space_id: int | None = None
+) -> Sequence[StudyPlan]:
+    return await plan_repo.list_by_user(db, user_id, limit, space_id=space_id)
 
 
-async def get_current(db: AsyncSession, user_id: int) -> StudyPlan | None:
+async def get_current(
+    db: AsyncSession, user_id: int, space_id: int | None = None
+) -> StudyPlan | None:
     """最近一周的生效计划；没有就返回 None（接口层转成 `plan_id: null`，不抛 404）。"""
-    return await plan_repo.get_latest_active(db, user_id)
+    return await plan_repo.get_latest_active(db, user_id, space_id=space_id)

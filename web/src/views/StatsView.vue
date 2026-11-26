@@ -4,8 +4,9 @@
  * 为什么不再有"知识点掌握"面板：那组数据来自题库/错题，后端还没有对应接口
  * （BankView 目前也是原型）。留着假数字比留空更糟 —— 用户会当成真的。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { checkinsApi } from '../api';
+import { app } from '../store/app';
 
 const DAYS = 14;
 const loading = ref(true);
@@ -52,7 +53,7 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    const data = await checkinsApi.list(DAYS);
+    const data = await checkinsApi.list(DAYS, app.openSpaceId);
     summary.value = data?.summary || null;
   } catch (e) {
     error.value = e.message || '加载失败';
@@ -62,6 +63,8 @@ async function load() {
 }
 
 onMounted(load);
+// 换空间 → 统计只算这个空间
+watch(() => app.openSpaceId, load);
 </script>
 
 <template>

@@ -17,6 +17,7 @@ from deepfocus.services.rag.splitter import count_tokens
 async def ingest_document(
     db: AsyncSession,
     user_id: int,
+    space_id: int,
     source_name: str,
     chunks: list[dict],
     vectors: list[list[float]],
@@ -65,6 +66,7 @@ async def ingest_document(
         rows.append(
             DocumentChunk(
                 user_id=user_id,
+                space_id=space_id,
                 source_name=source_name,
                 chunk_index=index,
                 content=content,
@@ -76,7 +78,7 @@ async def ingest_document(
 
     rag_settings = get_rag_settings()
 
-    await document_chunk_repo.delete_by_source(db, user_id, source_name)
+    await document_chunk_repo.delete_by_source(db, user_id, space_id, source_name)
     for start in range(0, len(rows), rag_settings.db_insert_batch_size):
         await document_chunk_repo.insert_many(
             db, rows[start : start + rag_settings.db_insert_batch_size]
@@ -84,6 +86,7 @@ async def ingest_document(
     await document_repo.upsert(
         db,
         user_id=user_id,
+        space_id=space_id,
         source_name=source_name,
         origin_filename=origin_filename or source_name.rsplit("/", 1)[-1],
         status="done",

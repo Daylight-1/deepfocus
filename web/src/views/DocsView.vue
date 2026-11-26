@@ -1,9 +1,46 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import DocReader from '../components/DocReader.vue';
 import Modal from '../components/Modal.vue';
 import { docsApi } from '../api';
+import { app, spaceName } from '../store/app';
+
+/* 资料库属于「当前空间」：空间切换后整页数据跟着换 */
+const spaceLabel = computed(() => spaceName(app.openSpaceId));
+
+/* —— 写笔记 —— */
+const noteOpen = ref(false);
+const noteTitle = ref('');
+const noteBody = ref('');
+const savingNote = ref(false);
+function openNote() {
+  noteOpen.value = true;
+  noteTitle.value = '';
+  noteBody.value = '';
+  actionError.value = '';
+}
+async function submitNote() {
+  if (!app.openSpaceId) {
+    actionError.value = '先选一个学习空间';
+    return;
+  }
+  if (!noteTitle.value.trim() || !noteBody.value.trim()) {
+    actionError.value = '标题和正文都要写';
+    return;
+  }
+  savingNote.value = true;
+  actionError.value = '';
+  try {
+    await docsApi.createNote(app.openSpaceId, noteTitle.value.trim(), noteBody.value);
+    noteOpen.value = false;
+    await load();
+  } catch (e) {
+    actionError.value = e.message || '保存失败';
+  } finally {
+    savingNote.value = false;
+  }
+}
 
 const docs = ref([]);
 const summary = ref({ documents: 0, chunks: 0, tokens: 0 });
@@ -33,7 +70,7 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    const data = await docsApi.list();
+    const data = await docsApi.list(app.openSpaceId);
     docs.value = data.documents || [];
     summary.value = data.summary || { documents: 0, chunks: 0, tokens: 0 };
   } catch (e) {
@@ -48,7 +85,7 @@ async function upload(file) {
   uploading.value = true;
   actionError.value = '';
   try {
-    await docsApi.upload(file);
+    await docsApi.upload(file, app.openSpaceId);
     keyword.value = '';
     await load();
   } catch (e) {
@@ -110,6 +147,8 @@ async function doRemove() {
 }
 
 onMounted(load);
+// 换空间 → 重新拉这个空间的资料
+watch(() => app.openSpaceId, load);
 </script>
 
 <template>
@@ -126,7 +165,7 @@ onMounted(load);
     <template v-else>
       <header class="product-header">
         <div>
-          <h1 class="product-title">资料库</h1>
+          <h1 class="product-title">资料库<span class="doc-space">· {{ spaceLabel }}</span></h1>
           <p class="product-subtitle">
             <template v-if="loading">正在读取…</template>
             <template v-else-if="error">{{ error }}</template>
@@ -137,6 +176,26 @@ onMounted(load);
           </p>
         </div>
       </header>
+
+      <div class="doc-actions">
+        <button class="btn-ghost" @click="openNote">写笔记</button>
+        <span class="doc-hint">手写的笔记也会切块向量化，AI 一样能检索到</span>
+      </div>
+
+      <section v-if="noteOpen" class="note-editor">
+        <div class="ne-hd">
+          <b>写一篇笔记</b>
+          <span>存进「{{ spaceLabel }}」；同标题再写一次会覆盖那一篇</span>
+        </div>
+        <input v-model="noteTitle" class="ne-title" maxlength="80" placeholder="标题，例如：LangGraph 中断三件事" />
+        <textarea v-model="noteBody" class="ne-body" rows="8" placeholder="用 Markdown 写正文……"></textarea>
+        <div class="ne-ft">
+          <button class="btn-ghost" @click="noteOpen = false">取消</button>
+          <button class="btn-ghost" :disabled="savingNote" @click="submitNote">
+            {{ savingNote ? '保存中…' : '保存到资料库' }}
+          </button>
+        </div>
+      </section>
 
       <div
         class="upload"
@@ -303,4 +362,26 @@ onMounted(load);
 .row-del:focus-visible {
   opacity: 1;
 }
+
+/* 空间化：标题带空间名、写笔记入口与编辑器 */
+.doc-space{font-size:.72rem;font-weight:400;color:var(--text-heading-muted);margin-left:.5rem}
+.doc-actions{display:flex;align-items:center;gap:.6rem;margin:.2rem 0 .7rem}
+.doc-hint{font-size:.68rem;color:var(--text-heading-muted);opacity:.85}
+.note-editor{
+  padding:.9rem;margin:0 0 .9rem;border-radius:.6rem;
+  border:1px solid var(--surface-card-border);background:var(--surface-input-bg);
+}
+.ne-hd{display:flex;align-items:baseline;gap:.6rem;margin-bottom:.6rem;flex-wrap:wrap}
+.ne-hd b{font-size:.82rem;color:var(--text-heading)}
+.ne-hd span{font-size:.66rem;color:var(--text-heading-muted)}
+.ne-title{
+  width:100%;box-sizing:border-box;padding:.45rem .6rem;margin-bottom:.5rem;border-radius:.4rem;
+  border:1px solid var(--surface-card-border);background:var(--background);color:var(--text-heading);font-size:.84rem;
+}
+.ne-body{
+  width:100%;box-sizing:border-box;padding:.55rem .6rem;border-radius:.4rem;resize:vertical;
+  border:1px solid var(--surface-card-border);background:var(--background);color:var(--text-heading);
+  font-size:.8rem;line-height:1.7;font-family:var(--font-mono);
+}
+.ne-ft{display:flex;justify-content:flex-end;gap:.5rem;margin-top:.6rem}
 </style>

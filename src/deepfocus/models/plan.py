@@ -21,17 +21,22 @@ class StudyPlan(Base):
         # 为什么加 `where status='approved'`：被 superseded 的旧计划必须能留在表里（历史），
         # 不加条件的话第二次 approve 会被唯一约束直接挡掉。
         Index(
-            "uq_df_study_plan_user_week_approved",
+            "uq_df_study_plan_user_space_week_approved",
             "user_id",
+            "space_id",
             "week_start",
             unique=True,
             postgresql_where=text("status = 'approved'"),
         ),
+        Index("ix_df_study_plan_user_space", "user_id", "space_id"),
         {"comment": "学习计划：同一用户同一周最多一份生效计划（部分唯一索引保证）"},
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户（租户隔离键，来自 JWT 的 sub）")
+    space_id: Mapped[int] = mapped_column(
+        BigInteger, comment="所属学习空间（记忆边界：计划按空间隔离）"
+    )
     week_start: Mapped[date] = mapped_column(Date, comment="计划起始周（通常是周一）")
     days: Mapped[list] = mapped_column(
         JSONB, comment="计划正文：[{date, dow, items:[{subject, minutes, reason}]}]"

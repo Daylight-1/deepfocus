@@ -41,19 +41,25 @@ export const convApi = {
 
 export const checkinsApi = {
   create: (payload) => request('/checkins', { method: 'POST', body: payload }),
-  list: (days = 7) => request(`/checkins?days=${days}`),
+  /* spaceId 不给 = 全部空间（旧行为）；给了只统计那个空间 */
+  list: (days = 7, spaceId) =>
+    request(`/checkins?days=${days}${spaceId ? `&space_id=${spaceId}` : ''}`),
 };
 
 /* 资料库：列表 + 上传（multipart）+ 单篇详情（含原文）+ 删除 */
+/* 资料库按空间：传了 spaceId 就走 /spaces/{id}/...，不传兼容旧的全局接口 */
 export const docsApi = {
-  list: () => request('/documents'),
+  list: (spaceId) => request(spaceId ? `/spaces/${spaceId}/documents` : '/documents'),
   detail: (id) => request(`/documents/${id}`),
   remove: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
-  upload: (file) => {
+  upload: (file, spaceId) => {
     const fd = new FormData();
     fd.append('file', file);
-    return request('/documents', { method: 'POST', body: fd });
+    return request(spaceId ? `/spaces/${spaceId}/documents` : '/documents', { method: 'POST', body: fd });
   },
+  /* 手写笔记：标题 + markdown → 同一套切分/向量化入资料库（同标题=覆盖） */
+  createNote: (spaceId, title, content) =>
+    request(`/spaces/${spaceId}/notes`, { method: 'POST', body: { title, content } }),
 };
 
 /* 计划（docs/API.md §2.5，v3.22）：用户直接读写，不经过模型。
@@ -61,13 +67,30 @@ export const docsApi = {
  * 后端还没落地（P3），这里先不封装，避免前端接一个 404。
  */
 export const plansApi = {
-  list: (limit = 20) => request(`/plans?limit=${limit}`),
+  list: (limit = 20, spaceId) =>
+    request(`/plans?limit=${limit}${spaceId ? `&space_id=${spaceId}` : ''}`),
   /* 没有生效计划时后端返回 plan_id=null（不是 404），见 API.md §2.4 */
-  current: () => request('/plans/current'),
+  current: (spaceId) => request(`/plans/current${spaceId ? `?space_id=${spaceId}` : ''}`),
   /* 幂等：同一 week_start 已有生效计划时旧版转 superseded，不会堆出两份 */
   create: (payload) => request('/plans', { method: 'POST', body: payload }),
   update: (planId, payload) => request(`/plans/${planId}`, { method: 'PATCH', body: payload }),
   remove: (planId) => request(`/plans/${planId}`, { method: 'DELETE' }),
+};
+
+/* 记忆（三层作用域）：global 跨空间 / space 本空间 / session 本会话。
+ * 只做"看 / 改 / 删"——写入是对话里 AI 调工具做的，前端不新建记忆。 */
+export const memoryApi = {
+  list: ({ scope, spaceId, conversationId } = {}) => {
+    const q = new URLSearchParams();
+    if (scope) q.set('scope', scope);
+    if (spaceId) q.set('space_id', spaceId);
+    if (conversationId) q.set('conversation_id', conversationId);
+    const qs = q.toString();
+    return request(`/memories${qs ? `?${qs}` : ''}`);
+  },
+  update: (memoryId, payload) =>
+    request(`/memories/${memoryId}`, { method: 'PATCH', body: payload }),
+  remove: (memoryId) => request(`/memories/${memoryId}`, { method: 'DELETE' }),
 };
 
 /* 运维：检索层指标快照

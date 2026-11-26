@@ -38,11 +38,17 @@ class NotesTools(BaseTools):
         args = {"query": query, "top_k": top_k}
 
         try:
-            # 与 chat_stream 走同一条链路：精排开就多取候选再重排，否则走原始检索
-            if RERANK_ENABLED:
-                chunks = await search_reranked(self._db, self._user_id, query, top_k=top_k)
-            else:
-                chunks = await search_with_rewrite(self._db, self._user_id, query, top_k=top_k)
+            # 一次调用一个 session：检索（含 embedding/精排）跑完就还回池，不跨调用共享
+            async with self._session() as db:
+                # 与 chat_stream 走同一条链路：精排开就多取候选再重排，否则走原始检索
+                if RERANK_ENABLED:
+                    chunks = await search_reranked(
+                        db, self._user_id, query, top_k=top_k, space_id=self._space_id
+                    )
+                else:
+                    chunks = await search_with_rewrite(
+                        db, self._user_id, query, top_k=top_k, space_id=self._space_id
+                    )
         except Exception as exc:  # noqa: BLE001
             logger.warning("search_notes 检索失败", exc_info=True)
             result = _degraded(RetrievalDegraded(f"{type(exc).__name__}: {exc}"))
@@ -99,32 +105,37 @@ class NotesTools(BaseTools):
         args = {"chunk_id": chunk_id, "window": window}
 
         try:
-            row = await document_chunk_repo.get_by_id(self._db, self._user_id, chunk_id)
+            # 查块 + 取相邻块必须在同一个 session（两次查询是一组），但只在这段占用连接
+            async with self._session() as db:
+                row = await document_chunk_repo.get_by_id(
+                    db, self._user_id, chunk_id, space_id=self._space_id
+                )
+                if row is None:
+                    # 不存在 / 不属于当前用户 —— 两种表现一致，不泄露"这个 id 存在但不是你的"
+                    result = _denied(ToolArgsInvalid("这个 chunk_id 不存在，或不属于当前用户"))
+                    await self._trace("fetch_chunk_context", args, result, started)
+                    return result
+
+                hit = {
+                    "chunk_id": row.id,
+                    "source_name": row.source_name,
+                    "chunk_index": row.chunk_index,
+                    "heading": row.heading or "",
+                }
+
+                try:
+                    siblings = await fetch_section_siblings(
+                        db, self._user_id, hit, window=window, space_id=self._space_id
+                    )
+                    picked = pick_section_siblings(hit, siblings, {chunk_id}, cap=FETCH_MAX_CHUNKS)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("fetch_chunk_context 扩展失败", exc_info=True)
+                    result = _degraded(RetrievalDegraded(f"{type(exc).__name__}: {exc}"))
+                    await self._trace("fetch_chunk_context", args, result, started)
+                    return result
         except Exception as exc:  # noqa: BLE001
             logger.warning("fetch_chunk_context 查块失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
-            await self._trace("fetch_chunk_context", args, result, started)
-            return result
-
-        if row is None:
-            # 不存在 / 不属于当前用户 —— 两种表现一致，不泄露"这个 id 存在但不是你的"
-            result = _denied(ToolArgsInvalid("这个 chunk_id 不存在，或不属于当前用户"))
-            await self._trace("fetch_chunk_context", args, result, started)
-            return result
-
-        hit = {
-            "chunk_id": row.id,
-            "source_name": row.source_name,
-            "chunk_index": row.chunk_index,
-            "heading": row.heading or "",
-        }
-
-        try:
-            siblings = await fetch_section_siblings(self._db, self._user_id, hit, window=window)
-            picked = pick_section_siblings(hit, siblings, {chunk_id}, cap=FETCH_MAX_CHUNKS)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("fetch_chunk_context 扩展失败", exc_info=True)
-            result = _degraded(RetrievalDegraded(f"{type(exc).__name__}: {exc}"))
             await self._trace("fetch_chunk_context", args, result, started)
             return result
 

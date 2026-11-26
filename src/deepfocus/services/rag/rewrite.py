@@ -98,12 +98,13 @@ async def search_with_rewrite(
     top_k: int | None = None,
     min_score: float = 0.5,
     force: bool = False,
+    space_id: int | None = None,
 ) -> list[dict]:
     """先正常检索；最高分低于阈值时才改写重检，多路结果合并。
 
     force=True 强制改写（评测用来测上界），生产不用。
     """
-    base = await search(db, user_id, question, top_k=top_k, min_score=min_score)
+    base = await search(db, user_id, question, top_k=top_k, min_score=min_score, space_id=space_id)
 
     if not force:
         if not REWRITE_ENABLED:
@@ -119,7 +120,9 @@ async def search_with_rewrite(
     rounds = [base]
     for q in variants:
         try:
-            rounds.append(await search(db, user_id, q, top_k=top_k, min_score=min_score))
+            rounds.append(
+                await search(db, user_id, q, top_k=top_k, min_score=min_score, space_id=space_id)
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("改写检索失败，跳过这一路 %r: %s", q, exc)
 

@@ -4,10 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.models.study_record import StudyRecord
 
 
-async def create(db:AsyncSession,user_id,date,subject,duration_minutes,mood,note):
+async def create(db:AsyncSession,user_id,space_id,date,subject,duration_minutes,mood,note):
     """创建打卡记录"""
     study_record = StudyRecord(
         user_id=user_id,
+        space_id=space_id,
         date=date,
         subject=subject,
         duration_minutes=duration_minutes,
@@ -19,8 +20,11 @@ async def create(db:AsyncSession,user_id,date,subject,duration_minutes,mood,note
     await db.refresh(study_record)
     return study_record
 
-async def list_by_range(db:AsyncSession,user_id,start_date):
-    """获取打卡记录"""
-    stmt=select(StudyRecord).where(StudyRecord.user_id==user_id,StudyRecord.date>=start_date).order_by(StudyRecord.date.desc())
+async def list_by_range(db:AsyncSession,user_id,start_date,space_id=None):
+    """获取打卡记录；space_id 给了就只取该空间（记忆边界：统计按空间隔离）。"""
+    stmt=select(StudyRecord).where(StudyRecord.user_id==user_id,StudyRecord.date>=start_date)
+    if space_id is not None:
+        stmt=stmt.where(StudyRecord.space_id==space_id)
+    stmt=stmt.order_by(StudyRecord.date.desc())
     result = await db.execute(stmt)
     return result.scalars().all()

@@ -34,25 +34,31 @@ async def get_active(db: AsyncSession, user_id: int, week_start) -> StudyPlan | 
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def get_latest_active(db: AsyncSession, user_id: int) -> StudyPlan | None:
+async def get_latest_active(
+    db: AsyncSession, user_id: int, space_id: int | None = None
+) -> StudyPlan | None:
     """最近一周的生效计划（`GET /plans/current` 用）。
 
     注意不是"本周"：用户可能提前排了下周的计划，那时 current 应该是下周那份。
     """
-    stmt = (
-        select(StudyPlan)
-        .where(StudyPlan.user_id == user_id, StudyPlan.status == "approved")
-        .order_by(StudyPlan.week_start.desc(), StudyPlan.id.desc())
-        .limit(1)
+    stmt = select(StudyPlan).where(
+        StudyPlan.user_id == user_id, StudyPlan.status == "approved"
     )
+    if space_id is not None:
+        stmt = stmt.where(StudyPlan.space_id == space_id)
+    stmt = stmt.order_by(StudyPlan.week_start.desc(), StudyPlan.id.desc()).limit(1)
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def list_by_user(db: AsyncSession, user_id: int, limit: int = 20) -> Sequence[StudyPlan]:
-    """按周倒序取最近若干份计划（含历史 superseded）。"""
+async def list_by_user(
+    db: AsyncSession, user_id: int, limit: int = 20, space_id: int | None = None
+) -> Sequence[StudyPlan]:
+    """按周倒序取最近若干份计划（含历史 superseded）；space_id 给了就只取该空间。"""
+    stmt = select(StudyPlan).where(StudyPlan.user_id == user_id)
+    if space_id is not None:
+        stmt = stmt.where(StudyPlan.space_id == space_id)
     stmt = (
-        select(StudyPlan)
-        .where(StudyPlan.user_id == user_id)
+        stmt
         .order_by(StudyPlan.week_start.desc(), StudyPlan.id.desc())
         .limit(limit)
     )
@@ -62,6 +68,7 @@ async def list_by_user(db: AsyncSession, user_id: int, limit: int = 20) -> Seque
 async def create(
     db: AsyncSession,
     user_id: int,
+    space_id: int,
     week_start,
     days: list,
     note: str = "",
@@ -69,6 +76,7 @@ async def create(
 ) -> StudyPlan:
     plan = StudyPlan(
         user_id=user_id,
+        space_id=space_id,
         week_start=week_start,
         days=days,
         note=note,
@@ -108,7 +116,9 @@ async def delete(db: AsyncSession, plan: StudyPlan) -> None:
     await db.flush()
 
 
-async def supersede_active(db: AsyncSession, user_id: int, week_start) -> int:
+async def supersede_active(
+    db: AsyncSession, user_id: int, space_id: int, week_start
+) -> int:
     """把该周所有 approved 计划改成 superseded，返回被替换的条数。
 
     用一条 bulk UPDATE 而不是"先查再逐条改"：
@@ -118,6 +128,7 @@ async def supersede_active(db: AsyncSession, user_id: int, week_start) -> int:
         sql_update(StudyPlan)
         .where(
             StudyPlan.user_id == user_id,
+            StudyPlan.space_id == space_id,
             StudyPlan.week_start == week_start,
             StudyPlan.status == "approved",
         )

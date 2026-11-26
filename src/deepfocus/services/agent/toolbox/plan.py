@@ -23,6 +23,7 @@ import time
 
 from deepfocus.core.exceptions import DbUnavailable, PlanNotFound, ToolArgsInvalid
 from deepfocus.repositories import plan_repo
+from deepfocus.services.space_service import ensure_default_space
 from deepfocus.services.agent.toolbox.base import (
     BaseTools,
     _denied,
@@ -95,16 +96,22 @@ class PlanTools(BaseTools):
             return result
 
         try:
-            replaced = await plan_repo.supersede_active(self._db, self._user_id, week)
-            plan = await plan_repo.create(
-                self._db,
-                self._user_id,
-                week,
-                cleaned,
-                note=note or "",
-                thread_id=thread_id,  # 会话 id 由调用层传进来，工具不猜
-            )
-            await self._db.commit()
+            # 覆盖旧版 + 插入新版 + 提交必须在**同一个 session / 同一个事务**里，
+            # 否则中间失败会留下"旧版已 superseded、新版没插进去"的状态
+            async with self._session() as db:
+                # 空间维度：优先用会话所属空间；没有（旧调用）才落默认空间
+                sid = self._space_id or (await ensure_default_space(db, self._user_id)).id
+                replaced = await plan_repo.supersede_active(db, self._user_id, sid, week)
+                plan = await plan_repo.create(
+                    db,
+                    self._user_id,
+                    sid,
+                    week,
+                    cleaned,
+                    note=note or "",
+                    thread_id=thread_id,  # 会话 id 由调用层传进来，工具不猜
+                )
+                await db.commit()
         except Exception as exc:  # noqa: BLE001
             logger.warning("save_plan 落库失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
@@ -127,7 +134,8 @@ class PlanTools(BaseTools):
         limit = max(1, min(int(limit), 20))
         args = {"limit": limit}
         try:
-            plans = await plan_repo.list_by_user(self._db, self._user_id, limit)
+            async with self._session() as db:
+                plans = await plan_repo.list_by_user(db, self._user_id, limit)
         except Exception as exc:  # noqa: BLE001
             logger.warning("list_plans 查询失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
@@ -157,23 +165,24 @@ class PlanTools(BaseTools):
         started = time.perf_counter()
         args = {"plan_id": plan_id}
         try:
-            plan = await plan_repo.get_by_id(self._db, self._user_id, plan_id)
+            # 查和删在一个 session 里：否则"查到之后被别的请求删掉"的窗口会漏
+            async with self._session() as db:
+                plan = await plan_repo.get_by_id(db, self._user_id, plan_id)
+                if plan is None:
+                    result = _denied(PlanNotFound(f"计划「{plan_id}」不存在，或不属于当前用户"))
+                    await self._trace("delete_plan", args, result, started)
+                    return result
+
+                try:
+                    await plan_repo.delete(db, plan)
+                    await db.commit()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("delete_plan 删除失败", exc_info=True)
+                    result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+                    await self._trace("delete_plan", args, result, started)
+                    return result
         except Exception as exc:  # noqa: BLE001
             logger.warning("delete_plan 查询失败", exc_info=True)
-            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
-            await self._trace("delete_plan", args, result, started)
-            return result
-
-        if plan is None:
-            result = _denied(PlanNotFound(f"计划「{plan_id}」不存在，或不属于当前用户"))
-            await self._trace("delete_plan", args, result, started)
-            return result
-
-        try:
-            await plan_repo.delete(self._db, plan)
-            await self._db.commit()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("delete_plan 删除失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
             await self._trace("delete_plan", args, result, started)
             return result

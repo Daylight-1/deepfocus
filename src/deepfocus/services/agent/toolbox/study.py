@@ -32,7 +32,10 @@ class StudyTools(BaseTools):
         started = time.perf_counter()
         args = {"days": days}
         try:
-            data = await checkin_service.get_checkins(self._db, self._user_id, days)
+            async with self._session() as db:      # 一次调用一个 session
+                data = await checkin_service.get_checkins(
+                    db, self._user_id, days, space_id=self._space_id
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("get_study_stats 查询失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
@@ -70,15 +73,17 @@ class StudyTools(BaseTools):
         return result
 
     async def list_spaces(self) -> dict:
-        """列科目 + 笔记总数。
+        """列用户的学习空间 + 每个空间的资料数。
 
-        ⚠️ 没有"每个科目多少篇笔记"：文档不挂在空间上（`df_document` 只有 user_id + source_name），
-        按文件名猜科目猜错比不给更糟。
+        2026-11-26 起空间是**记忆边界**（不是科目）：`df_document.space_id` 有了，
+        所以"每个空间多少篇"是真的能算出来的；当前空间还会单独给一个 notes_total。
         """
         started = time.perf_counter()
         try:
-            spaces = await space_service.list_spaces(self._db, self._user_id)
-            documents = await document_repo.list_by_user(self._db, self._user_id)
+            async with self._session() as db:      # 两条查询共用一次调用、一个 session
+                spaces = await space_service.list_spaces(db, self._user_id)
+                counts = await document_repo.count_by_space(db, self._user_id)
+                documents = await document_repo.list_by_user(db, self._user_id, space_id=self._space_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("list_spaces 查询失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
@@ -90,13 +95,22 @@ class StudyTools(BaseTools):
             result = _empty(
                 spaces=[],
                 notes_total=notes_total,
-                hint="用户还没建学习科目。生成计划时用打卡里出现过的 subject 就好。",
+                hint="用户还没建学习空间。排计划时用打卡里出现过的 subject 就好。",
             )
         else:
             result = _ok(
                 count=len(spaces),
-                spaces=[{"space_id": s.id, "name": s.name} for s in spaces],
+                spaces=[
+                    {
+                        "space_id": s.id,
+                        "name": s.name,
+                        "documents": counts.get(s.id, 0),
+                        "current": s.id == self._space_id,
+                    }
+                    for s in spaces
+                ],
                 notes_total=notes_total,
+                hint="只列空间清单用；检索本来就只在当前空间内，不需要跨空间查。",
             )
 
         await self._trace("list_spaces", {}, result, started)

@@ -1,11 +1,17 @@
-from fastapi import APIRouter, Depends
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deepfocus.api.v1.documents import _read_limited
 from deepfocus.core.db import get_db
+from deepfocus.core.exceptions import FileTooLarge, SpaceNotFound
 from deepfocus.deps import get_current_user_id
+from deepfocus.repositories import space_repo
 from deepfocus.schemas.conversation import ConversationCreate, ConversationOut
+from deepfocus.schemas.document import DocumentListOut, DocumentOut, NoteIn
 from deepfocus.schemas.space import SpaceCreate, SpaceOut
-from deepfocus.services import conversation_service, space_service
+from deepfocus.services import conversation_service, document_service, space_service
 
 router=APIRouter()
 
@@ -36,4 +42,54 @@ async def create_conversation(
     return await conversation_service.create_conversation(db, user_id, space_id, payload.title)
 
 
+async def _require_space(db: AsyncSession, user_id: int, space_id: int) -> None:
+    """空间必须属于当前用户；不存在和不是你的，对外一个 404。"""
+    if await space_repo.get_by_id(db, user_id, space_id) is None:
+        raise SpaceNotFound(f"空间 {space_id} 不存在")
 
+
+# ---------------------------------------------------------------- 空间内的资料库
+# 空间是记忆边界：上传、写笔记、列表都在空间内；检索也只在这个空间里做。
+
+@router.get("/{space_id}/documents", response_model=DocumentListOut)
+async def list_space_documents(
+    space_id: int,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    await _require_space(db, user_id, space_id)
+    return await document_service.list_documents(db, user_id, space_id=space_id)
+
+
+@router.post("/{space_id}/documents", status_code=201, response_model=DocumentOut)
+async def upload_space_document(
+    space_id: int,
+    file: UploadFile = File(..., description="要上传的文件"),
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    await _require_space(db, user_id, space_id)
+    limit = document_service.MAX_UPLOAD_BYTES
+    if file.size and file.size > limit:
+        raise FileTooLarge(f"文件超过 {limit // 1024 // 1024} MB")
+    content = await _read_limited(file, limit)
+    return await document_service.upload_documents(
+        db, user_id, Path(file.filename or "").name, content, space_id=space_id
+    )
+
+
+@router.post("/{space_id}/notes", status_code=201, response_model=DocumentOut)
+async def create_space_note(
+    space_id: int,
+    payload: NoteIn,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """用户手写一篇笔记：标题 + markdown 正文 → 同一套切分/向量化 → 落进这个空间的资料库。
+
+    同标题再写一次是**覆盖**那篇（`source_name = 标题.md`），不是再存一版。
+    """
+    await _require_space(db, user_id, space_id)
+    return await document_service.create_note(
+        db, user_id, space_id, payload.title, payload.content
+    )

@@ -13,6 +13,7 @@
 接线时直接 `ToolNode(ALL_TOOLS)` + `model.bind_tools(ALL_TOOLS)`。
 """
 
+from deepfocus.agent.tools.memory import recall_memory, remember_global, remember_space
 from deepfocus.agent.tools.notes import fetch_chunk_context, search_notes
 from deepfocus.agent.tools.plan import delete_plan, list_plans, save_plan
 from deepfocus.agent.tools.study import get_study_stats, list_spaces
@@ -26,6 +27,9 @@ ALL_TOOLS = [
     save_plan,
     list_plans,
     delete_plan,
+    remember_space,
+    remember_global,
+    recall_memory,
 ]
 
 __all__ = [
@@ -36,5 +40,8 @@ __all__ = [
     "list_plans",
     "list_spaces",
     "save_plan",
+    "recall_memory",
+    "remember_global",
+    "remember_space",
     "search_notes",
 ]

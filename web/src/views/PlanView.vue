@@ -11,6 +11,7 @@
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { plansApi } from '../api';
+import { app } from '../store/app';
 import Icon from '../components/Icon.vue';
 import Modal from '../components/Modal.vue';
 
@@ -116,7 +117,10 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    const [cur, all] = await Promise.all([plansApi.current(), plansApi.list(20)]);
+    const [cur, all] = await Promise.all([
+      plansApi.current(app.openSpaceId),
+      plansApi.list(20, app.openSpaceId),
+    ]);
     plan.value = cur && cur.plan_id ? cur : null;
     history.value = all || [];
   } catch (e) {
@@ -141,6 +145,8 @@ async function confirmDelete() {
 }
 
 onMounted(load);
+// 换空间 → 换一套计划
+watch(() => app.openSpaceId, load);
 </script>
 
 <template>

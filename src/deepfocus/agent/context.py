@@ -13,4 +13,8 @@ class AgentContext:
     # 为什么只有一个 toolbox、不再有 plan_tools：多一个字段就多一处"装配时忘传"，
     # 实测踩过（resume 没传 context → runtime.context 为 None → 整轮失败）。
     toolbox: Any
-    tool_mode: bool = True  # ← 新增：这条请求挂不挂工具
+    tool_mode: bool = True
+    # 空间是记忆边界：检索/计划/统计都只在这个空间内（None = 还没空间化完的旧调用）
+    space_id: int | None = None
+    # 三层记忆编译好的 prompt 片段（service 层调 services/memory 编好，agent/ 只负责拼进去）
+    memory_block: str = ""

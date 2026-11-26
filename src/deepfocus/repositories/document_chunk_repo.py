@@ -7,12 +7,16 @@ from deepfocus.models.document_chunk import DocumentChunk
 
 
 async def delete_by_source(
-    db: AsyncSession, user_id: int, source_name: str
+    db: AsyncSession, user_id: int, space_id: int, source_name: str
 ) -> None:
-    """在当前事务中删除某用户来源文档的全部分块。"""
+    """在当前事务中删除某空间里某来源文档的全部分块。
+
+    ⚠️ 必须带 space_id：同名文件可以存在于不同空间，只按 source_name 删会把别的科目一起删掉。
+    """
     await db.execute(
         delete(DocumentChunk).where(
             DocumentChunk.user_id == user_id,
+            DocumentChunk.space_id == space_id,
             DocumentChunk.source_name == source_name,
         )
     )
@@ -26,7 +30,8 @@ async def insert_many(
     await db.flush()
 
 async def search_by_vector(
-        db: AsyncSession, user_id: int, qvec: list[float],limit:int
+        db: AsyncSession, user_id: int, qvec: list[float], limit: int,
+        space_id: int | None = None,
 ) -> Sequence[Row]:
     """按余弦距离取最近的 limit 条（距离越小越像）。只查，不过滤、不打分。"""
     distance = DocumentChunk.embedding.cosine_distance(qvec)
@@ -44,12 +49,15 @@ async def search_by_vector(
         .order_by(distance)
         .limit(limit)
     )
+    if space_id is not None:
+        # ⭐ 空间是记忆边界：跨空间的块一律不召回
+        stmt = stmt.where(DocumentChunk.space_id == space_id)
     result = await db.execute(stmt)
     return result.all()
 
 
 async def get_by_id(
-    db: AsyncSession, user_id: int, chunk_id: int
+    db: AsyncSession, user_id: int, chunk_id: int, space_id: int | None = None
 ) -> Row | None:
     """按 id 取单个分块。
 

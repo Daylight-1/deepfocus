@@ -17,11 +17,16 @@ class DocumentChunk(Base):
     __tablename__ = "df_document_chunk"
     __table_args__ = (
         Index("ix_df_document_chunk_user_source", "user_id", "source_name"),
+        # ⭐ 检索按 (user_id, space_id) 过滤：空间是记忆边界，跨空间不许召回
+        Index("ix_df_document_chunk_user_space", "user_id", "space_id"),
         {"comment": "知识库 chunk：一条记录 = 一篇文档切出的一段文本及其向量，RAG 检索与召回率评估的语料"},
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户（资料按用户隔离）")
+    space_id: Mapped[int] = mapped_column(
+        BigInteger, comment="所属学习空间（冗余自文档：检索直接过滤，不用 join）"
+    )
     source_name: Mapped[str] = mapped_column(String(255), comment="来源文档名，如 12.子图.md")
     chunk_index: Mapped[int] = mapped_column(Integer, comment="该 chunk 在原文档中的序号（从 1 开始）")
     content: Mapped[str] = mapped_column(Text, comment="chunk 文本（切分后的一段，几百字）")

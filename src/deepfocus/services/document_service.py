@@ -8,12 +8,13 @@ from deepfocus.core.exceptions import DocumentNotFound, FileTooLarge, ParseFaile
 from deepfocus.models import Document
 from deepfocus.repositories import document_chunk_repo, document_repo
 from deepfocus.services.rag import SUPPORTED_SUFFIXES, ingest_text, parse_file
+from deepfocus.services.space_service import ensure_default_space
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 和 docs/API.md §4.11 保持一致
 
 
-async def list_documents(db: AsyncSession, user_id: int):
-    docs = await document_repo.list_by_user(db, user_id)
+async def list_documents(db: AsyncSession, user_id: int, space_id: int | None = None):
+    docs = await document_repo.list_by_user(db, user_id, space_id=space_id)
     return {
         "documents": docs,
         "summary": {
@@ -25,7 +26,11 @@ async def list_documents(db: AsyncSession, user_id: int):
 
 
 async def upload_documents(
-    db: AsyncSession, user_id: int, filename: str, content: bytes
+    db: AsyncSession,
+    user_id: int,
+    filename: str,
+    content: bytes,
+    space_id: int | None = None,
 ) -> Document:
     """上传一个文件 → 解析 → 切分 → 向量化 → 入库，返回文档行。
 
@@ -50,7 +55,33 @@ async def upload_documents(
     if not text.strip():
         raise ParseFailed("解析不出文字，可能是扫描版 PDF")
 
-    doc, _ = await ingest_text(db, user_id, filename, text, origin_filename=filename)
+    space = await ensure_default_space(db, user_id) if space_id is None else None
+    sid = space_id or space.id
+    doc, _ = await ingest_text(
+        db, user_id, sid, filename, text, origin_filename=filename
+    )
+    await db.commit()
+    return doc
+
+
+async def create_note(
+    db: AsyncSession, user_id: int, space_id: int, title: str, content: str
+) -> Document:
+    """用户手写一篇笔记 → 走和上传同一条链路（切分 + 向量化 + 落库）。
+
+    `source_name` 用「标题.md」：同标题再写一次就是**覆盖**那篇（幂等），
+    用户心智是"我改的是这篇笔记"，不是"又多了第 10 版"。
+    """
+    title = (title or "").strip()
+    if not title:
+        raise ParseFailed("标题不能为空")
+    if not (content or "").strip():
+        raise ParseFailed("笔记内容不能为空")
+
+    source_name = f"{title[:200]}.md"
+    doc, _ = await ingest_text(
+        db, user_id, space_id, source_name, content, origin_filename=source_name
+    )
     await db.commit()
     return doc
 
@@ -64,8 +95,8 @@ async def get_document(db: AsyncSession, user_id: int, id: int):
 
 async def delete_document(db: AsyncSession,user_id: int,id:int):
     doc=await get_document(db,user_id,id)
-    await document_chunk_repo.delete_by_source(db,user_id,doc.source_name)
-    await document_repo.delete_by_source(db,user_id,doc.source_name)
+    await document_chunk_repo.delete_by_source(db,user_id,doc.space_id,doc.source_name)
+    await document_repo.delete_by_source(db,user_id,doc.space_id,doc.source_name)
     await db.commit()
     return None
 

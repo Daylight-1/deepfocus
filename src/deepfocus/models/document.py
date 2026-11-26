@@ -27,13 +27,20 @@ class Document(Base):
 
     __tablename__ = "df_document"
     __table_args__ = (
-        UniqueConstraint("user_id", "source_name", name="uq_df_document_user_source"),
+        # 同一空间内文件名唯一；不同空间允许重名（科目 A 和科目 B 都可以有 `笔记.md`）
+        UniqueConstraint(
+            "user_id", "space_id", "source_name", name="uq_df_document_user_space_source"
+        ),
         Index("ix_df_document_user_status", "user_id", "status"),
+        Index("ix_df_document_user_space", "user_id", "space_id"),
         {"comment": "知识库文档：一篇一行，记录状态与统计；分块内容在 df_document_chunk"},
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户")
+    space_id: Mapped[int] = mapped_column(
+        BigInteger, comment="所属学习空间（记忆边界：资料、检索、计划都按空间隔离）"
+    )
     source_name: Mapped[str] = mapped_column(
         String(255), comment="文档身份：离线灌库是相对路径，上传是文件名"
     )

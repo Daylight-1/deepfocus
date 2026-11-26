@@ -31,19 +31,21 @@ def _to_days(payload: PlanCreate | PlanUpdate) -> list[dict] | None:
 @router.get("", response_model=list[PlanOut])
 async def list_plans(
     limit: int = Query(20, ge=1, le=100),
+    space_id: int | None = Query(None, description="只看某个空间的计划；不传=全部"),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    plans = await plan_service.list_plans(db, user_id, limit)
+    plans = await plan_service.list_plans(db, user_id, limit, space_id=space_id)
     return [PlanOut.from_model(p) for p in plans]
 
 
 @router.get("/current", response_model=PlanCurrentOut)
 async def current_plan(
+    space_id: int | None = Query(None, description="这个空间当前生效的计划"),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    plan = await plan_service.get_current(db, user_id)
+    plan = await plan_service.get_current(db, user_id, space_id=space_id)
     if plan is None:
         # 契约要求：没有生效计划时返回 {"plan_id": null}，不是 404
         return PlanCurrentOut()

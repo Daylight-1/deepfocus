@@ -24,8 +24,11 @@ FALLBACK_TEXT = "这一轮我查得有点多，先把已经确认的部分给你
 
 
 def _chat_system(state: ChatState, ctx: AgentContext) -> str:
+    # 记忆块由 service 层编好（agent/ 不碰 DB）；有就放在最前面，让模型先看到"已知事实"
+    memo = (ctx.memory_block or "").strip()
+    prefix = f"{memo}\n\n" if memo else ""
     if ctx.tool_mode:
-        return f"{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}"
+        return f"{prefix}{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}"
     chunks = state.get("retrieved") or []
     if not chunks:
         return f"{SYSTEM_PROMPT}\n\n{NO_RAG_PROMPT}"

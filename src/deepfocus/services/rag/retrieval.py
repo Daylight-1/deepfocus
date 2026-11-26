@@ -16,7 +16,7 @@ SECTION_EXPAND_TOTAL    = int(os.getenv("RAG_SECTION_EXPAND_TOTAL", "4"))   # �
 SECTION_EXPAND_PER_HIT  = int(os.getenv("RAG_SECTION_EXPAND_PER_HIT", "3")) # 单条命中最多加几条
 SECTION_EXPAND_WINDOW   = int(os.getenv("RAG_SECTION_EXPAND_WINDOW", "3"))  # 索引兜底半径
 
-async def search(db,user_id,query,top_k=None,min_score=0.5):
+async def search(db, user_id, query, top_k=None, min_score=0.5, space_id: int | None = None):
     # 关于 min_score=0.5（阈值本身是决策，数字随时会变，别写死历史值）：
     # 用它不是为了"筛得准"，而是为了让无关问题走「没资料」这条路，
     # 而不是硬塞几条噪音进 prompt。真正的分数分布看 docs/RAG_EVAL.md 的历史记录，
@@ -28,7 +28,7 @@ async def search(db,user_id,query,top_k=None,min_score=0.5):
     #问题转向量
     vectors, _ = await embed_texts([query])
     rows = await document_chunk_repo.search_by_vector(
-        db,user_id,vectors[0],top_k * 3
+        db, user_id, vectors[0], top_k * 3, space_id=space_id
     )
     kept = [row for row in rows if row.score >= min_score][:top_k]
     return [
@@ -108,7 +108,9 @@ def section_prefix(heading: str | None) -> str:
     return " > ".join(parts[:2]) if len(parts) >= 2 else ""
 
 
-async def fetch_section_siblings(db, user_id: int, hit: dict, window: int = 3) -> list[dict]:
+async def fetch_section_siblings(
+    db, user_id: int, hit: dict, window: int = 3, space_id: int | None = None
+) -> list[dict]:
     """同节（heading 前缀相同）∪ chunk_index±window 的兄弟块，不含命中块自己。
 
     两条路都要留：rag-002 的「①」被切分并进了上一节、heading 只剩文档标题，
@@ -132,6 +134,7 @@ async def fetch_section_siblings(db, user_id: int, hit: dict, window: int = 3) -
                DocumentChunk.heading, DocumentChunk.content).where(
             DocumentChunk.user_id == user_id,
             DocumentChunk.source_name == source_name,
+            *([DocumentChunk.space_id == space_id] if space_id is not None else []),
             DocumentChunk.id != hit_id,
             or_(*conditions),
         ).order_by(DocumentChunk.chunk_index)

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentOut(BaseModel):
@@ -19,6 +19,13 @@ class DocumentSummaryOut(BaseModel):
 class DocumentListOut(BaseModel):
     documents: list[DocumentOut]
     summary: DocumentSummaryOut
+
+class NoteIn(BaseModel):
+    """用户手写笔记：标题 + markdown 正文（正文会走切分/向量化落进资料库）。"""
+
+    title: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=200_000)
+
 
 class DocumentDetailsOut(BaseModel):
     id:int

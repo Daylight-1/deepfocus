@@ -33,6 +33,21 @@ class FakeSession:
     async def rollback(self):
         pass
 
+    async def execute(self, *args, **kwargs):
+        """chat_stream 会查会话的 space_id（`_conversation_space_id`），这里返回空结果即可。"""
+
+        class _Result:
+            def scalar_one_or_none(self):
+                return None
+
+            def scalar(self):
+                return None
+
+            def all(self):
+                return []
+
+        return _Result()
+
 
 class StreamingStub(GenericFakeChatModel):
     """真会一块一块吐字；`bind_tools` 只记录，不产生工具调用。"""
@@ -78,7 +93,7 @@ async def test_chat_mode_binds_all_tools(wired, monkeypatch):
 
     bound = BOUND[0]
     assert "save_plan" in bound and "delete_plan" in bound, f"写工具没挂上：{bound}"
-    assert len(bound) == 7, f"应该挂全量 7 个：{bound}"
+    assert len(bound) == 10, f"应该挂全量 10 个（7 工具 + 3 记忆）：{bound}"
 
 
 async def test_prepass_still_emits_sources(wired, monkeypatch):

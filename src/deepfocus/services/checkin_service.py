@@ -4,12 +4,18 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.repositories import checkin_repo
+from deepfocus.services.space_service import ensure_default_space
 
 
-async def create_checkin(db: AsyncSession, user_id, date, subject, duration_minutes, mood, note):
+async def create_checkin(
+    db: AsyncSession, user_id, date, subject, duration_minutes, mood, note, space_id: int | None = None
+):
+    if space_id is None:
+        space_id = (await ensure_default_space(db, user_id)).id
     checkin = await checkin_repo.create(
         db,
         user_id=user_id,
+        space_id=space_id,
         date=date,
         subject=subject,
         duration_minutes=duration_minutes,
@@ -20,10 +26,10 @@ async def create_checkin(db: AsyncSession, user_id, date, subject, duration_minu
     return checkin
 
 
-async def get_checkins(db: AsyncSession, user_id, days):
+async def get_checkins(db: AsyncSession, user_id, days, space_id: int | None = None):
     today = Date.today()
     start = today - timedelta(days=days - 1)
-    checkin_list = await checkin_repo.list_by_range(db, user_id, start)
+    checkin_list = await checkin_repo.list_by_range(db, user_id, start, space_id=space_id)
 
     # ① 总时长 / 活跃天数
     total = sum(r.duration_minutes for r in checkin_list)

@@ -9,6 +9,7 @@
     `notes.py`  检索：search_notes / fetch_chunk_context
     `study.py`  统计：get_study_stats / list_spaces
     `plan.py`   计划：save_plan / list_plans / delete_plan
+    `memory.py` 记忆：remember_space / remember_global / recall_memory
 
 为什么用继承而不是"组合成三个属性"：
     `AgentContext` 只需要一个 `toolbox` 字段，工具里调用是扁平的
@@ -28,6 +29,7 @@ from deepfocus.services.agent.toolbox.base import (
     TelemetryWriter,
     trace_tool_call,
 )
+from deepfocus.services.agent.toolbox.memory import MemoryTools
 from deepfocus.services.agent.toolbox.notes import NotesTools
 from deepfocus.services.agent.toolbox.plan import PlanTools
 from deepfocus.services.agent.toolbox.study import StudyTools
@@ -37,6 +39,7 @@ __all__ = [
     "FETCH_MAX_CHUNKS",
     "STATS_BY_DATE_DAYS",
     "BaseTools",
+    "MemoryTools",
     "NotesTools",
     "PlanTools",
     "StudyTools",
@@ -46,7 +49,7 @@ __all__ = [
 ]
 
 
-class ToolBox(NotesTools, StudyTools, PlanTools):
+class ToolBox(NotesTools, StudyTools, PlanTools, MemoryTools):
     """每请求构造一次，经 `AgentContext` 注入到工具里。
 
     7 个方法按类别分别定义在三个文件里，这里只做"合成"——

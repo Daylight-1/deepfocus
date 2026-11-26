@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _common import resolve_corpus
 
+from deepfocus.core.db import SessionLocal
+from deepfocus.services.space_service import ensure_default_space
 from deepfocus.services.rag import NotesIngestor
 
 
@@ -33,7 +35,11 @@ async def main() -> None:
     )
 
     corpus = resolve_corpus(args.corpus)
-    stats = await NotesIngestor(corpus, args.user_id).run()
+    # 空间维度：脚本没有"选空间"这一步，先落到默认空间（未分类）
+    async with SessionLocal() as db:
+        space_id = (await ensure_default_space(db, args.user_id)).id
+        await db.commit()
+    stats = await NotesIngestor(corpus, args.user_id, space_id).run()
     print("\n完成：", stats)
 
 

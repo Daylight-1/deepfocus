@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 async def ingest_text(
     db: AsyncSession,
     user_id: int,
+    space_id: int,
     source_name: str,
     text: str,
     origin_filename: str | None = None,
@@ -33,13 +34,14 @@ async def ingest_text(
     await ingest_document(
         db,
         user_id,
+        space_id,
         source_name,
         chunks,
         vectors,
         origin_filename=origin_filename,
         raw_text=text,
     )
-    doc = await document_repo.get_by_source(db, user_id, source_name)
+    doc = await document_repo.get_by_source(db, user_id, space_id, source_name)
     if doc is None:
         # upsert 刚执行过，查不到说明事务里出了别的问题，别静默返回 None
         raise RuntimeError(f"入库后查不到文档：{source_name}")
@@ -52,9 +54,10 @@ class NotesIngestor:
     这里只剩"批量"这件事：遍历、开事务、记数。单篇怎么处理全在 ingest_text。
     """
 
-    def __init__(self, root: Path, user_id: int) -> None:
+    def __init__(self, root: Path, user_id: int, space_id: int) -> None:
         self.root = root
         self.user_id = user_id
+        self.space_id = space_id
         self.document_count = 0
         self.chunk_count = 0
         self.embedding_tokens = 0
@@ -75,7 +78,7 @@ class NotesIngestor:
             async with SessionLocal() as db:
                 async with db.begin():
                     saved, tokens = await ingest_text(
-                        db, self.user_id, doc["source_name"], doc["content"]
+                        db, self.user_id, self.space_id, doc["source_name"], doc["content"]
                     )
             self.document_count += 1
             self.chunk_count += saved.chunk_count

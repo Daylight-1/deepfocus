@@ -3,6 +3,7 @@ import time
 
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.types import Command
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.agent.context import AgentContext
@@ -10,8 +11,10 @@ from deepfocus.agent.runtime import runtime
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound
+from deepfocus.models import Conversation
 from deepfocus.repositories import conversation_repo, message_repo, space_repo, trace_repo
 from deepfocus.services.agent import ToolBox, make_tool_trace_writer
+from deepfocus.services.memory import build_context as build_memory_context
 from deepfocus.services.rag.rerank import RERANK_ENABLED, search_reranked
 from deepfocus.services.rag.retrieval import SECTION_EXPAND_ENABLED, backfill_sections
 from deepfocus.services.rag.rewrite import search_with_rewrite
@@ -19,13 +22,32 @@ from deepfocus.services.rag.rewrite import search_with_rewrite
 logger = logging.getLogger(__name__)
 
 
-def _agent_ctx(user_id: int, tool_mode: bool = True) -> AgentContext:
-    """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。"""
+def _agent_ctx(
+    user_id: int, tool_mode: bool = True, space_id: int | None = None
+) -> AgentContext:
+    """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。
+
+    space_id 是**记忆边界**：检索、计划、统计都只在这个空间内；None = 还没空间化完的旧调用。
+    """
     return AgentContext(
         user_id=user_id,
-        toolbox=ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id)),
+        toolbox=ToolBox(
+            SessionLocal,
+            user_id,
+            telemetry=make_tool_trace_writer(user_id),
+            space_id=space_id,
+        ),
         tool_mode=tool_mode,
+        space_id=space_id,
     )
+
+
+async def _conversation_space_id(conversation_id: int) -> int | None:
+    """会话属于哪个空间 —— 检索/工具的作用域从这里来。"""
+    async with SessionLocal() as db:
+        return (
+            await db.execute(select(Conversation.space_id).where(Conversation.id == conversation_id))
+        ).scalar_one_or_none()
 
 
 def _agent_config(conversation_id: int) -> dict:
@@ -110,7 +132,13 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
     # 工具箱只持 session 工厂：**每次工具调用自己开一个 session**。
     # 不能像以前那样把请求级 session 塞进去 —— ToolNode 会 gather 并发调多个工具，
     # 共用一个 AsyncSession 会报 concurrent operations are not permitted（实测过）。
-    ctx = _agent_ctx(user_id, tool_mode)
+    space_id = await _conversation_space_id(conversation_id)
+    ctx = _agent_ctx(user_id, tool_mode, space_id=space_id)
+    # 三层记忆（global / space / session）→ 一段文本；读不到就空串，不影响对话
+    async with SessionLocal() as _mdb:
+        ctx.memory_block = await build_memory_context(
+            _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
+        )
 
     if not tool_mode:  # —— 旧路径：检索在进图之前，只在这段占用一次连接 ——
         started = time.perf_counter()
@@ -119,9 +147,9 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
                 # 检索入口：精排开（2026-11-25 实测 chunkR@6 86.7%→95.0%）→ 多取候选再重排；
                 # 否则走普通检索（改写开关默认关，等价于原始 search）。
                 if RERANK_ENABLED:
-                    chunks = await search_reranked(db, user_id, content)
+                    chunks = await search_reranked(db, user_id, content, space_id=space_id)
                 else:
-                    chunks = await search_with_rewrite(db, user_id, content)
+                    chunks = await search_with_rewrite(db, user_id, content, space_id=space_id)
                 primary_n = len(chunks)  # ← 原始召回条数，后面 trace 要用
                 status = "empty" if not chunks else "ok"
                 if SECTION_EXPAND_ENABLED and chunks:
@@ -209,7 +237,12 @@ async def resume_stream(
     decision 走结构化载荷：`{"decision": "approve"}` / `{"decision": "reject", "message": "…"}`。
     拒绝理由会回灌给模型，它据此重排 —— 只传 False 的话它只会原样再排一遍。
     """
-    ctx = _agent_ctx(user_id)
+    space_id = await _conversation_space_id(conversation_id)
+    ctx = _agent_ctx(user_id, space_id=space_id)
+    async with SessionLocal() as _mdb:
+        ctx.memory_block = await build_memory_context(
+            _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
+        )
     config = _agent_config(conversation_id)
 
     payload: dict = {"decision": decision}

@@ -11,6 +11,7 @@ class CheckinCreate(BaseModel):
     duration_minutes:int=Field(ge=1,le=1440,description="时长（分钟）")
     mood:Literal["great","good","normal","tired"]|None=Field(default=None,description="心情")
     note:str|None=Field(default=None,max_length=200,description="备注")
+    space_id:int|None=Field(default=None,description="所属空间；不传=默认空间")
 
     @field_validator("date")
     @classmethod
