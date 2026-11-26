@@ -1,13 +1,8 @@
 <script setup>
-/* 登录 / 注册 同一个页面，一个开关切换。
- *
- * 为什么不做成两个页面或路由：项目没有 vue-router，页面切换是
- * App.vue 里的 VIEWS 映射 + hash。为登录页引入路由库会和现有逻辑打架。
- *
- * 注册接口默认是关的（后端 ALLOW_SIGNUP=false → 403 FORBIDDEN），
- * 这时点注册会看到"注册已关闭"，这是后端给的原文，不做前端猜测。
+/* 登录 / 注册（2026-11-26 v2）
+ * 一个页面一个开关；没有 vue-router，页面切换靠 App.vue 的 hash 映射。
+ * 注册接口默认关闭（ALLOW_SIGNUP=false → 403），错误文案直接用后端原文。
  */
-
 import { computed, ref } from 'vue';
 import { authApi } from '../api/index';
 import { setToken } from '../api/token';
@@ -52,7 +47,6 @@ async function submit() {
     setToken(res.access_token);
     emit('success', res.user);
   } catch (e) {
-    // 后端文案就是给人看的（用户名或密码错误 / 用户名已存在 / 注册已关闭），直接用
     error.value = (e && e.message) || (isRegister.value ? '注册失败，请稍后再试' : '登录失败，请稍后再试');
   } finally {
     loading.value = false;
@@ -62,18 +56,19 @@ async function submit() {
 
 <template>
   <div class="login">
-    <div class="login__brand">
-      <span class="login__dot"></span>Deep<b>Focus</b>
-      <span class="login__ver">v0.1 · 学习工作台</span>
+    <div class="lg-brand">
+      <span class="lg-mark">DF</span>
+      <span class="lg-name">Deep<b>Focus</b></span>
+      <span class="lg-ver">v0.1</span>
     </div>
 
-    <form class="login__card" @submit.prevent="submit">
-      <h1 class="login__title">{{ isRegister ? '注册' : '登录' }}</h1>
-      <p class="login__sub">
-        {{ isRegister ? '开一个新账号，数据各自独立' : '用一个账号进入你的学习空间' }}
+    <form class="lg-card" @submit.prevent="submit">
+      <h1 class="lg-title">{{ isRegister ? '开一个新账号' : '欢迎回来' }}</h1>
+      <p class="lg-sub">
+        {{ isRegister ? '账号之间数据完全隔离，自己用自己的学习空间' : '用一个账号进入你的学习空间' }}
       </p>
 
-      <label class="login__field">
+      <label class="lg-field">
         <span>用户名</span>
         <input
           v-model="username"
@@ -86,7 +81,7 @@ async function submit() {
         />
       </label>
 
-      <label class="login__field">
+      <label class="lg-field">
         <span>密码</span>
         <input
           v-model="password"
@@ -97,19 +92,19 @@ async function submit() {
         />
       </label>
 
-      <p v-if="passwordTooShort" class="login__hint">密码至少 {{ PASSWORD_MIN }} 位</p>
-      <p v-if="error" class="login__err" role="alert">{{ error }}</p>
+      <p v-if="passwordTooShort" class="lg-hint">密码至少 {{ PASSWORD_MIN }} 位</p>
+      <p v-if="error" class="lg-err" role="alert">{{ error }}</p>
 
-      <button class="btn-sticker login__go" type="submit" :disabled="disabled">
+      <button class="lg-go" type="submit" :disabled="disabled">
         {{ loading ? '处理中…' : isRegister ? '注册并进入' : '登录' }}
       </button>
 
-      <button class="login__switch" type="button" :disabled="loading" @click="switchMode">
+      <button class="lg-switch" type="button" :disabled="loading" @click="switchMode">
         {{ isRegister ? '已有账号？去登录' : '还没有账号？注册' }}
       </button>
     </form>
 
-    <p class="login__foot">登录凭证 120 分钟后过期，过期后会回到这里</p>
+    <p class="lg-foot">登录凭证 120 分钟后过期，过期后会回到这里</p>
   </div>
 </template>
 
@@ -122,132 +117,76 @@ async function submit() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 26px;
+  gap: 22px;
   padding: 32px 20px;
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-sans);
+  background:
+    radial-gradient(900px 600px at 18% 0%, rgba(230, 226, 255, 0.55), transparent 62%),
+    radial-gradient(800px 520px at 86% 12%, rgba(217, 236, 251, 0.5), transparent 60%);
 }
 
-.login__brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 15px;
-  letter-spacing: 0.02em;
+.lg-brand { display: flex; align-items: center; gap: 10px; }
+.lg-mark {
+  width: 34px; height: 34px; border-radius: 11px;
+  background: var(--accent-solid); color: var(--ink-invert);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
 }
-.login__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--sp-acc, #3f7a52);
-  box-shadow: 0 0 10px var(--sp-acc-glow, rgba(63, 122, 82, 0.35));
-}
-.login__brand b {
-  color: var(--sp-acc, #3f7a52);
-}
-.login__ver {
-  margin-left: 4px;
-  font-size: 11px;
-  color: var(--dim);
-  letter-spacing: 0.04em;
-}
+.lg-name { font-size: 15px; font-weight: 550; letter-spacing: -0.01em; }
+.lg-name b { font-weight: 700; }
+.lg-ver { font-size: 10.5px; color: var(--ink-3); }
 
-.login__card {
-  width: min(380px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 26px 24px 22px;
-  border-radius: 18px;
+.lg-card {
+  width: min(392px, 100%);
+  display: flex; flex-direction: column; gap: 14px;
+  padding: 30px 28px 24px;
+  border-radius: var(--r-xl);
+  background: rgba(255, 255, 255, 0.78);
   border: 1px solid var(--glass-border);
-  background: var(--glass);
-  backdrop-filter: blur(16px);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow-layer);
+  backdrop-filter: blur(28px) saturate(150%);
+}
+html[data-scene="dark"] .lg-card { background: rgba(30, 33, 40, 0.86); }
+
+.lg-title { font-size: 21px; font-weight: 600; letter-spacing: -0.025em; }
+.lg-sub { font-size: 12.5px; color: var(--ink-3); margin-top: -8px; line-height: 1.7; }
+
+.lg-field { display: flex; flex-direction: column; gap: 6px; }
+.lg-field span { font-size: 11.5px; color: var(--ink-3); }
+.lg-field input {
+  height: 42px; padding: 0 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--glass-line);
+  background: rgba(255, 255, 255, 0.74);
+  color: var(--ink); font-size: 13.5px;
+  transition: border-color 160ms, box-shadow 160ms;
+}
+html[data-scene="dark"] .lg-field input { background: rgba(255, 255, 255, 0.06); }
+.lg-field input:focus {
+  outline: none; border-color: rgba(20, 22, 26, 0.3);
+  box-shadow: 0 0 0 4px rgba(20, 22, 26, 0.06);
 }
 
-.login__title {
-  margin: 0;
-  font-size: 21px;
-  font-weight: 700;
-  color: var(--text-title);
-}
-.login__sub {
-  margin: -8px 0 4px;
-  font-size: 12.5px;
-  color: var(--dim);
-}
+.lg-hint { font-size: 11.5px; color: #b7791f; }
+.lg-err { font-size: 12px; color: var(--danger); }
 
-.login__field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.lg-go {
+  height: 44px; margin-top: 4px;
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+  background: var(--accent-solid);
+  color: var(--ink-invert);
+  font-size: 13.5px; font-weight: 550; cursor: pointer;
+  transition: transform 100ms ease, background 160ms ease;
 }
-.login__field span {
-  font-size: 12px;
-  color: var(--text-field-label);
-}
-.login__field input {
-  height: 42px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--input-border);
-  background: var(--input);
-  color: var(--foreground);
-  font: inherit;
-  font-size: 13.5px;
-  outline: none;
-  transition: border-color 0.18s, box-shadow 0.18s;
-}
-.login__field input::placeholder {
-  color: var(--dim);
-}
-.login__field input:focus {
-  border-color: color-mix(in srgb, var(--sp-acc, #3f7a52) 55%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sp-acc, #3f7a52) 15%, transparent);
-}
-.login__field input:disabled {
-  opacity: 0.6;
-}
+.lg-go:hover:not(:disabled) { background: var(--accent-solid-2); }
+.lg-go:active:not(:disabled) { transform: translateY(1px); }
+.lg-go:disabled { opacity: 0.45; cursor: not-allowed; }
 
-.login__hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--dim);
+.lg-switch {
+  height: 34px; border: none; background: transparent;
+  color: var(--ink-3); font-size: 12.5px; cursor: pointer;
 }
-.login__err {
-  margin: 0;
-  font-size: 12.5px;
-  color: #d4574e;
-}
+.lg-switch:hover { color: var(--ink); }
 
-.login__go {
-  width: 100%;
-  margin-top: 4px;
-}
-
-.login__switch {
-  align-self: center;
-  margin-top: 2px;
-  padding: 4px 6px;
-  border: 0;
-  background: none;
-  color: var(--sp-acc, #3f7a52);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.login__switch:hover {
-  text-decoration: underline;
-}
-.login__switch:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.login__foot {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--dim);
-}
+.lg-foot { font-size: 11px; color: var(--ink-3); opacity: 0.8; }
 </style>

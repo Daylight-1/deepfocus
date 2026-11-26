@@ -20,6 +20,7 @@ Agent 侧有自己的一份服务（三态包装、留痕、删除前的 interru
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,6 +51,9 @@ async def save_plan(
     并发兜底：唯一索引 `(user_id, week_start) where status='approved'` 保证即使两个请求
     同时进来，也只会有一份生效计划；后到的那个会在 UPDATE/INSERT 时撞约束，由中间件转成 409。
     """
+    # 调用方可能给字符串（脚本/工具），而库列是 Date —— 不统一就会在 supersede 时炸
+    if isinstance(week_start, str):
+        week_start = date.fromisoformat(week_start)
     if space_id is None:
         space_id = (await ensure_default_space(db, user_id)).id
     await plan_repo.supersede_active(db, user_id, space_id, week_start)

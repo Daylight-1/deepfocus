@@ -417,82 +417,35 @@ function onKeydown(e) {
     <button class="side-toggle" title="会话列表" @click.stop="sideOpen = !sideOpen">
       <Icon name="folder" :size="16" />
     </button>
-    <!-- 左侧：空间文件夹 + 用户条 -->
+    <!-- 左侧：当前空间的对话列表（空间本身在左侧 rail 里选，不在这里重复） -->
     <aside class="space-rail">
-    <aside class="space-side">
-      <button class="ss-newtask" @click="onNewConversation()"><Icon name="plus" :size="14" />新对话</button>
-      <div class="ss-hd">空间 ({{ app.spaces.length }})</div>
+      <aside class="space-side">
+        <button class="ss-newtask" @click="onNewConversation()">
+          <Icon name="plus" :size="14" />新对话
+        </button>
+        <div class="ss-hd">对话 ({{ convList.length }})</div>
 
-      <!-- 加载骨架：避免"空白一片"的等待 -->
-      <div v-if="app.loadingSpaces" class="sk-list">
-        <div class="sk sk-row" v-for="i in 4" :key="'ks'+i"></div>
-      </div>
-
-      <div class="ss-list">
-        <div
-          v-for="s in app.spaces"
-          :key="s.id"
-          class="sf"
-          :class="{ cur: s.id === app.openSpaceId, open: app.expanded[s.id] }"
-        >
-          <button class="sf-hd" @click="toggleSpace(s)">
-            <span
-              class="sf-ic"
-              :class="{ open: app.expanded[s.id], visited: app.visitedSpaces.includes(s.id) }"
-            >
-              <Icon :name="app.expanded[s.id] ? 'folderOpen' : 'folder'" :size="16" :stroke="1.8" />
-            </span>
-            <span class="sf-nm">{{ s.name }}</span>
-            <span class="sf-cnt">{{ s.id === app.openSpaceId ? convList.length || '' : '' }}</span>
-            <span class="sf-ops">
-              <button class="sf-op" title="删除空间" @click.stop="askDeleteSpace(s)"><Icon name="trash" :size="12" /></button>
-              <button class="sf-op" title="在这个空间新建对话" @click.stop="onNewConversation(s.id)"><Icon name="plus" :size="12" /></button>
-            </span>
-          </button>
-          <div class="sf-convs" :class="{ collapsed: !app.expanded[s.id] }">
-            <div class="sf-convs-inner">
-              <template v-if="app.loadingConvs && s.id === app.openSpaceId && !conversationsOf(s.id).length">
-                <div class="sk sk-conv" v-for="i in 3" :key="'kc'+i"></div>
-              </template>
-              <div v-for="c in conversationsOf(s.id)" :key="c.id" class="sf-conv-row">
-                <button
-                  class="sf-conv"
-                  :class="{ on: c.id === app.activeConvId }"
-                  @click="onOpenConversation(s.id, c)"
-                >
-                  <span>{{ c.title }}</span>
-                </button>
-                <button class="sf-del" title="删除对话" @click.stop="deleteConversation(s.id, c)">
-                  <Icon name="trash" :size="12" />
-                </button>
-              </div>
-              <div v-if="!conversationsOf(s.id).length" class="sf-none">还没有对话</div>
-            </div>
-          </div>
+        <div v-if="app.loadingConvs" class="sk-list">
+          <div v-for="i in 3" :key="'kc' + i" class="sk sk-row"></div>
         </div>
-      </div>
-      <div class="ss-new">
-        <button class="chip chip-add" @click="onNewSpace"><Icon name="plus" :size="13" />新建空间</button>
-      </div>
 
-    </aside>
-
-    <!-- 用户条：侧框外面，透明 -->
-    <div class="user-bar">
-      <span class="ub-av">鑫</span>
-      <span class="ub-nm">小鑫</span>
-      <div class="ub-acts">
-        <button class="ub-btn" title="通知"><Icon name="bell" :size="15" /></button>
-        <div class="ub-set">
-          <button class="ub-btn" title="设置"><Icon name="gear" :size="15" /></button>
-          <div class="ss-set-menu">
-            <button class="ss-set-item" @click="app.page = 'today'"><Icon name="home" :size="14" />主页</button>
-            <button class="ss-set-item" @click="app.page = 'stats'"><Icon name="gear" :size="14" />设置</button>
-            <div class="ss-set-item mini"><Icon name="clock" :size="13" />版本 v0.1.0</div>
+        <div class="ss-list">
+          <div
+            v-for="c in convList"
+            :key="c.id"
+            class="cv-row"
+            :class="{ on: c.id === app.activeConvId }"
+          >
+            <button class="cv-btn" :title="c.title" @click="onOpenConversation(app.openSpaceId, c)">
+              <span>{{ c.title }}</span>
+            </button>
+            <button class="cv-del" title="删除对话" @click.stop="deleteConversation(app.openSpaceId, c)">
+              <Icon name="trash" :size="12" />
+            </button>
           </div>
+          <div v-if="!convList.length" class="sf-none">这个空间还没有对话，点上面「新对话」开始。</div>
         </div>
-      </div>
-    </div>
+      </aside>
     </aside>
 
     <!-- 主区 -->
@@ -539,24 +492,6 @@ function onKeydown(e) {
                     <button v-else class="send stop" title="停止生成" @click="stopGenerating">
                       <span class="stop-sq"></span>
                     </button>
-                  </div>
-                </div>
-                <div class="space-sel-row">
-                  <button class="space-sel" @click.stop="spaceMenuOpen = !spaceMenuOpen">
-                    <Icon name="folder" :size="14" />学习空间：<b>{{ currentSpaceName }}</b><Icon name="chevronDown" :size="12" />
-                  </button>
-                  <div v-if="spaceMenuOpen" class="space-menu on">
-                    <button
-                      v-for="s in app.spaces"
-                      :key="s.id"
-                      class="sm-item"
-                      :class="{ on: s.id === app.openSpaceId }"
-                      @click.stop="pickSpace(s)"
-                    >
-                      <span>{{ s.name }}</span><span>{{ s.id === app.openSpaceId ? '✓' : '' }}</span>
-                    </button>
-                    <div class="sm-div"></div>
-                    <button class="sm-item sm-add" @click.stop="spaceMenuOpen = false; onNewSpace()"><Icon name="plus" :size="13" />新建学习空间</button>
                   </div>
                 </div>
               </div>
@@ -637,24 +572,6 @@ function onKeydown(e) {
                 <button v-else class="send stop" title="停止生成" @click="stopGenerating">
                   <span class="stop-sq"></span>
                 </button>
-              </div>
-              <div class="space-sel-row">
-                <button class="space-sel" @click.stop="spaceMenuOpen = !spaceMenuOpen">
-                  <Icon name="folder" :size="14" />学习空间：<b>{{ currentSpaceName }}</b><Icon name="chevronDown" :size="12" />
-                </button>
-                <div v-if="spaceMenuOpen" class="space-menu on">
-                  <button
-                    v-for="s in app.spaces"
-                    :key="s.id"
-                    class="sm-item"
-                    :class="{ on: s.id === app.openSpaceId }"
-                    @click.stop="pickSpace(s)"
-                  >
-                    <span>{{ s.name }}</span><span>{{ s.id === app.openSpaceId ? '✓' : '' }}</span>
-                  </button>
-                  <div class="sm-div"></div>
-                  <button class="sm-item sm-add" @click.stop="spaceMenuOpen = false; onNewSpace()"><Icon name="plus" :size="13" />新建学习空间</button>
-                </div>
               </div>
             </template>
           </div>

@@ -1,17 +1,12 @@
 <script setup>
-/* 本周计划页
- *
- * 数据来源：GET /plans/current（当前生效）+ GET /plans（含历史版本）
- * 用户能做的：**手动新建**（POST /plans，同周幂等覆盖）、删除（DELETE）
- *
- * 为什么没有「让 AI 重排」：AI 排计划走聊天（说一句"帮我排下周"，模型查统计/科目后给草案，
- * 在对话里弹确认卡）。这里只负责"看"和"手动建"，不再另开一条生成链路。
- * 为什么没有勾选完成：`df_study_plan.days` 里只有 date/dow/items(subject,minutes,reason)，
- * 没有完成状态；编一个假的进度条不如没有。
+/* 本周计划页（2026-11-26 v2 打磨）
+ * 数据：GET /plans/current?space_id + GET /plans?space_id
+ * 能做的：手动新建（同周幂等覆盖）、删除；AI 排计划走聊天里的确认卡。
+ * 视觉：7 列彩色周视图（参考图的课表块），科目按名字映射到固定粉彩色。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { plansApi } from '../api';
-import { app } from '../store/app';
+import { app, spaceName } from '../store/app';
 import Icon from '../components/Icon.vue';
 import Modal from '../components/Modal.vue';
 
@@ -29,6 +24,24 @@ const formError = ref('');
 const DOW = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const form = reactive({ weekStart: '', note: '', days: [] });
 
+const PASTELS = ['mint', 'peach', 'lilac', 'sky', 'rose'];
+/* 科目配色：按它在计划里出现的顺序分配，保证同一份计划里不同科目颜色不同 */
+const toneMap = computed(() => {
+  const map = {};
+  let i = 0;
+  for (const d of plan.value?.days || []) {
+    for (const it of d.items || []) {
+      const s = (it.subject || '').trim();
+      if (s && !(s in map)) map[s] = PASTELS[i++ % PASTELS.length];
+    }
+  }
+  return map;
+});
+function toneOf(name) {
+  const s = String(name || '').trim();
+  return toneMap.value[s] || PASTELS[0];
+}
+
 const days = computed(() => plan.value?.days || []);
 const totalMinutes = computed(() =>
   days.value.reduce((s, d) => s + (d.items || []).reduce((n, i) => n + (i.minutes || 0), 0), 0)
@@ -36,6 +49,19 @@ const totalMinutes = computed(() =>
 const totalHours = computed(() => (totalMinutes.value / 60).toFixed(1));
 const itemCount = computed(() => days.value.reduce((n, d) => n + (d.items || []).length, 0));
 const histRows = computed(() => history.value.filter((p) => p.plan_id !== plan.value?.plan_id));
+
+/* 周视图固定 7 列：计划里只存"有安排的天"，缺的日子在这里补齐 */
+const weekDays = computed(() => {
+  const byDate = new Map(days.value.map((d) => [d.date, d]));
+  const start = plan.value?.week_start ? new Date(`${plan.value.week_start}T00:00:00`) : null;
+  if (!start) return days.value;
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(d.getDate() + i);
+    const date = ymd(d);
+    return byDate.get(date) || { date, dow: DOW[i], items: [] };
+  });
+});
 
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -54,7 +80,6 @@ function fmtRange(weekStart) {
   return `${pad(start.getMonth() + 1)}-${pad(start.getDate())} ~ ${pad(end.getMonth() + 1)}-${pad(end.getDate())}`;
 }
 
-/* 起始周必须是周一（后端 422 也拦，这里先提示，别让人白填一遍） */
 const weekIsMonday = computed(
   () => !!form.weekStart && new Date(`${form.weekStart}T00:00:00`).getDay() === 1
 );
@@ -78,7 +103,6 @@ watch(
 function openCreate() {
   creating.value = true;
   formError.value = '';
-  // 默认给"下周一"，省得每次都手点
   const now = new Date();
   const daysToMon = (8 - now.getDay()) % 7 || 7;
   const next = new Date(now);
@@ -145,25 +169,24 @@ async function confirmDelete() {
 }
 
 onMounted(load);
-// 换空间 → 换一套计划
 watch(() => app.openSpaceId, load);
 </script>
 
 <template>
-  <div class="product-page--narrow" style="margin: 0 auto">
+  <div class="product-page--narrow">
     <header class="product-header">
       <div>
         <h1 class="product-title">本周计划</h1>
         <p class="product-subtitle">
           <template v-if="plan">
-            {{ fmtRange(plan.week_start) }} · 共 {{ totalHours }} 小时 / {{ itemCount }} 项
+            {{ fmtRange(plan.week_start) }} · 共 {{ totalHours }} 小时 / {{ itemCount }} 项 · {{ spaceName(app.openSpaceId) }}
           </template>
           <template v-else>
-            这里显示你生效中的周计划；想让 AI 排，直接在「对话」里说一句，它排完会让你确认。
+            想让 AI 排，直接在「对话」里说一句，它排完会让你确认；也可以自己排一份。
           </template>
         </p>
       </div>
-      <div style="display: flex; gap: 0.5rem">
+      <div class="plan-tools">
         <button class="btn-ghost" :disabled="loading" @click="load">刷新</button>
         <button class="btn-ghost" @click="creating ? (creating = false) : openCreate()">
           {{ creating ? '收起' : '新建计划' }}
@@ -173,7 +196,7 @@ watch(() => app.openSpaceId, load);
 
     <p v-if="error" class="plan-err">{{ error }}</p>
 
-    <!-- ── 手动新建 ── -->
+    <!-- 新建表单 -->
     <section v-if="creating" class="plan-form">
       <div class="pf-row">
         <label>起始周（周一）
@@ -207,161 +230,185 @@ watch(() => app.openSpaceId, load);
       </div>
     </section>
 
-    <!-- 加载骨架 -->
-    <div v-if="loading" class="sk-list">
-      <div v-for="i in 4" :key="'sk' + i" class="sk sk-row"></div>
+    <div v-if="loading" class="day-board">
+      <div v-for="i in 7" :key="i" class="sk" style="height: 168px; border-radius: var(--r-lg)"></div>
     </div>
 
     <!-- 空态 -->
-    <div v-else-if="!plan" class="plan-empty">
-      <b>这周还没有生效的计划</b>
+    <div v-else-if="!plan" class="df-empty">
+      <b>这一周还没有生效的计划</b>
       <span>
         在「对话」里说一句「帮我排下周」，AI 会查你的打卡和科目，排完让你确认；<br />
-        也可以点右上角「新建计划」自己排一份。<br />
-        同一周只保留一份生效计划：再存一次会覆盖旧的，旧版转成历史版本。
+        也可以点右上角「新建计划」自己排一份。同一周只保留一份生效计划，再存会覆盖旧版。
       </span>
     </div>
 
-    <!-- 有计划 -->
-    <div v-else class="plan-wrap">
-      <div>
-        <section v-for="day in days" :key="day.date" class="p-day">
-          <div class="p-day-hd">
-            <b>{{ day.dow || '' }} {{ fmtDate(day.date) }}</b>
-            <span>{{ dayMinutes(day) }} 分钟</span>
-          </div>
-          <div v-for="(it, i) in day.items || []" :key="i" class="p-item">
-            <span class="sj">
-              {{ it.subject }}
-              <span v-if="it.reason" class="rs">{{ it.reason }}</span>
-            </span>
-            <span class="mn">{{ it.minutes }}′</span>
-          </div>
-          <p v-if="!(day.items || []).length" class="p-rest">这天没有安排</p>
-        </section>
+    <!-- 周视图 -->
+    <template v-else>
+      <div class="plan-summary">
+        <div class="ps-item"><span class="ps-badge mint"><Icon name="clock" :size="13" /></span><b>{{ totalHours }}<i>h</i></b><span>本周总投入</span></div>
+        <div class="ps-item"><span class="ps-badge peach"><Icon name="check" :size="13" /></span><b>{{ itemCount }}<i>项</i></b><span>安排条目</span></div>
+        <div class="ps-item"><span class="ps-badge lilac"><Icon name="insight" :size="13" /></span><b>{{ days.length }}<i>/7</i></b><span>有安排的天数</span></div>
+        <div class="ps-note" v-if="plan.note">{{ plan.note }}</div>
       </div>
 
-      <div>
-        <div class="prog-box">
-          <div class="top"><b>{{ totalHours }} h</b><span>本周总投入</span></div>
-          <div class="prog-list">
-            <div class="r"><span>生效计划</span><b>#{{ plan.plan_id }}</b></div>
-            <div class="r"><span>起始周</span><b>{{ plan.week_start }}</b></div>
-            <div class="r"><span>有安排的天数</span><b>{{ days.length }} / 7</b></div>
-            <div class="r"><span>条目数</span><b>{{ itemCount }}</b></div>
+      <div class="day-board">
+        <article v-for="day in weekDays" :key="day.date" class="day-col" :class="{ empty: !(day.items || []).length }">
+          <header class="dc-hd">
+            <b>{{ day.dow }}</b>
+            <span>{{ fmtDate(day.date) }}</span>
+            <i>{{ dayMinutes(day) }}′</i>
+          </header>
+          <div class="dc-body">
+            <div v-for="(it, i) in day.items || []" :key="i" class="ev" :class="toneOf(it.subject)">
+              <span class="ev-s">{{ it.subject }}</span>
+              <span class="ev-m">{{ it.minutes }}′</span>
+              <span v-if="it.reason" class="ev-r">{{ it.reason }}</span>
+            </div>
+            <p v-if="!(day.items || []).length" class="dc-none">无安排</p>
           </div>
-          <p v-if="plan.note" class="p-note">{{ plan.note }}</p>
-        </div>
+        </article>
+      </div>
 
-        <div class="product-panel" style="margin-top: 0.75rem">
+      <div class="plan-foot">
+        <div class="product-panel" style="flex: 1">
           <div class="panel-head"><h2>历史版本</h2><span>{{ histRows.length }} 版</span></div>
-          <p v-if="!histRows.length" class="p-rest">还没有被替换过的版本。</p>
-          <div
-            v-for="h in histRows"
-            :key="h.plan_id"
-            class="p-hist"
-            @click="pendingDelete = h"
-            :title="`删除历史版本 #${h.plan_id}`"
-          >
+          <p v-if="!histRows.length" class="pf-rest">还没有被替换过的版本。</p>
+          <div v-for="h in histRows" :key="h.plan_id" class="p-hist" @click="pendingDelete = h" :title="`删除历史版本 #${h.plan_id}`">
             <span class="pi">{{ fmtRange(h.week_start) }}</span>
             <span class="pt">{{ h.status }}</span>
             <span class="pm">{{ (h.days || []).length }} 天</span>
             <Icon name="trash" :size="12" />
           </div>
         </div>
-
         <button class="plan-del" @click="pendingDelete = plan">
           <Icon name="trash" :size="13" /> 删除这份计划
         </button>
       </div>
-    </div>
+    </template>
 
     <Modal
       :open="!!pendingDelete"
       title="删除计划"
-      :description="
-        pendingDelete
-          ? `计划 #${pendingDelete.plan_id}（${fmtRange(pendingDelete.week_start)}）会被永久删除，不能恢复。`
-          : ''
-      "
+      :description="pendingDelete ? `计划 #${pendingDelete.plan_id}（${fmtRange(pendingDelete.week_start)}）会被永久删除，不能恢复。` : ''"
       confirm-text="删除"
       danger
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
     />
-    <p v-if="deleting" class="p-rest">正在删除…</p>
   </div>
 </template>
 
 <style scoped>
-.p-day { margin-bottom: 1.1rem; }
-.p-day-hd { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 0.45rem; }
-.p-day-hd b { font-size: 0.8rem; color: var(--text-heading); }
-.p-day-hd span { font-size: 0.66rem; color: var(--text-heading-muted); font-variant-numeric: tabular-nums; }
-.p-item {
-  display: flex; align-items: flex-start; gap: 0.7rem; padding: 0.6rem 0.85rem;
-  margin-bottom: 0.35rem; border-radius: 0.5rem; background: var(--surface-input-bg); border: 1px solid transparent;
-}
-.p-item .sj { flex: 1; min-width: 0; font-size: 0.85rem; color: var(--text-heading); line-height: 1.55; }
-.p-item .rs { display: block; margin-top: 0.15rem; font-size: 0.68rem; color: var(--text-heading-muted); }
-.p-item .mn { flex: none; font-size: 0.72rem; color: var(--primary); font-variant-numeric: tabular-nums; }
-.p-rest { font-size: 0.7rem; color: var(--text-heading-muted); margin: 0.15rem 0; }
-.p-note {
-  margin: 0.9rem 0 0; padding-top: 0.75rem; border-top: 1px solid var(--surface-card-border);
-  font-size: 0.72rem; color: var(--text-heading-muted); line-height: 1.7;
-}
-.plan-empty {
-  padding: 2.4rem 1.2rem; text-align: center; border: 1px dashed var(--surface-card-border); border-radius: 0.6rem;
-}
-.plan-empty b { display: block; font-size: 0.92rem; color: var(--text-heading); margin-bottom: 0.5rem; }
-.plan-empty span { font-size: 0.74rem; color: var(--text-heading-muted); line-height: 1.9; }
-.plan-err { font-size: 0.76rem; color: #f08c8c; margin: 0 0 0.8rem; }
-.p-hist {
-  display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.6rem; border-radius: 0.4rem;
-  font-size: 0.72rem; color: var(--text-heading-muted); cursor: pointer; transition: 0.16s;
-}
-.p-hist:hover { background: color-mix(in srgb, var(--primary) 7%, transparent); }
-.p-hist .pi { flex: 1; color: var(--text-heading); font-variant-numeric: tabular-nums; }
-.p-hist .pt { font-size: 0.62rem; padding: 0.05rem 0.35rem; border-radius: 999px; background: rgba(255, 255, 255, 0.07); }
-.p-hist .pm { font-variant-numeric: tabular-nums; }
-.plan-del {
-  margin-top: 0.85rem; width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
-  padding: 0.6rem; border-radius: 0.5rem; border: 1px solid var(--surface-card-border);
-  background: transparent; color: #f08c8c; font-size: 0.75rem; cursor: pointer; transition: 0.16s;
-}
-.plan-del:hover { border-color: color-mix(in srgb, #f08c8c 45%, transparent); background: color-mix(in srgb, #f08c8c 10%, transparent); }
+.plan-tools { display: inline-flex; gap: 8px; }
+.plan-err { font-size: 12.5px; color: var(--danger); margin: 0 0 12px; }
+.pf-rest { font-size: 12px; color: var(--ink-3); margin: 0 0 6px; }
 
-/* ── 新建表单 ── */
-.plan-form {
-  padding: 1rem; margin-bottom: 1rem; border-radius: 0.6rem;
-  border: 1px solid var(--surface-card-border); background: var(--surface-input-bg);
+/* 概要 */
+.plan-summary {
+  display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
+  padding: 14px 18px; margin-bottom: 14px;
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid var(--glass-border);
 }
-.pf-row { display: flex; gap: 0.8rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
-.pf-row label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.7rem; color: var(--text-heading-muted); }
+.ps-item { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-3); }
+.ps-badge { width: 26px; height: 26px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; color: var(--ink); }
+.ps-badge.mint { background: var(--mint); }
+.ps-badge.peach { background: var(--peach); }
+.ps-badge.lilac { background: var(--lilac); }
+.ps-item b { font-size: 18px; font-weight: 600; color: var(--ink); letter-spacing: -0.02em; }
+.ps-item b i { font-style: normal; font-size: 11px; color: var(--ink-3); margin-left: 2px; }
+.ps-note { margin-left: auto; font-size: 12px; color: var(--ink-3); }
+
+/* 7 列周视图 */
+.day-board { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+.day-col {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 10px; min-height: 176px;
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid var(--glass-border);
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
+.day-col:hover { transform: translateY(-2px); box-shadow: var(--shadow-float); }
+.day-col.empty { background: rgba(255, 255, 255, 0.3); }
+.dc-hd { display: flex; flex-direction: column; gap: 2px; }
+.dc-hd b { font-size: 12.5px; font-weight: 600; }
+.dc-hd span { font-size: 10.5px; color: var(--ink-3); }
+.dc-hd i { font-style: normal; font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.dc-body { display: flex; flex-direction: column; gap: 6px; }
+.dc-none { font-size: 11px; color: var(--ink-3); opacity: 0.7; margin: 4px 0 0; }
+
+.ev {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 10px; border-radius: 12px;
+  color: var(--ink);
+}
+.ev-s { font-size: 11.5px; font-weight: 600; }
+.ev-m { font-size: 10.5px; opacity: 0.72; font-variant-numeric: tabular-nums; }
+.ev-r { font-size: 10px; opacity: 0.66; line-height: 1.5; }
+.ev.mint { background: var(--mint); }
+.ev.peach { background: var(--peach); }
+.ev.lilac { background: var(--lilac); }
+.ev.sky { background: var(--sky); }
+.ev.rose { background: var(--rose); }
+
+.plan-foot { display: flex; align-items: flex-start; gap: 12px; margin-top: 14px; }
+.plan-del {
+  height: 34px; padding: 0 16px; border-radius: var(--r-pill);
+  border: 1px solid var(--glass-line); background: rgba(255, 255, 255, 0.6);
+  color: var(--danger); font-size: 12.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; transition: 160ms;
+}
+.plan-del:hover { background: var(--rose); border-color: transparent; }
+.p-hist {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px;
+  font-size: 12px; color: var(--ink-3); cursor: pointer; transition: background 140ms;
+}
+.p-hist:hover { background: rgba(255, 255, 255, 0.6); }
+.p-hist .pi { flex: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.p-hist .pt { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(20, 22, 26, 0.05); }
+.p-hist .pm { font-variant-numeric: tabular-nums; }
+
+/* 新建表单 */
+.plan-form {
+  padding: 16px; margin-bottom: 14px; border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.6); border: 1px solid var(--glass-border);
+}
+.pf-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.pf-row label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--ink-3); }
 .pf-row label.grow { flex: 1; min-width: 12rem; }
 .plan-form input {
-  padding: 0.35rem 0.5rem; border-radius: 0.35rem; font-size: 0.78rem;
-  border: 1px solid var(--surface-card-border); background: var(--background); color: var(--text-heading);
+  height: 34px; padding: 0 12px; border-radius: 10px; font-size: 12.5px;
 }
-.pf-day { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--surface-card-border); }
-.pf-day-hd { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.35rem; }
-.pf-day-hd b { font-size: 0.76rem; color: var(--text-heading); }
-.pf-day-hd span { font-size: 0.66rem; color: var(--text-heading-muted); }
-.pf-day-hd i { margin-left: auto; font-style: normal; font-size: 0.66rem; color: var(--text-heading-muted); font-variant-numeric: tabular-nums; }
-.pf-item { display: flex; gap: 0.4rem; margin-bottom: 0.35rem; align-items: center; }
+.pf-day { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--glass-line); }
+.pf-day-hd { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.pf-day-hd b { font-size: 12px; }
+.pf-day-hd span { font-size: 10.5px; color: var(--ink-3); }
+.pf-day-hd i { margin-left: auto; font-style: normal; font-size: 10.5px; color: var(--ink-3); }
+.pf-item { display: flex; gap: 6px; margin-bottom: 6px; align-items: center; }
 .pf-item .w-sub { width: 8rem; }
 .pf-item .w-min { width: 5rem; }
 .pf-item .grow { flex: 1; min-width: 6rem; }
 .pf-x {
-  width: 1.6rem; height: 1.6rem; border-radius: 0.3rem; border: 1px solid var(--surface-card-border);
-  background: transparent; color: var(--text-heading-muted); cursor: pointer; line-height: 1;
+  width: 28px; height: 28px; border-radius: 9px; border: 1px solid var(--glass-line);
+  background: transparent; color: var(--ink-3); cursor: pointer;
 }
-.pf-x:hover { color: #f08c8c; border-color: color-mix(in srgb, #f08c8c 40%, transparent); }
+.pf-x:hover { color: var(--danger); background: var(--rose); }
 .pf-add {
-  font-size: 0.7rem; color: var(--text-heading-muted); background: transparent; border: 1px dashed var(--surface-card-border);
-  padding: 0.25rem 0.6rem; border-radius: 0.35rem; cursor: pointer;
+  height: 28px; padding: 0 12px; border-radius: 999px; font-size: 11.5px;
+  border: 1px dashed rgba(20, 22, 26, 0.18); background: transparent; color: var(--ink-3); cursor: pointer;
 }
-.pf-add:hover { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 40%, transparent); }
-.pf-err { font-size: 0.72rem; color: #f08c8c; margin: 0.4rem 0 0; }
-.pf-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }
+.pf-err { font-size: 12px; color: var(--danger); margin: 8px 0 0; }
+.pf-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+@media (max-width: 1200px) {
+  .day-board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .day-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .plan-foot { flex-direction: column; }
+}
 </style>
