@@ -44,23 +44,24 @@ function onDocClick(e) {
   if (!e.target.closest('.cite-pop')) citePop.value = null;
 }
 
-/* —— 模型 / 思考强度（BYOK，改完下一轮生效） —— */
+/* —— 模型（BYOK，改完下一轮生效） —— */
 const spaceDocs = ref([]);
-const THINK_LABEL = { off: 'off', low: 'low', medium: 'medium', high: 'high' };
-const THINK_LONG = { off: 'off', low: 'low', medium: 'medium', high: 'high' };
 const llmCfg = ref({
   configured: false,
   model: null,
-  thinking_level: 'medium',
-  thinking_enabled: true,
   source: 'server',
 });
 const modelOpen = ref(false);
-const thinkOpen = ref(false);
 const modelDraft = ref('');
 
 const modelLabel = computed(() => llmCfg.value.model || '服务端默认');
-const thinkFullLabel = computed(() => THINK_LONG[llmCfg.value.thinking_level] || 'Medium');
+/* 模型菜单的过滤结果：可用列表 + 搜索框（原来模板直接用了 modelFiltered 却没定义，
+   一点开菜单就 TypeError → 整页白屏。2026-11-27 补上） */
+const modelFiltered = computed(() => {
+  const all = llmCfg.value.enabled_models || [];
+  const q = (modelDraft.value || '').trim().toLowerCase();
+  return q ? all.filter((m) => String(m).toLowerCase().includes(q)) : all;
+});
 
 
 async function loadSpaceDocs() {
@@ -100,6 +101,16 @@ async function loadLlmCfg() {
   } catch (e) {}
 }
 
+/* 跳「资料」页。
+   ⚠️ 不能在模板里直接写 `location.hash = ...`：Vue 模板只把白名单里的全局对象
+   （Math / Date / JSON / console …）解析成真全局，`location` 不在白名单，
+   会被编译成 `_ctx.location`（undefined），一赋值就抛
+   "Cannot set properties of undefined (setting 'hash')"。2026-11-27 踩过。 */
+function goDocs() {
+  app.page = 'docs';
+  window.location.hash = 'docs';
+}
+
 async function saveModel(name) {
   const model = (name || '').trim();
   modelOpen.value = false;
@@ -108,15 +119,6 @@ async function saveModel(name) {
     llmCfg.value = await settingsApi.saveLlm({ model });
   } catch (e) {
     alert(e.message || '模型设置保存失败');
-  }
-}
-
-async function saveThinking(level) {
-  thinkOpen.value = false;
-  try {
-    llmCfg.value = await settingsApi.saveLlm({ thinking_level: level });
-  } catch (e) {
-    alert(e.message || '思考强度保存失败');
   }
 }
 
@@ -370,10 +372,8 @@ function applyEvent(ev, m) {
     scheduleRender(); // 90ms 内多次 delta 合并成一次渲染
     scrollToBottom(false);
   } else if (ev.type === 'reasoning') {
-    // 思考过程：单独累积，渲染成可折叠面板（默认展开，等正文开始写才收起）
-    m.reasoning = (m.reasoning || '') + (ev.text || '');
-    if (m.reasoningOpen === undefined) m.reasoningOpen = true;
-    scheduleRender();
+    // 2026-11-27 下线：生成模型不再产出思考内容（见后端 agent/llm.py）。
+    // 保留空分支只为兼容旧服务端，不再渲染任何东西。
   } else if (ev.type === 'sources') {
     // 召回的资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
     m.sources = ev.items;
@@ -573,7 +573,7 @@ function onKeydown(e) {
                         <span class="cf-hint">Enter 发送 · Shift+Enter 换行</span>
                         <div class="cf-right">
                           <div class="cf-pop-wrap">
-                            <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen; thinkOpen = false">
+                            <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen">
                               {{ modelLabel }}<Icon name="chevronDown" :size="11" />
                             </button>
                             <div v-if="modelOpen" class="mpop">
@@ -583,17 +583,6 @@ function onKeydown(e) {
                               </button>
                               <div v-if="!(llmCfg.enabled_models || []).length" class="mp-item" style="opacity:.7">先到设置里勾选并确认模型</div>
 
-                            </div>
-                          </div>
-
-                          <div v-if="llmCfg.thinking_enabled !== false" class="cf-pop-wrap">
-                            <button class="cf-chip" title="推理等级（下一轮生效）" @click="thinkOpen = !thinkOpen; modelOpen = false">
-                              {{ thinkFullLabel }}<Icon name="chevronDown" :size="11" />
-                            </button>
-                            <div v-if="thinkOpen" class="mpop">
-                              <button v-for="lv in ['off','low','medium','high']" :key="lv" class="mp-item" @click="saveThinking(lv)">
-                                {{ THINK_LONG[lv] }}<span v-if="llmCfg.thinking_level === lv">✓</span>
-                              </button>
                             </div>
                           </div>
                           <button v-if="!app.sending" class="send" :disabled="!input.trim()" @click="send">
@@ -630,15 +619,6 @@ function onKeydown(e) {
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
                     <!-- 降级说明：检索不可用时告知"这次没参考你的资料"，放在正文前 -->
-                    <!-- 思考过程（qwen 的 reasoning_content）：默认展开，可收起 -->
-                    <div v-if="m.reasoning" class="reason" :class="{ open: m.reasoningOpen }">
-                      <button class="reason-hd" @click="m.reasoningOpen = !m.reasoningOpen">
-                        <span class="reason-dot"></span>
-                        <span>思考过程</span>
-                        <span class="reason-toggle">{{ m.reasoningOpen ? '收起' : '展开' }}</span>
-                      </button>
-                      <div v-if="m.reasoningOpen" class="reason-body">{{ m.reasoning }}</div>
-                    </div>
                     <div v-if="m.notice" class="turn-note">{{ m.notice }}</div>
                     <!-- 流式期间也走同一个 markdown 管线（节流 90ms），光标用 CSS 伪元素
                          挂在最后一个块元素末尾，不塞进 v-html 里破坏结构 -->
@@ -690,11 +670,12 @@ function onKeydown(e) {
                         <span class="cf-hint">Enter 发送 · Shift+Enter 换行</span>
                         <div class="cf-right">
                           <div class="cf-pop-wrap">
-                            <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen; thinkOpen = false">
+                            <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen">
                               {{ modelLabel }}<Icon name="chevronDown" :size="11" />
                             </button>
                             <div v-if="modelOpen" class="mpop">
-                                                            <button v-for="m in modelFiltered.slice(0, 30)" :key="m" class="mp-item" @click="saveModel(m)">
+                              <input v-model="modelDraft" class="mp-input" placeholder="搜索模型…" />
+                              <button v-for="m in modelFiltered.slice(0, 30)" :key="m" class="mp-item" @click="saveModel(m)">
                                 {{ m }}<span v-if="llmCfg.model === m">✓</span>
                               </button>
                               <div v-if="!modelFiltered.length" class="mp-item" style="opacity:.7">先到设置里勾选模型</div>
@@ -702,16 +683,6 @@ function onKeydown(e) {
                             </div>
                           </div>
 
-                          <div v-if="llmCfg.thinking_enabled !== false" class="cf-pop-wrap">
-                            <button class="cf-chip" title="推理等级（下一轮生效）" @click="thinkOpen = !thinkOpen; modelOpen = false">
-                              {{ thinkFullLabel }}<Icon name="chevronDown" :size="11" />
-                            </button>
-                            <div v-if="thinkOpen" class="mpop">
-                              <button v-for="lv in ['off','low','medium','high']" :key="lv" class="mp-item" @click="saveThinking(lv)">
-                                {{ THINK_LONG[lv] }}<span v-if="llmCfg.thinking_level === lv">✓</span>
-                              </button>
-                            </div>
-                          </div>
                           <button v-if="!app.sending" class="send" :disabled="!input.trim()" @click="send">
                             <Icon name="send" :size="16" />
                           </button>
@@ -733,7 +704,7 @@ function onKeydown(e) {
               :key="d.id"
               class="cx-file"
               :title="d.source_name"
-              @click="app.page = 'docs'; location.hash = 'docs'"
+              @click="goDocs"
             >
               <Icon name="file" :size="14" />{{ fileLabel(d.origin_filename || d.source_name) }}
             </button>
@@ -894,34 +865,6 @@ html[data-scene="dark"] .cf-chip:hover { background: rgba(255, 255, 255, 0.07); 
   width: 100%; box-sizing: border-box; height: 30px; padding: 0 10px;
   border-radius: 8px; border: 1px solid var(--glass-line);
   background: var(--surface-2); color: var(--ink); font-size: 12px;
-}
-
-/* 思考过程：和正文分开，可折叠 */
-.reason {
-  margin: 2px 0 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(20, 22, 26, 0.03);
-  border: 1px dashed rgba(20, 22, 26, 0.12);
-}
-html[data-scene="dark"] .reason { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.12); }
-.reason-hd {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%; padding: 0; border: none; background: transparent;
-  color: var(--ink-3); font-size: 11.5px; cursor: pointer; text-align: left;
-}
-.reason-dot {
-  width: 6px; height: 6px; border-radius: 50%;
-  background: #8f7fd0;
-  box-shadow: 0 0 0 3px rgba(143, 127, 208, 0.18);
-}
-.reason-toggle { margin-left: auto; opacity: 0.8; }
-.reason-body {
-  margin-top: 8px;
-  font-size: 12px; line-height: 1.75;
-  color: var(--ink-3);
-  white-space: pre-wrap;
-  max-height: 260px; overflow-y: auto;
 }
 
 /* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
