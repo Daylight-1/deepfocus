@@ -415,14 +415,27 @@ agent/graph.py           ← 只认识"有工具可调"，不认识 SQLAlchemy
 ```python
 # services/agent/toolbox/（包，示意）
 class ToolBox:
-    def __init__(self, db: AsyncSession, user_id: int) -> None:
-        self._db, self._user_id = db, user_id
+    # ⭐ 持 session 工厂，不持 session（2026-11-26 改，理由见下方「⚠️ 为什么是工厂不是 session」）
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession], user_id: int) -> None:
+        self._session_factory, self._user_id = session_factory, user_id
 
-    async def search_notes(self, query, top_k=6) -> dict: ...
-    async def get_study_stats(self, days=28) -> dict: ...
-    async def list_spaces(self) -> dict: ...
-    async def create_study_plan(self, week_start, days, note="") -> dict: ...
+    @asynccontextmanager
+    async def _session(self):
+        async with self._session_factory() as db:   # 一次工具调用一个 session
+            yield db
+
+    async def search_notes(self, query, top_k=6) -> dict:
+        async with self._session() as db:
+            ...                                     # 用完即还，不跨调用共享
 ```
+
+> ⚠️ **为什么是工厂不是 session（2026-11-26，真机踩过）**：`ToolNode` 用 `asyncio.gather` **并发**跑同一批
+> `tool_calls`，而 `AsyncSession` 不是并发安全的。以前把 `chat_stream` 的请求级 session 塞进 ToolBox，
+> 一轮里 3 个工具就有 2 个报 `InvalidRequestError: This session is provisioning a new connection;
+> concurrent operations are not permitted`，被包装成 `degraded`，用户看到的是"数据库连接异常"。
+> 改法：**每个工具调用自己 `async with self._session()`**，用完还池 —— 并发工具各用各的连接。
+> 只加锁串行也能修（我们先用锁验证过），但会牺牲并行、且延迟叠加；工厂是"谁并发谁自己开"的正解。
+> 注意范围：**只有工具层这样做**；HTTP 路由/service 那条串行链路仍然用 `Depends(get_db)` 的请求级 session。
 
 ```python
 # agent/context.py —— ⭐ 图级上下文，编译一次、每请求不同
@@ -449,8 +462,11 @@ async def search_notes(query: str, top_k: int = 6, *, runtime: ToolRuntime[Agent
 调用方（`chat_stream` / 将来的 `plan_service`）：
 
 ```python
-config = {"configurable": {"thread_id": str(conversation_id)}}   # 只放 thread_id
-ctx = AgentContext(user_id=user_id, toolbox=ToolBox(db, user_id))
+config = {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+ctx = AgentContext(
+    user_id=user_id,
+    toolbox=ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id)),  # 传工厂，不传 session
+)
 await runtime.graph.ainvoke(state, config, context=ctx)
 ```
 
@@ -744,12 +760,12 @@ dispatch(1) + 4 轮 × 4 步(16) + fallback(1) = 18
 `chat_stream` 改成双模式消费：
 
 ```python
-async with SessionLocal() as db:                     # ⭐ 必须活到流结束（PITFALLS #20）
-    ctx = AgentContext(user_id=user_id,
-                       toolbox=ToolBox(db, user_id, make_tool_trace_writer(user_id)),
-                       tool_mode=settings.rag_prepass == 0)
-    state = {"messages": [HumanMessage(content=content)], "mode": "chat",
-             "retrieved": chunks, "tool_rounds": 0, "cited_chunks": [], "revision_round": 0}
+# 工具箱只持 session 工厂：每个工具调用自己开、自己还（2026-11-26 改）
+ctx = AgentContext(user_id=user_id,
+                   toolbox=ToolBox(SessionLocal, user_id, make_tool_trace_writer(user_id)),
+                   tool_mode=settings.rag_prepass == 0)
+state = {"messages": [HumanMessage(content=content)], "mode": "chat",
+         "retrieved": chunks, "tool_rounds": 0, "cited_chunks": [], "revision_round": 0}
     config = {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
 
     async for mode, payload in runtime.graph.astream(state, config, context=ctx,
@@ -1125,3 +1141,5 @@ ODR 的 `Configuration.from_runnable_config` 同时读环境变量和 `config["c
 | v0.5.3 | 2026-11-26 | **接图后的三处修复 + 回归网**：① `chat_stream` 删掉残留的旧流式块（它没传 `context`，工具模式/旧路径**都会** `RuntimeError`；`async for ... else` 是合法语法，所以编译和既有测试都抓不到），并补回旧路径的 `sources`/`stage` 推送；② `after_tools` 收引用改用 `_current_turn(...)` 只取本轮 —— 原来扫全部 `messages`，第二轮会把上一轮的块捞回来（实测 `[11]`→`[11,12]`）；③ **chat 模式只挂只读工具**（`READ_TOOLS`），写/删只在 plan 模式挂：线程中断后再发消息，挂起的 `tool_calls` 会变成孤立消息，下一次模型调用 400；④ 新增 `tests/unit/test_chat_stream.py`（4 条，含「漏传 context 必须炸」）与 `tests/unit/test_agent_graph.py`（2 条），用 `GenericFakeChatModel`/假 ToolBox，不连库不调模型。全量 **70 passed**，precheck 16/16 |
 | v0.5.4 | 2026-11-26 | **P2 收口：展开的片段也能进引用列表**：`notes.py::fetch_chunk_context` 的返回补 `source_name` / `score=0.0` / `backfilled=True`（`fetch_section_siblings` 本来就带 source_name，只是组装时没往外放）；`nodes.py` 的 `CITE_TOOLS` 放开到 `fetch_chunk_context`；`_merge_cited` 已按 chunk_id 去重，两级检索不会重复计数。实测（真库，不调模型）：`fetch_chunk_context(4378)` → `source_name='简历_苗嘉鑫.pdf'`、`score=0.0`、`backfilled=True`；端到端图跑一遍后 `cited_chunks` 三条字段齐全，可直接进 `sources`。新增 1 条图级测试（展开块计入引用 + 三个字段），全量 **71 passed** |
 | v0.5.5 | 2026-11-26 | **默认链路切到 agent 自主调工具**：`.env` 加 `RAG_PREPASS=0`（改代码默认值吗？不改 —— 保留 True 作为新部署的安全回退）。真请求实测一次：模型自调 `search_notes`（`df_trace` 649ms / status=ok），`sources` 6 条先于正文、回答引用笔记内容；`kind='rag'` 不再新增。**代价注明**：没有 A/B 数据就切了（产品判断，不是指标判断，见 §11.4）；`/admin/metrics` 只聚合 `kind='rag'`，看板会在 24h 内归零（待补 tool 维度）|
+| v0.5.6 | 2026-11-26 | **工具箱改为「每次调用一个 session」**：`BaseTools` 收 `session_factory`（`SessionLocal`），`async with self._session()` 包住每个方法里真正碰库的那一段；`chat_stream` 不再为工具长期持有 session，`graph.py` 撤掉 `awrap_tool_call` 串行锁。理由：ToolNode 用 `asyncio.gather` 并发跑同批工具，共用请求级 `AsyncSession` 会报 `concurrent operations are not permitted`（真机 2/3 工具 degraded）。**验证**：73 passed；真机多工具请求两个工具都 ok 且时间重叠（+3ms 起跑、各 8/10ms）；写路径 e2e（interrupt → resume）仍原子落库、`thread_id` 正确 |
+| v0.5.7 | 2026-11-26 | **确认卡落地（聊天内），计划页改为手动创建**：① `save_plan` / `delete_plan` 的 interrupt 支持结构化 resume `{decision, message}`（兼容老的 True/False），拒绝理由进 `error.message` 回灌模型；`_decision_of` 统一解析。② 新增 `GET /conversations/{id}/pending`（刷新后把确认卡捞回来）+ `POST /conversations/{id}/resume`（SSE，继续出正文并落库）。③ chat 与 plan 都挂全量工具（以前 chat 只挂只读是为了防孤立 `tool_calls`，现在有 resume 兜底）；`chat_stream` 入口先 `_settle_pending` 把没人回应的中断按 reject 收尾。④ 前端：聊天内确认卡（确认 / 不要这版+理由）、计划页去掉「让 AI 重排」、加手动新建表单。⑤ 提示词纠偏：**排出一版具体安排就直接调 `save_plan`**（确认由卡片负责），不要列完草案再问「要保存吗」——实测不改这句模型只会给文字草案。**验证（真模型 + 真库）**：聊天排计划 → 确认卡（刷新后仍在）→ 点确认 → plan#19 落库 7 天；手动新建表单 → plan#20 落库；`pytest` 75 passed |

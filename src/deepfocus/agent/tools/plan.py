@@ -21,6 +21,22 @@ from deepfocus.core.exceptions import UserCancelled
 from deepfocus.schemas.plan import PlanDay
 
 
+def _decision_of(raw) -> tuple[bool, str]:
+    """把 `interrupt()` 的 resume 值统一成 (是否同意, 拒绝理由)。
+
+    为什么要兼容三种形态：
+      True / False                        ← 老调用、已有的工具测试
+      {"decision": "approve"}             ← 新协议（聊天确认卡）
+      {"decision": "reject", "message": "周三别排我最累"}
+    拒绝理由要回灌给模型 —— 只是"不存"的话，模型不知道该怎么改，只会原样再来一遍。
+    """
+    if isinstance(raw, dict):
+        decision = str(raw.get("decision") or "").strip().lower()
+        message = str(raw.get("message") or "").strip()
+        return decision in {"approve", "ok", "yes", "true"}, message
+    return bool(raw), ""
+
+
 def _thread_id_from(runtime) -> str | None:
     """从框架的 `config` 里取会话 id。
 
@@ -41,18 +57,21 @@ async def save_plan(
     *,
     runtime: ToolRuntime[AgentContext],
 ) -> dict:
-    """保存用户某一周的学习计划（**保存前会请用户确认**）。
+    """保存用户某一周的学习计划（**保存前系统会弹确认卡**）。
 
-    什么时候用：用户确认了某版计划之后，把这版落库。
-    什么时候别用：用户只是问"该学什么"还没定下来的时候——先给方案，别急着写库。
+    什么时候用：**只要排出了一版具体安排（哪几天、每天什么科目多久），就直接调用它提交**。
+    用户点确认卡上的「确认保存」才真正落库；点了「不要这版」会把理由回给你，你据此重排。
+    ⚠️ 不要只在回复里列完草案、然后问"要保存吗"——那等于多问一轮，确认这件事由系统负责。
+    什么时候别用：用户只是在问"该学什么"、还没形成具体安排的时候——先排方案。
     ⚠️ 同一周重复保存会**覆盖**旧计划（旧的标记为已替换），回复时要告诉用户。
-    用户拒绝确认时返回 `status=denied` + `USER_CANCELLED`，此时**不要重试**，问清楚还要不要存。
+    用户拒绝确认时返回 `status=denied` + `USER_CANCELLED`，`error.message` 里是理由，
+    按理由重排一版再提交；**不要**把同一版原样再交一次。
     """
     cleaned = [d.model_dump(mode="json") for d in days]
 
     # ⭐ 改数据必须先让人点头（2026-11-25）：interrupt 是硬停，图会停在等人回话。
     # 载荷对齐 `API.md` §2.1 的 pending_approval：question + draft，前端拿 draft 就能直接渲染这一版计划。
-    approved = interrupt(
+    raw = interrupt(
         {
             "action": "save_plan",
             "week_start": week_start,
@@ -60,10 +79,17 @@ async def save_plan(
             "draft": {"week_start": week_start, "days": cleaned, "note": note},
         }
     )
+    approved, reason = _decision_of(raw)
     if not approved:
         return {
             "status": "denied",
-            "error": {"code": UserCancelled.code, "message": "用户取消了保存"},
+            "error": {"code": UserCancelled.code, "message": reason or "用户取消了保存"},
+            # 理由要能让模型看见：只看到"被拒绝"它会原样再排一遍
+            "hint": (
+                "用户拒绝了这版。按他给的理由改；没给理由就先问清要改什么，别把同一版再提交一次。"
+                if reason
+                else "用户没给理由。先问一句「哪里不合适」，别把同一版再提交一次。"
+            ),
         }
 
     # `thread_id`（= 会话 id）**绝不进 schema**——取法见 `_thread_id_from`。
@@ -102,16 +128,18 @@ async def delete_plan(
     """
     # ⭐ 不可逆操作先确认：interrupt 是硬停（图停在这里等人回话），
     # 让模型"问一句"是软约束（它可能直接调）。
-    approved = interrupt(
+    raw = interrupt(
         {
             "action": "delete_plan",
             "plan_id": plan_id,
             "question": f"确认删除计划 #{plan_id} 吗？删除后无法恢复。",
         }
     )
+    approved, reason = _decision_of(raw)
     if not approved:
         return {
             "status": "denied",
-            "error": {"code": UserCancelled.code, "message": "用户取消了删除"},
+            "error": {"code": UserCancelled.code, "message": reason or "用户取消了删除"},
+            "hint": "用户拒绝了删除。别重试；他要删的是哪一份，先问清楚。",
         }
     return await runtime.context.toolbox.delete_plan(plan_id)

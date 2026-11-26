@@ -285,6 +285,35 @@ function onChatScroll() {
   if (citePop.value) citePop.value = null;
 }
 
+/* 事件 → 消息对象的唯一入口：send 和 resume 共用（两条流式通道的契约完全一样） */
+function applyEvent(ev, m) {
+  if (!m) return;
+  if (ev.type === 'delta') {
+    m.content = (m.content || '') + (ev.text || '');
+    scheduleRender(); // 90ms 内多次 delta 合并成一次渲染
+    scrollToBottom(false);
+  } else if (ev.type === 'sources') {
+    // 召回的资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
+    m.sources = ev.items;
+    scheduleRender();
+  } else if (ev.type === 'stage') {
+    m.notice = ev.message;
+  } else if (ev.type === 'pending_approval') {
+    // 需要用户点头（存/删计划）：把卡片挂到这条消息上，等用户点
+    m.approval = ev;
+    m.streaming = false;
+  } else if (ev.type === 'title') {
+    const c = convList.value.find((x) => x.id === ev.conversation_id);
+    if (c) c.title = ev.title;
+  } else if (ev.type === 'end') {
+    m.streaming = false;
+    renderTick.value++; // 收尾补一次，保证终态完整（节流可能刚好压在边界）
+  } else if (ev.type === 'error') {
+    m.content = `生成失败：${ev.message || ev.code}`;
+    m.streaming = false;
+  }
+}
+
 async function send() {
   const text = input.value.trim();
   if (!text || app.sending) return;
@@ -305,41 +334,12 @@ async function send() {
   const aiIndex = app.messages.length - 1;
   await scrollToBottom();
 
-  let full = '';
   abortCtl = new AbortController();
-
   try {
     await convApi.send(conv.id, text, {
       signal: abortCtl.signal,
       onEvent(ev) {
-        if (ev.type === 'delta') {
-          full += ev.text;
-          app.messages[aiIndex].content = full;
-          scheduleRender(); // 90ms 内多次 delta 合并成一次渲染
-          scrollToBottom(false);
-        } else if (ev.type === 'sources') {
-          // RAG 召回的参考资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
-          app.messages[aiIndex].sources = ev.items;
-          scheduleRender();
-        } else if (ev.type === 'stage') {
-          // 只在系统降级时推（检索挂了），正常检索不推 —— 所以要显示成一句说明
-          app.messages[aiIndex].notice = ev.message;
-        } else if (ev.type === 'pending_approval') {
-          // 这轮要用户点头才能继续（写/删计划）。确认入口是 P3 的事，
-          // 但至少不能让人看到一条空白回答：把问题摆出来，并说清现在点不了。
-          app.messages[aiIndex].notice =
-            (ev.question || '这轮操作需要你确认后才能继续') + '（确认入口还没上线，暂时存不了/删不了计划）';
-          app.messages[aiIndex].streaming = false;
-        } else if (ev.type === 'title') {
-          const c = convList.value.find((x) => x.id === ev.conversation_id);
-          if (c) c.title = ev.title;
-        } else if (ev.type === 'end') {
-          app.messages[aiIndex].streaming = false;
-          renderTick.value++; // 收尾补一次，保证终态完整（节流可能刚好压在边界）
-        } else if (ev.type === 'error') {
-          app.messages[aiIndex].content = `生成失败：${ev.message || ev.code}`;
-          app.messages[aiIndex].streaming = false;
-        }
+        applyEvent(ev, app.messages[aiIndex]);
       },
     });
   } catch (e) {
@@ -348,10 +348,61 @@ async function send() {
     app.messages[aiIndex].streaming = false;
     app.sending = false;
     abortCtl = null;
-    // 标题可能变了，顺手刷新列表
-    loadConversations(app.openSpaceId);
+    loadConversations(app.openSpaceId); // 标题可能变了
   }
 }
+
+/* 确认卡：approve 直接存；reject 先问一句理由（理由会回灌给模型重排） */
+async function approveCard(mi, decision, message) {
+  const conv = activeConv.value;
+  if (!conv || app.sending) return;
+  const src = app.messages[mi];
+  if (src) {
+    src.approval = null;   // 卡片消失（后面的流式内容进新消息）
+    src.approvalResolved = decision === 'approve' ? '已确认保存' : '不要这版，正在按你的意见重排…';
+  }
+
+  // 追加一条新的助手消息承接"确认之后"的输出
+  app.messages.push({ role: 'assistant', content: '', when: nowHHMM(), streaming: true });
+  const aiIndex = app.messages.length - 1;
+  app.sending = true;
+  abortCtl = new AbortController();
+
+  try {
+    await convApi.resume(conv.id, decision, message || '', {
+      signal: abortCtl.signal,
+      onEvent(ev) {
+        applyEvent(ev, app.messages[aiIndex]);
+      },
+    });
+  } catch (e) {
+    app.messages[aiIndex].content = `恢复失败：${e.message}`;
+  } finally {
+    app.messages[aiIndex].streaming = false;
+    app.sending = false;
+    abortCtl = null;
+    loadConversations(app.openSpaceId);
+    loadPlanHint();
+  }
+}
+
+const rejectTarget = ref(null);   // 正在填理由的那条消息下标
+
+function openReject(mi) {
+  rejectTarget.value = mi;
+}
+
+function confirmReject(reason) {
+  const mi = rejectTarget.value;
+  rejectTarget.value = null;
+  if (mi != null) approveCard(mi, 'reject', reason);
+}
+
+/* 计划保存后，提示计划页有数据了（这里只刷新一次列表，失败不影响对话） */
+async function loadPlanHint() {
+  // 计划页自己会拉 /plans/current；这里不需要做任何事，留个钩子方便以后加 toast
+}
+
 
 function onKeydown(e) {
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -553,6 +604,20 @@ function onKeydown(e) {
                     </div>
                     <div v-else class="md-in" v-html="bodyHtml(m)"></div>
                     </div>
+                    <!-- 确认卡：模型要写库（存/删计划）时停在这里，等用户点头 -->
+                    <div v-if="m.approval" class="approve-card">
+                      <div class="ac-q">{{ m.approval.question || '这轮操作需要你确认' }}</div>
+                      <div v-if="m.approval.draft && m.approval.draft.days" class="ac-draft">
+                        <span v-for="(d, di) in m.approval.draft.days" :key="di" class="ac-day">
+                          {{ d.dow || d.date }}：{{ (d.items || []).map((i) => i.subject + ' ' + i.minutes + '′').join('、') }}
+                        </span>
+                      </div>
+                      <div class="ac-actions">
+                        <button class="ac-ok" @click="approveCard(i, 'approve')">确认保存</button>
+                        <button class="ac-no" @click="openReject(i)">不要这版</button>
+                      </div>
+                    </div>
+                    <div v-else-if="m.approvalResolved" class="turn-note">{{ m.approvalResolved }}</div>
                     <div v-if="m.interrupted && !m.streaming" class="turn-cut">生成时连接中断</div>
                   </div>
                 </div>
@@ -641,6 +706,18 @@ function onKeydown(e) {
     />
 
     <Modal
+      :open="rejectTarget !== null"
+      title="不要这版，说说哪里不合适"
+      description="这句话会交给 AI，它按你的意见重排一版（留空也行，那就只是不要这版）。"
+      confirm-text="重排"
+      with-input
+      input-placeholder="例如：周三别排，我那天最累"
+      :input-max="120"
+      @confirm="confirmReject"
+      @cancel="rejectTarget = null"
+    />
+
+    <Modal
       :open="!!pendingDelete"
       title="删除这个对话？"
       :description="pendingDelete ? `「${pendingDelete.conv.title}」里的消息会一起删掉，且不能恢复。` : ''"
@@ -673,4 +750,22 @@ function onKeydown(e) {
 <style scoped>
 /* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
    scoped 样式够不着里面的 ::after） */
+/* 确认卡：模型要写库时停在这里，等用户点头 */
+.approve-card{
+  margin:.6rem 0 0;padding:.75rem .9rem;border-radius:.6rem;
+  border:1px solid color-mix(in srgb,var(--primary) 32%,var(--surface-card-border));
+  background:color-mix(in srgb,var(--primary) 7%,var(--surface-input-bg));
+}
+.ac-q{font-size:.82rem;color:var(--text-heading);line-height:1.6}
+.ac-draft{display:flex;flex-direction:column;gap:.2rem;margin:.5rem 0 0;font-size:.72rem;color:var(--text-heading-muted)}
+.ac-day{line-height:1.7}
+.ac-actions{display:flex;gap:.5rem;margin-top:.7rem}
+.ac-ok,.ac-no{
+  padding:.35rem .8rem;border-radius:.4rem;font-size:.74rem;cursor:pointer;border:1px solid transparent;
+  transition:.16s;
+}
+.ac-ok{background:var(--primary);color:var(--primary-fg);border-color:var(--primary)}
+.ac-ok:hover{filter:brightness(1.08)}
+.ac-no{background:transparent;color:var(--text-heading-muted);border-color:var(--surface-card-border)}
+.ac-no:hover{color:var(--text-heading);border-color:var(--border)}
 </style>

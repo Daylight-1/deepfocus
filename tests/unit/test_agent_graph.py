@@ -1,9 +1,13 @@
-"""图层面的行为（不连库、不调模型）：cited 只收本轮、工具集按 mode 分。
+"""图层面的行为（不连库、不调模型）：cited 只收本轮、工具集按 mode 分、同批工具串行。
 
-这两个 bug 都是"看起来对、跑起来错"的类型，所以用 build_graph 真跑图来钉：
+这几个 bug 都是"看起来对、跑起来错"的类型，所以用 build_graph 真跑图来钉：
   1. `cited_chunks` 跨轮串（`dispatch` 清零了 state，但 `messages` 是跨轮累积的）；
-  2. 聊天模式误挂写工具（会 interrupt，而聊天接口没有 resume 入口）。
+  2. 聊天模式误挂写工具（会 interrupt，而聊天接口没有 resume 入口）；
+  3. 同批工具并发用同一个 AsyncSession（ToolNode 默认 gather），线上报
+     "concurrent operations are not permitted"。
 """
+
+import asyncio
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -11,6 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 import deepfocus.agent.nodes as nodes
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.graph import build_graph
+from deepfocus.services.agent.toolbox import ToolBox
 
 QUEUE: list[AIMessage] = []
 BOUND: list[list[str]] = []
@@ -120,10 +125,9 @@ async def test_fetch_chunk_context_also_counts_as_citation():
     assert cited[0]["cite"] == 9, "cite 必须透传到 cited_chunks，正文里的 [9] 才点得开"
 
 
-async def test_chat_binds_readonly_plan_binds_all():
-    """chat 只挂只读（不会触发 interrupt）；plan 才挂全量。图形状不变。"""
+async def test_both_modes_bind_all_tools():
+    """chat 和 plan 现在都挂全量（写工具走确认卡 + resume，不再靠"不挂"来防孤立 tool_calls）。"""
     g = build_graph(InMemorySaver())
-    readonly = {"search_notes", "fetch_chunk_context", "get_study_stats", "list_spaces", "list_plans"}
 
     QUEUE.append(AIMessage(content="聊天回答"))
     await g.ainvoke(_turn("你好"), CFG, context=_ctx())
@@ -135,5 +139,45 @@ async def test_chat_binds_readonly_plan_binds_all():
         context=_ctx(),
     )
 
-    assert set(BOUND[0]) == readonly, f"chat 挂了不该挂的工具：{BOUND[0]}"
-    assert set(BOUND[1]) == {t.name for t in nodes.ALL_TOOLS}, f"plan 应该挂全量：{BOUND[1]}"
+    all_tools = {t.name for t in nodes.ALL_TOOLS}
+    assert set(BOUND[0]) == all_tools, f"chat 应该挂全量：{BOUND[0]}"
+    assert set(BOUND[1]) == all_tools, f"plan 应该挂全量：{BOUND[1]}"
+# ---------------------------------------------------------------- session：每次调用各开一个
+async def test_each_tool_call_opens_its_own_session():
+    """工具箱改成"每次调用一个 session"：并发两次 → 两个不同对象、工厂被调两次。
+
+    为什么必须这样：ToolNode 会用 gather 并发调同一批工具，共用一个 AsyncSession
+    会报 `concurrent operations are not permitted`（2026-11-26 真机踩过，
+    两个工具被包成 degraded，用户看到"数据库连接异常"）。
+    """
+    opened: list[object] = []
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def factory():
+        s = FakeSession()
+        opened.append(s)
+        return s
+
+    box = ToolBox(factory, user_id=1)
+
+    async def one():
+        async with box._session() as db:
+            await asyncio.sleep(0.01)   # 故意让两个调用重叠
+            return db
+
+    a, b = await asyncio.gather(one(), one())
+
+    assert a is not b, "两个并发调用拿到了同一个 session"
+    assert len(opened) == 2, "工厂应该被调用两次（一次调用一个 session）"
+
+
+def test_toolbox_does_not_keep_a_session():
+    """构造之后、调用之前，工具箱里不该握着任何 session（否则等于请求级共享）。"""
+    box = ToolBox(lambda: None, user_id=1)
+    assert not hasattr(box, "_db"), "ToolBox 还留着 _db，说明没改干净"

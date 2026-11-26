@@ -25,3 +25,12 @@ class MessageOut(BaseModel):
 
 class MessageCreate(BaseModel):
     content:str = Field(min_length=1, max_length=2000)
+
+class ResumeIn(BaseModel):
+    """确认卡上的操作（2026-11-26）。
+
+    approve = 就按这版存；reject = 不要这版，`message` 是给模型的理由（会回灌，它据此重排）。
+    """
+
+    decision: Literal["approve", "reject"]
+    message: str | None = Field(default=None, max_length=200)

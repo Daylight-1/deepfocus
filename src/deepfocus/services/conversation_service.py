@@ -2,6 +2,7 @@ import logging
 import time
 
 from langchain_core.messages import AIMessageChunk, HumanMessage
+from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.agent.context import AgentContext
@@ -16,6 +17,62 @@ from deepfocus.services.rag.retrieval import SECTION_EXPAND_ENABLED, backfill_se
 from deepfocus.services.rag.rewrite import search_with_rewrite
 
 logger = logging.getLogger(__name__)
+
+
+def _agent_ctx(user_id: int, tool_mode: bool = True) -> AgentContext:
+    """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。"""
+    return AgentContext(
+        user_id=user_id,
+        toolbox=ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id)),
+        tool_mode=tool_mode,
+    )
+
+
+def _agent_config(conversation_id: int) -> dict:
+    return {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+
+
+async def _settle_pending(config: dict, ctx: AgentContext) -> None:
+    """把上一轮没被回应的中断收尾（按 reject），再开始新的一轮。
+
+    不这么做的话：用户在确认卡上没点、直接发下一条消息，新的一轮会让挂起的 task 被丢弃，
+    历史里留下"有 tool_calls、没有 ToolMessage"的 AIMessage，下一次真实模型调用直接 400（PITFALLS #34）。
+    """
+    snap = await runtime.graph.aget_state(config)
+    if not snap.next:
+        return
+    logger.info("上一轮还有未处理的中断，先按 reject 收尾")
+    await runtime.graph.ainvoke(
+        Command(resume={"decision": "reject", "message": "用户没有确认，直接开始了新的话题"}),
+        config,
+        context=ctx,
+    )
+
+
+async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id: int):
+    """把图的事件翻成 (kind, data) —— chat 和 resume 共用同一套输出契约。"""
+    pushed, interrupted = False, None
+    async for mode, payload in runtime.graph.astream(
+        inputs, config, context=ctx, stream_mode=["messages", "custom", "updates"]
+    ):
+        if mode == "messages":
+            chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
+            if isinstance(chunk, AIMessageChunk) and chunk.content:
+                yield "delta", chunk.content
+        elif mode == "custom":
+            if payload.get("type") == "sources":
+                yield "sources", payload["items"]
+                pushed = True
+        elif mode == "updates" and "__interrupt__" in payload:
+            interrupted = payload["__interrupt__"][0].value
+
+    if interrupted is not None:
+        yield "approval", {**interrupted, "thread_id": str(conversation_id)}
+    elif not pushed:
+        snap = await runtime.graph.aget_state(config)
+        cited = snap.values.get("cited_chunks") or []
+        if cited:
+            yield "sources", cited
 
 async def ensure_owner(db: AsyncSession, user_id: int, conversation_id: int):
     conversation = await conversation_repo.get_with_owner(db, user_id, conversation_id)
@@ -43,20 +100,21 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
     await ensure_owner(db, user_id, conversation_id)
     return await message_repo.list_messages_by_conversation(db,conversation_id)
 
-async def chat_stream(conversation_id: int, user_id: int,content: str):
+async def chat_stream(conversation_id: int, user_id: int, content: str):
     status = "ok"
     primary_n = 0
-    chunks = []
+    chunks: list[dict] = []
     error_note = None
     tool_mode = not get_rag_settings().prepass
-    async with SessionLocal() as db:
-        ctx = AgentContext(
-            user_id=user_id,
-            toolbox=ToolBox(db, user_id, telemetry=make_tool_trace_writer(user_id)),
-            tool_mode=tool_mode,
-        )
-        if not tool_mode:  # —— 旧路径原样保留 ——
-            started = time.perf_counter()
+
+    # 工具箱只持 session 工厂：**每次工具调用自己开一个 session**。
+    # 不能像以前那样把请求级 session 塞进去 —— ToolNode 会 gather 并发调多个工具，
+    # 共用一个 AsyncSession 会报 concurrent operations are not permitted（实测过）。
+    ctx = _agent_ctx(user_id, tool_mode)
+
+    if not tool_mode:  # —— 旧路径：检索在进图之前，只在这段占用一次连接 ——
+        started = time.perf_counter()
+        async with SessionLocal() as db:
             try:
                 # 检索入口：精排开（2026-11-25 实测 chunkR@6 86.7%→95.0%）→ 多取候选再重排；
                 # 否则走普通检索（改写开关默认关，等价于原始 search）。
@@ -100,44 +158,66 @@ async def chat_stream(conversation_id: int, user_id: int,content: str):
             )
             await db.commit()
 
-            # 旧路径的引用在进图之前就拿到了（工具模式靠 after_tools 的 custom 事件）
-            if status == "degraded":
-                yield "stage", {"kind": "retrieval_degraded"}
-            elif chunks:
-                yield "sources", chunks
+        # 连接已还回池之后再往外推事件：别持着 session 等消费者
+        if status == "degraded":
+            yield "stage", {"kind": "retrieval_degraded"}
+        elif chunks:
+            yield "sources", chunks
 
-        state = {
-            "messages": [HumanMessage(content=content)],
-            "mode": "chat",
-            "retrieved": chunks if not tool_mode else [],
-            "tool_rounds": 0,
-            "cited_chunks": [],
-            "revision_round": 0,
-        }
-        config = {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+    state = {
+        "messages": [HumanMessage(content=content)],
+        "mode": "chat",
+        "retrieved": chunks if not tool_mode else [],
+        "tool_rounds": 0,
+        "cited_chunks": [],
+        "revision_round": 0,
+    }
+    config = _agent_config(conversation_id)
 
-        pushed, interrupted = False, None
-        async for mode, payload in runtime.graph.astream(
-                state, config, context=ctx, stream_mode=["messages", "custom", "updates"]
-        ):
-            if mode == "messages":
-                chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
-                if isinstance(chunk, AIMessageChunk) and chunk.content:
-                    yield "delta", chunk.content
-            elif mode == "custom":
-                if payload.get("type") == "sources":
-                    yield "sources", payload["items"]
-                    pushed = True
-            elif mode == "updates" and "__interrupt__" in payload:
-                interrupted = payload["__interrupt__"][0].value
+    if tool_mode:
+        # 上一轮如果还挂着中断（用户没点确认就直接发消息），先收尾，别留下孤立 tool_calls
+        await _settle_pending(config, ctx)
 
-        if interrupted is not None:
-            yield "approval", {**interrupted, "thread_id": str(conversation_id)}
-        if not pushed and tool_mode:  # 兜底：custom 没接上时补一次
-            snap = await runtime.graph.aget_state(config)
-            cited = snap.values.get("cited_chunks") or []
-            if cited:
-                yield "sources", cited
+    async for kind, data in _stream_graph(state, config, ctx, conversation_id):
+        yield kind, data
+
+
+async def pending_approval(conversation_id: int) -> dict | None:
+    """这个会话现在有没有"等着人点头"的中断（刷新页面后靠它把确认卡捞回来）。
+
+    为什么需要：中断只活在 checkpoint 里，SSE 那条流结束就没了。用户刷新/切走再回来，
+    消息列表里没有助手消息（中断时没产出正文），卡片自然也不在 —— 但中断还挂着，
+    用户既看不到卡片、也发不了新消息（发新消息会被 _settle_pending 当成"不要了"收尾）。
+    """
+    config = _agent_config(conversation_id)
+    snap = await runtime.graph.aget_state(config)
+    interrupts = getattr(snap, "interrupts", None) or ()
+    if not interrupts:
+        return None
+    value = getattr(interrupts[-1], "value", None) or {}
+    return {**value, "thread_id": str(conversation_id)}
+
+
+async def resume_stream(
+    conversation_id: int, user_id: int, decision: str, message: str = ""
+):
+    """用户在确认卡上点了「确认 / 不要这版」之后，把中断恢复继续跑。
+
+    resume **必须重新传 context**（中断不保存上下文，只传 config 时工具里
+    `runtime.context` 是 None → AttributeError → 整轮失败，PITFALLS #19）。
+
+    decision 走结构化载荷：`{"decision": "approve"}` / `{"decision": "reject", "message": "…"}`。
+    拒绝理由会回灌给模型，它据此重排 —— 只传 False 的话它只会原样再排一遍。
+    """
+    ctx = _agent_ctx(user_id)
+    config = _agent_config(conversation_id)
+
+    payload: dict = {"decision": decision}
+    if message:
+        payload["message"] = message
+
+    async for kind, data in _stream_graph(Command(resume=payload), config, ctx, conversation_id):
+        yield kind, data
 
 async def save_user_message(db, conversation_id, content) -> None:
     """用请求级 session，在流开始前调用"""

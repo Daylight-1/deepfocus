@@ -137,6 +137,34 @@ async def test_save_plan_rejected_writes_nothing():
     assert box.calls == []
 
 
+async def test_save_plan_reject_with_reason_reaches_model():
+    """确认卡传 {"decision":"reject","message":…}：理由要进 denied 的 error.message，
+    模型才知道该怎么改（只传 False 它只会原样再排一遍）。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "wr-3")
+
+    state = await _resume(g, cfg, ctx, {"decision": "reject", "message": "周三别排，我最累"})
+    body = _last_tool_payload(state)
+    assert body["status"] == "denied"
+    assert body["error"]["code"] == "USER_CANCELLED"
+    assert "周三别排" in body["error"]["message"], f"理由没带回给模型：{body}"
+    assert box.calls == []
+
+
+async def test_structured_approve_writes():
+    """确认卡通 approve 时同样要落库（不是只有 True 才认）。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "wr-4")
+
+    state = await _resume(g, cfg, ctx, {"decision": "approve"})
+    assert _last_tool_payload(state)["status"] == "ok"
+    assert box.calls == [("save_plan", WEEK_START)]
+
+
 async def test_save_plan_records_thread_id_from_config():
     """`thread_id` 从 runtime.config 取，不进工具 schema（模型填了也没用）。"""
     box = FakeToolBox()

@@ -13,9 +13,10 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any, TypeAlias
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from deepfocus.core.exceptions import DomainError
 
@@ -88,15 +89,23 @@ async def trace_tool_call(
 
 
 class BaseTools:
-    """分类工具的基类：持有请求级依赖，提供 `_trace` 与「引用编号」。"""
+    """分类工具的基类：持有**session 工厂**，每次工具调用自己开一个 session。
+
+    为什么不用"请求级一个 session"（2026-11-26 改）：
+      ToolNode 会用 `asyncio.gather` 并发跑同一批 tool_calls，而 AsyncSession 不是并发安全的
+      —— 实测同一轮 3 个工具，2 个报 `concurrent operations are not permitted`，
+      被包装成 degraded，用户看到的是"数据库连接异常"。
+      所以并发单元（= 一次工具调用）必须各自持有连接：方法内 `async with self._session() as db`。
+      路由层那条串行链路仍然用 `Depends(get_db)` 的请求级 session，不受影响。
+    """
 
     def __init__(
         self,
-        db: AsyncSession,
+        session_factory: async_sessionmaker[AsyncSession],
         user_id: int,
         telemetry: TelemetryWriter | None = None,
     ) -> None:
-        self._db = db
+        self._session_factory = session_factory
         self._user_id = user_id
         self._telemetry = telemetry
         # ⭐ 本轮引用编号（2026-11-26）：模型要在正文里写 [n] 角标，就必须先有编号可抄。
@@ -106,6 +115,15 @@ class BaseTools:
         # 并发安全：ToolNode 会用 gather 同时跑多个工具，必须加锁，否则两批块会抢到同一个号。
         self._cite = 0
         self._cite_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def _session(self):
+        """一次工具调用一个 session：用完还回池，不跨调用共享。
+
+        写方法自己 `await db.commit()`（和 repo 层的约定一致）；异常时 with 退出即回滚。
+        """
+        async with self._session_factory() as db:
+            yield db
 
     async def _alloc_cites(self, count: int) -> list[int]:
         """一次分配 `count` 个连续编号（1-based）。"""

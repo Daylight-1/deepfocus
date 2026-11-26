@@ -16,18 +16,11 @@ MAX_TOOL_ROUNDS = 4
 CITE_TOOLS = {"search_notes", "fetch_chunk_context"}  # 两级检索的块都要进引用列表（P2，2026-11-26）
 FALLBACK_TEXT = "这一轮我查得有点多，先把已经确认的部分给你；想让我换个方向再查，直接说。"  # 要能独立成话
 
-# ⭐ 聊天只挂只读工具（2026-11-26）：
-#   写/删工具里有 `interrupt`，而聊天接口还没有 resume 入口。用户一旦不理确认、继续发消息，
-#   挂起的 task 会被新的一轮顶掉 —— 历史里留下**没有 ToolMessage 的 tool_calls**，
-#   下一次真实模型调用直接 400（实测复现，见 PITFALLS #34）。所以写工具只在 plan 模式挂。
-READ_ONLY_TOOL_NAMES = {
-    "search_notes",
-    "fetch_chunk_context",
-    "get_study_stats",
-    "list_spaces",
-    "list_plans",
-}
-READ_TOOLS = [t for t in ALL_TOOLS if t.name in READ_ONLY_TOOL_NAMES]
+# ⭐ 工具集：chat 和 plan 都挂全量（2026-11-26 改）。
+#   以前 chat 只挂只读工具，是因为"写工具会 interrupt、而聊天接口没有 resume 入口"，
+#   中断没人回应时会留下孤立 tool_calls → 下次模型调用 400。
+#   现在有了 `POST /conversations/{id}/resume`，写/删都能在聊天里走"确认卡"，
+#   所以放开；兜底见 conversation_service._settle_pending（新消息进来先收尾悬挂中断）。
 
 
 def _chat_system(state: ChatState, ctx: AgentContext) -> str:
@@ -57,9 +50,8 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
 async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: str) -> Command:
     model = get_chat_model()
     if runtime.context.tool_mode:
-        # 形状不变，只换工具集：chat 只读、plan 全量（原因见文件头 READ_TOOLS 的注释）
-        tools = ALL_TOOLS if state.get("mode") == "plan" else READ_TOOLS
-        model = model.bind_tools(tools)
+        # 形状不变，只换工具集：现在两种模式都挂全量（写工具走确认卡 + resume）
+        model = model.bind_tools(ALL_TOOLS)
     ai = await model.ainvoke([SystemMessage(content=system), *state["messages"]])
     return Command(update={"messages": [ai]}, goto="tools" if ai.tool_calls else END)
 

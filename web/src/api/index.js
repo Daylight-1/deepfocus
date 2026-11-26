@@ -28,9 +28,15 @@ export const convApi = {
     request(`/spaces/${spaceId}/conversations`, { method: 'POST', body: title ? { title } : {} }),
   messages: (convId) => request(`/conversations/${convId}/messages`),
   remove: (convId) => request(`/conversations/${convId}`, { method: 'DELETE' }),
-  /* 发消息走 SSE：onEvent 收到 title / delta / ping / error / end */
+  /* 发消息走 SSE：onEvent 收到 title / sources / delta / stage / pending_approval / ping / error / end */
   send: (convId, content, { onEvent, signal } = {}) =>
     streamSSE(`/conversations/${convId}/messages`, { content }, { onEvent, signal }),
+  /* 这个会话有没有等着人点头的中断（刷新后靠它把确认卡捞回来） */
+  pending: (convId) => request(`/conversations/${convId}/pending`),
+  /* 确认卡：approve = 按这版存；reject = 不要这版（message 是给模型的理由，它会据此重排）。
+   * 也是 SSE —— 确认之后模型还要说一句话，流式推回来。 */
+  resume: (convId, decision, message, { onEvent, signal } = {}) =>
+    streamSSE(`/conversations/${convId}/resume`, { decision, message: message || null }, { onEvent, signal }),
 };
 
 export const checkinsApi = {

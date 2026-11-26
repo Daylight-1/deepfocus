@@ -49,7 +49,8 @@ def make_tool_trace_writer(user_id: int) -> TelemetryWriter:
     """造一个绑定好 `user_id` 的回调，签名与 `TelemetryWriter` 对齐。
 
     入口装配时用：
-        toolbox = ToolBox(db, user_id, telemetry=make_tool_trace_writer(user_id))
+        toolbox = ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id))
+    （工具箱持 session 工厂，每次工具调用自己开 session —— 见 docs/AGENT.md §4.2）
     """
 
     async def write(payload: dict[str, Any]) -> None:

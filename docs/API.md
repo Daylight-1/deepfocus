@@ -524,6 +524,39 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 ⚠️ `404 CONVERSATION_NOT_FOUND`：对话不存在、不是你的，或所属空间不是你的（**连查两级：conversation → space → user**）。
 ⭐ 第一阶段不分页（单个对话消息量可控）；消息过千时加 `?before_id=` 游标分页，届时契约升级。
 
+### 4.6.1 确认卡（对话内）：`GET /conversations/{id}/pending` + `POST /conversations/{id}/resume`
+
+> **v3.23 新增（2026-11-26）**。AI 在聊天里要**写库**（存/删计划）时会 `interrupt` 停住，
+> 前端弹确认卡；这两只接口是「查有没有待确认」和「点完确认继续跑」。
+
+**`GET /conversations/{id}/pending` → `200`**
+
+```json
+{"pending": {"action": "save_plan", "week_start": "2026-11-30",
+             "question": "确认保存「2026-11-30」这一周的计划吗？",
+             "draft": {"week_start": "2026-11-30", "days": "[PlanDay]", "note": "..."},
+             "thread_id": "17"}}
+```
+
+没有待确认时返回 `{"pending": null}`。
+⭐ 为什么需要它：中断只活在 checkpoint 里，SSE 那条流结束就没了；用户刷新/切走再回来，
+消息列表里没有卡片（中断时没产出正文）——不查一次就永远点不了。
+
+**`POST /conversations/{id}/resume`（SSE，事件同 §4.8）**
+
+```json
+{"decision": "approve"}
+{"decision": "reject", "message": "周三别排，我那天最累"}
+```
+
+| decision | 图里发生什么 |
+|---|---|
+| `approve` | 恢复中断 → 工具真落库 → 模型回一句「已保存」 |
+| `reject` | 恢复中断（带理由）→ 工具返回 `denied` + 理由 → 模型按理由重排 → 再弹一次确认卡 |
+
+⚠️ `resume` 会**继续产出正文**（"已保存"），所以是 SSE 不是普通 JSON；这段正文同样会落库。
+⚠️ 用户不点确认、直接发下一条消息时，服务端先按 `reject` 把悬挂中断收尾（避免孤立 `tool_calls` 让下次模型调用 400）。
+
 ### 4.7 DELETE /conversations/{conversation_id}
 
 **路径参数**

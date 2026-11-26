@@ -8,10 +8,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.core.db import get_db
 from deepfocus.deps import ensure_conversation_owner, get_current_user_id, prepare_chat
-from deepfocus.schemas.conversation import MessageCreate, MessageOut
+from deepfocus.schemas.conversation import MessageCreate, MessageOut, ResumeIn
 from deepfocus.services import conversation_service
 
 router=APIRouter()
+
+
+def _map_sources(items: list[dict]) -> list[dict]:
+    """把工具箱收集的 cited_chunks 映射成前端契约（chat 和 resume 共用）。"""
+    return [
+        {
+            "chunk_id": c["chunk_id"],
+            # ⭐ cite 必须带上：正文里的 [n] 靠它对应到这条资料。
+            #    agent 模式下编号是工具按"本轮第几个命中"给的，不能靠数组下标猜
+            #    （并发调工具时收集顺序会乱、展开块还会插在中间）。
+            "cite": c.get("cite"),
+            "source_name": c["source_name"],
+            "heading": c["heading"],
+            "score": round(c["score"], 2),
+            "content": c["content"],
+            # 回填块（同节补充）分数恒为 0，前端据此显示「同节补充」而不是 0.00
+            "backfilled": bool(c.get("backfilled")),
+        }
+        for c in items
+    ]
 
 @router.get("/{conversation_id}/messages", response_model=list[MessageOut])
 async def get_conversation_messages(
@@ -39,21 +59,7 @@ async def chat(
     try:
         async for kind,data in conversation_service.chat_stream(conversation_id, user_id,payload.content):
             if kind == "sources":
-                sources_payload = [
-                    {
-                        "chunk_id": c["chunk_id"],
-                        # ⭐ cite 必须带上：正文里的 [n] 靠它对应到这条资料。
-                        #    agent 模式下编号是工具按"本轮第几个命中"给的，不能靠数组下标猜
-                        #    （并发调工具时收集顺序会乱、展开块还会插在中间）。
-                        "cite": c.get("cite"),
-                        "source_name": c["source_name"],
-                        "heading": c["heading"],
-                        "score": round(c["score"], 2),
-                        "content": c["content"],
-                        # 回填块（同节补充）分数恒为 0，前端据此显示「同节补充」而不是 0.00
-                        "backfilled": bool(c.get("backfilled")),
-                    } for c in data
-                ]
+                sources_payload = _map_sources(data)
                 yield {"type": "sources", "items": sources_payload}
                 continue
             elif kind == "stage":
@@ -76,6 +82,55 @@ async def chat(
                         conversation_id, full, interrupted, sources_payload
                     )
                 )
+
+@router.get("/{conversation_id}/pending")
+async def get_pending(
+    conversation_id: int,
+    user_id: int = Depends(get_current_user_id),
+    conversation=Depends(ensure_conversation_owner),
+):
+    """这个会话有没有等着人点头的中断（刷新页面后靠它把确认卡捞回来）。"""
+    return {"pending": await conversation_service.pending_approval(conversation_id)}
+
+
+@router.post("/{conversation_id}/resume", response_class=EventSourceResponse)
+async def resume(
+    conversation_id: int,
+    payload: ResumeIn,
+    user_id: int = Depends(get_current_user_id),
+    conversation=Depends(ensure_conversation_owner),
+) -> AsyncIterable[dict]:
+    """确认卡上的「确认 / 不要这版」→ 恢复中断，继续跑图（也是 SSE）。
+
+    为什么是 SSE 而不是普通 JSON：确认之后模型还要说一句「已保存」/「那我按周三空着重排」，
+    这段正文要流式推给前端，并且要落库。
+    """
+    full = ""
+    sources_payload = None
+    try:
+        async for kind, data in conversation_service.resume_stream(
+            conversation_id, user_id, payload.decision, payload.message or ""
+        ):
+            if kind == "sources":
+                sources_payload = _map_sources(data)
+                yield {"type": "sources", "items": sources_payload}
+                continue
+            elif kind == "approval":
+                # reject 之后模型可能又排一版，再要一次确认
+                yield {"type": "pending_approval", **data}
+                continue
+            full += data
+            yield {"type": "delta", "conversation_id": conversation_id, "text": data}
+        yield {"type": "end"}
+    finally:
+        if full:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(
+                    conversation_service.save_assistant_message(
+                        conversation_id, full, False, sources_payload
+                    )
+                )
+
 
 @router.delete("/{conversation_id}",status_code=204)
 async def delete_conversation(

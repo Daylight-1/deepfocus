@@ -69,14 +69,16 @@ async def test_tool_mode_streams_deltas(wired, monkeypatch):
     assert CALLS["n"] == 1, f"模型被调了 {CALLS['n']} 次，应该只有 1 次"
 
 
-async def test_chat_mode_binds_readonly_tools_only(wired, monkeypatch):
-    """聊天只挂只读工具：写/删工具会 interrupt，而聊天接口还没有 resume 入口（PITFALLS #34）。"""
+async def test_chat_mode_binds_all_tools(wired, monkeypatch):
+    """聊天现在挂全量：写工具走确认卡 + resume（以前靠"不挂"防孤立 tool_calls）。"""
     monkeypatch.setattr(cs, "get_rag_settings", lambda: SimpleNamespace(prepass=False))
 
     async for _ in cs.chat_stream(1, 1, "你好"):
         pass
 
-    assert BOUND == [["search_notes", "fetch_chunk_context", "get_study_stats", "list_spaces", "list_plans"]]
+    bound = BOUND[0]
+    assert "save_plan" in bound and "delete_plan" in bound, f"写工具没挂上：{bound}"
+    assert len(bound) == 7, f"应该挂全量 7 个：{bound}"
 
 
 async def test_prepass_still_emits_sources(wired, monkeypatch):
@@ -113,6 +115,10 @@ async def test_missing_context_still_raises(wired, monkeypatch):
             kw.pop("context", None)          # 模拟调用方漏传
             async for item in build_graph(InMemorySaver()).astream(*a, **kw):
                 yield item
+
+        async def aget_state(self, *a, **kw):
+            # `_settle_pending` 会先读一次状态；这里当作"没有悬挂中断"
+            return SimpleNamespace(next=(), values={})
 
     monkeypatch.setattr(cs.runtime, "graph", NoContextGraph())
     with pytest.raises(RuntimeError, match="context"):

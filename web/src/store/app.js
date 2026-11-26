@@ -177,6 +177,19 @@ export async function openConversation(spaceId, convId) {
       interrupted: !!m.interrupted,
       sources: m.sources || undefined,
     }));
+
+    // 刷新/切走再回来：中断还在，但消息列表里没有卡片（中断时没产出正文）。
+    // 这里把"待确认"捞回来，否则用户看不到卡片、也没法确认。
+    const res = await convApi.pending(convId).catch(() => null);
+    if (res && res.pending) {
+      app.messages.push({
+        role: 'assistant',
+        content: '',
+        when: '',
+        streaming: false,
+        approval: res.pending,
+      });
+    }
   } catch (e) {
     setError(e);
   }
