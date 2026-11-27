@@ -1,7 +1,7 @@
 import logging
 import time
 
-from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.types import Command
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,20 +93,38 @@ async def _settle_pending(config: dict, ctx: AgentContext) -> None:
 
 async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id: int):
     """把图的事件翻成 (kind, data) —— chat 和 resume 共用同一套输出契约。"""
-    pushed, interrupted = False, None
+    pushed, interrupted, streamed = False, None, False
     async for mode, payload in runtime.graph.astream(
         inputs, config, context=ctx, stream_mode=["messages", "custom", "updates"]
     ):
         if mode == "messages":
             chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
             if isinstance(chunk, AIMessageChunk) and chunk.content:
+                streamed = True  # 旧路径（RAG_PREPASS=1）已经在逐字推了
                 yield "delta", chunk.content
         elif mode == "custom":
-            if payload.get("type") == "sources":
+            kind_ = payload.get("type")
+            if kind_ == "sources":
                 yield "sources", payload["items"]
                 pushed = True
-        elif mode == "updates" and "__interrupt__" in payload:
-            interrupted = payload["__interrupt__"][0].value
+            elif kind_ == "thought":
+                # 决策层每步的"为什么"（2026-11-27）：和正文分开，前端放过程区
+                yield "thought", payload
+        elif mode == "updates":
+            if "__interrupt__" in payload:
+                interrupted = payload["__interrupt__"][0].value
+            elif not streamed:
+                # ⭐ 2026-11-27：决策层换成结构化输出后，模型不再产生 token 流，
+                # 正文只是被追加进 messages 的一条 AI 消息。不在这里捞出来，前端收不到任何东西。
+                # 三个条件缺一不可：
+                #   not streamed          → 否则旧路径会推两遍（正文重复）
+                #   not m.tool_calls      → 否则"动作"消息里的 thought 会被当成正文推出去
+                #   isinstance AIMessage  → 否则 ToolMessage 的工具结果也会被当正文
+                for upd in payload.values():
+                    for msg in (upd or {}).get("messages") or []:
+                        if isinstance(msg, AIMessage) and msg.content and not msg.tool_calls:
+                            streamed = True
+                            yield "delta", msg.content
 
     if interrupted is not None:
         yield "approval", {**interrupted, "thread_id": str(conversation_id)}

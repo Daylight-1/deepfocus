@@ -212,7 +212,7 @@ HTTP → middleware(分配 request_id)
              ↓  models  → token 增量
              ↓  custom  → sources（工具箱在 after_tools 里通过 stream_writer 推）
              ↓  updates → __interrupt__（工具层 interrupt 冒上来的）
-         ↓ 逐事件翻成 SSE（title / sources / delta / stage / pending_approval / end）
+         ↓ 逐事件翻成 SSE（title / thought / sources / delta / stage / pending_approval / end）
          ↓
      SSE 推给前端 → 最后推 end
 ```

@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from typing import Literal
@@ -7,7 +8,10 @@ from langgraph.types import Command
 from langgraph.runtime import Runtime
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.llm import get_chat_model
-from deepfocus.agent.prompts import NO_RAG_PROMPT, RAG_PROMPT, SYSTEM_PROMPT, AGENT_PROMPT
+from deepfocus.agent.prompts import NO_RAG_PROMPT, RAG_PROMPT, SYSTEM_PROMPT, AGENT_PROMPT, REACT_SYSTEM_PROMPT, \
+    FINAL_SYSTEM
+from deepfocus.agent.react.schema import FinalStep
+from deepfocus.agent.react.step import next_step
 from deepfocus.agent.state import ChatState
 from deepfocus.agent.tools import ALL_TOOLS
 from langgraph.graph import END
@@ -68,18 +72,61 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
         reset_cites()
     return Command(update=reset, goto="chat_model")
 
+async def _stream_final(model, system: str, messages: list, outline: str) -> str:
+    """收工时再调一次普通模型，让它把要点写成正文（token 会被 messages 模式捕获）。
+
+    ⚠️ 这次调用**不要** bind_tools、**不要**结构化 —— 我们要的就是正文 text 流。
+    """
+    parts: list[str] = []
+    async for ch in model.astream([SystemMessage(content=FINAL_SYSTEM.format(outline=outline)), *messages]):
+        if isinstance(ch.content, str) and ch.content:
+            parts.append(ch.content)
+    return "".join(parts) or outline      # 空流兜底：宁可返回要点，也不给用户空白
+
+def _emit_thought(runtime: Runtime[AgentContext], text: str, step_no: int) -> None:
+    """把这一步的思考推给前端（走 custom 事件通道，和 `sources` 同一条路）。
+
+    只推不存：thought 的持久化靠 messages（content=thought），trace 另说。
+    """
+    writer = getattr(runtime, "stream_writer", None)
+    if callable(writer):
+        writer({"type": "thought", "text": text, "step": step_no})
+
+
 async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: str) -> Command:
-    # BYOK：用户自己配了 Key 就用他的模型实例；没配才回落到服务端默认
     model = runtime.context.llm or get_chat_model()
+
+    # —— 新路径：结构化一步（动作 or 收工）——
     if runtime.context.tool_mode:
-        # 只读 + 写工具全挂：写工具自己 interrupt 弹确认卡，不靠"不挂"来防
-        model = model.bind_tools(ALL_TOOLS)
+        step = await next_step(model, system, state["messages"])
+        # ⚠️ 要在分叉之前推：最后那步"为什么可以回答了"也要让用户看见
+        _emit_thought(runtime, step.thought, state.get("tool_rounds", 0) + 1)
+
+        if isinstance(step, FinalStep):
+            # 收工：再用一次流式调用写正文（要点锁结论，token 由 messages 模式推给前端）
+            text = await _stream_final(model, _react_system(state, runtime.context),
+                                       state["messages"], step.answer)
+            return Command(update={"messages": [AIMessage(content=text)]}, goto=END)
+
+        # 动作：合成一条带 tool_calls 的 AI 消息 —— 下游（ToolNode/确认卡/引用/留痕）全不改
+        ai = AIMessage(
+            content=step.thought,  # ⚠️ 让下一轮"记得自己为什么这么做"
+            tool_calls=[{
+                "name": step.tool,
+                "args": step.args,
+                "id": uuid4().hex,  # ⚠️ 必须与随后 ToolMessage 的 tool_call_id 一致
+                "type": "tool_call",
+            }],
+        )
+        return Command(update={"messages": [ai]}, goto="tools")
+
+    # —— 旧路径：RAG_PREPASS=1 的对照链路，保持原样 ——
     ai = await model.ainvoke([SystemMessage(content=system), *state["messages"]])
     return Command(update={"messages": [ai]}, goto="tools" if ai.tool_calls else END)
 
-
 async def chat_model(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools", "__end__"]]:
-    return await _model_step(state, runtime, _chat_system(state, runtime.context))
+    system = _react_system(state, runtime.context) if runtime.context.tool_mode else _chat_system(state, runtime.context)
+    return await _model_step(state, runtime, system)
 
 
 def _current_turn(messages: list) -> list:
@@ -145,3 +192,34 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
 
 def fallback(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["__end__"]]:
     return Command(update={"messages": [AIMessage(content=FALLBACK_TEXT)]}, goto=END)
+
+def _tool_catalog() -> str:
+    """把工具清单压成模型能读的文本。
+
+    从 ALL_TOOLS 生成，**不手写第二份** —— 手写必漂（我们刚因为"文档写 7 个、实际 10 个"吃过亏）。
+
+    ⚠️ 用 `t.args`（LangChain 已经给好的 JSON-schema 片段），**不要**用
+    `t.args_schema.model_json_schema()`：工具声明里带 `ToolRuntime` 注入参数，
+    自己生成 schema 会抛 `PydanticInvalidForJsonSchema: CallableSchema`（2026-11-27 踩过）。
+    """
+    lines = []
+    for t in ALL_TOOLS:
+        props = t.args or {}
+        params = ", ".join(
+            f"{k}: {v.get('type', 'any')}"
+            + (f" = {v['default']!r}" if "default" in v else "")
+            for k, v in props.items()
+        )
+        desc = (t.description or "").strip().splitlines()[0] if t.description else ""
+        lines.append(f"- {t.name}({params})  {desc}")
+    return "\n".join(lines)
+
+def _react_system(state: ChatState, ctx: AgentContext) -> str:
+    """ReAct 模式的系统提示：今天 + 记忆 + 规则 + 工具清单。"""
+    parts = [
+        _today_line(),
+        (ctx.memory_block or "").strip(),
+        REACT_SYSTEM_PROMPT,
+        "可用工具：\n" + _tool_catalog(),
+    ]
+    return "\n\n".join(p for p in parts if p)

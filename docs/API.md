@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.26
+# DeepFocus · 接口契约 v3.27
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -212,8 +212,8 @@
 | `revising` | 按意见重排 |
 
 > ⚠️ **本节是「计划流」的设计约定，别当全站 SSE 规范用**（v3.25 注）。当前真正在跑的 SSE 只有 §4.8（聊天）和 §4.6.1 的 `resume`，
-> 它们的 `type` 只有 `title` / `stage` / `sources` / `delta` / `pending_approval` / `end` ——
-> **没有 `ping` 心跳、也没有 `error` 事件**（原因见 §4.8 的校正段落）。
+> 它们的 `type` 只有 `title` / `thought` / `stage` / `sources` / `delta` / `pending_approval` / `end` ——
+> **没有 `ping` 心跳、也没有 `error` 事件**（原因见 §4.8 的校正段落；`thought` 是 v3.27 加的过程事件）。
 
 ### 2.2 POST /plans/generate
 
@@ -744,11 +744,20 @@ Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给
 | `type` | 载荷示例 | 说明 |
 |---|---|---|
 | `title` | `{"type":"title","conversation_id":93,"title":"检查点是什么"}` | ⭐ 对话被自动改名时推一次（流的第一帧） |
+| `thought` | `{"type":"thought","conversation_id":93,"step":1,"text":"用户问笔记内容，需要检索笔记。"}` | **v3.27 新增**：决策层每一步的"为什么。 `step` 从 1 开始，`text` ≤200 字；**过程事件**，前端渲染在过程区，**不要拼进正文** |
 | `stage` | `{"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}` | 降级/进度提示，可多次。⚠️ **当前只有一个取值**：检索链路抛异常才推一次（"复习进度"之类的阶段文案还没接） |
 | `sources` | 见下方「`sources` 事件」 | RAG 召回的参考资料，**有命中才推一次**，位置在第一个 `delta` 之前 |
-| `delta` | `{"type":"delta","conversation_id":93,"text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换 |
+| `delta` | `{"type":"delta","conversation_id":93,"text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换。⚠️ v3.27 起正文由"收工时单独一次流式调用"产生，所以 delta 数量多、单条短 |
 | `pending_approval` | `{"action":"save_plan","week_start":"2026-11-30","question":"…","draft":{…},"thread_id":"93","type":"pending_approval"}` | **v3.25 新增**：模型要写库（存/删计划）时图中断，推一次后这条流就结束（不再有正文）。载荷同 §4.6.1 的 `pending` |
 | `end` | `{"type":"end"}` | 流结束，前端收到后关闭连接 |
+
+⭐ **典型事件顺序（v3.27，一次"查资料"的提问）**：
+
+```
+thought(step=1) → sources → thought(step=2) → delta × N → end
+```
+
+说明：`thought` 是过程（决策理由），`delta` 是结果（正文）；两者**不能混** —— 把 `thought` 拼进正文会让用户看到"我先查一下"这类过程话术。
 
 ⚠️ **`ping` / `error`：文档约定里有，当前代码不推**（v3.25 校正）。
 - `ping`：`fastapi.sse.EventSourceResponse` 只是 `text/event-stream` 的 `StreamingResponse`，**不发心跳**。就算以后加了，也是 SSE 注释行（`: ping`），不是 `{"type":"ping"}` 事件 —— 前端 `streamSSE` 只认 `data:` 开头，收到注释会直接跳过。
@@ -1630,3 +1639,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.24 | 2026-11-26 | **新增 §4.6.2 用户设置与自带模型 Key（BYOK）**：`GET /settings/account`、`GET/PUT/DELETE /settings/llm`；Key 以 Fernet 密文入库、接口只回掩码、保存前先真发一次最小请求校验；`model` / `thinking_level` 在没配 Key 时同样生效（服务端 Key + 你的偏好） |
 | v3.25 | 2026-11-26 | **把文档对齐代码（`api/v1/*.py` + `schemas/*.py` 逐条核过）**：① §2.2/§2.3 加「**未实现**」横幅 —— `POST /plans/generate` / `POST /plans/confirm` 在代码里不存在，2026-11-26 已改道对话内确认卡（§4.6.1），并记录真实 `resume` **只有 approve/reject、没有 `edit` 分支**这个缺口；② 补缺失接口：§4.14 记忆（`GET/PATCH/DELETE /memories`，三层作用域）、§4.15 空间科目（`df_subject`，打卡/计划/统计按科目聚合）、§4.16 手写笔记（`POST /spaces/{id}/notes`，同标题覆盖）、§4.17 空间版资料（`/spaces/{id}/documents`，并更正 §4.9 已作废的理由）、§4.6.2 补 `thinking_enabled` / `enabled_models` / `model_group` 与 `GET /settings/models/available`、§4.18 运维指标（`GET /admin/metrics`，此前整节缺失）；③ §4.8 SSE 事件表**增 `reasoning`**（qwen `reasoning_content`）与 `pending_approval`，并校正 `stage` 实际只有一个取值、`ping`/`error` **当前代码不推**、角标必须按 `items[].cite` 匹配而非数组下标（原"`[n]`↔`items[n-1]` 严格同序"作废）；④ §1 打卡补 `space_id`（含"不校验归属"的已知缺口）；⑤ 数据模型补 `space_id`（`df_study_record` / `df_study_plan` / `df_document` / `df_document_chunk`）与三张新表 `df_memory` / `df_subject` / `df_user_setting`；§0 补 `MEMORY_NOT_FOUND` / `SUBJECT_NOT_FOUND` / `SETTING_INVALID`；更正 `role` 的笔误（`auth.py` → `user`）。真实路由共 **39 条**（原口径"28 条"是漏数） |
 | v3.26 | 2026-11-27 | **下线整套「思考/推理」契约**：生成模型换为 `deepseek-v4.1-flash-1017`（不返回 `reasoning_content`），删除 SSE `reasoning` 事件与 `df_user_setting.thinking_*` 两列（迁移 `e1f2a3b4c5d6`）；旧客户端再传 `thinking_level` / `thinking_enabled` 会被 Pydantic 忽略，不报 500 |
+| v3.27 | 2026-11-27 | **决策层改结构化输出 + 新增 `thought` 过程事件**：agent 每步由 `with_structured_output(StepEnvelope)` 返回 `thought + (action \| final)`，动作合成 `AIMessage(tool_calls)` 交给原 `ToolNode`（工具/确认卡/引用/留痕全不改）；SSE 增 `thought`（`step` + `text`）并给出典型顺序 `thought → sources → thought → delta×N → end`；收工时单独一次普通流式调用写正文（方案②，`delta` 因此数量多、单条短）。⚠️ 旧实现的"一条 delta 装整段"已作废 |

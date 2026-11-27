@@ -10,13 +10,15 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+
+from deepfocus.agent.react.schema import FinalStep, StepEnvelope
 from langgraph.checkpoint.memory import InMemorySaver
 
 import deepfocus.agent.nodes as nodes
 from deepfocus.agent.graph import build_graph
 from deepfocus.services import conversation_service as cs
 
-BOUND: list[list[str]] = []
+SCHEMAS: list[object] = []
 CALLS = {"n": 0}
 
 
@@ -49,12 +51,19 @@ class FakeSession:
         return _Result()
 
 
-class StreamingStub(GenericFakeChatModel):
-    """真会一块一块吐字；`bind_tools` 只记录，不产生工具调用。"""
+class _Env:
+    """假装是 with_structured_output 返回的 Runnable：直接给一个 FinalStep。"""
 
-    def bind_tools(self, tools, **kwargs):
-        BOUND.append([t.name for t in tools])
-        return self
+    async def ainvoke(self, messages):
+        return StepEnvelope(step=FinalStep(thought="直接回答", answer="你好 我是 学习助手"))
+
+
+class StreamingStub(GenericFakeChatModel):
+    """旧 RAG 路径（tool_mode=False）用它，真会一块一块吐字；新路径走结构化。"""
+
+    def with_structured_output(self, schema, **kwargs):
+        SCHEMAS.append(schema)
+        return _Env()
 
 
 def _stub():
@@ -68,32 +77,37 @@ def wired(monkeypatch):
     monkeypatch.setattr(cs.runtime, "graph", graph)
     monkeypatch.setattr(cs, "SessionLocal", lambda: FakeSession())
     monkeypatch.setattr(nodes, "get_chat_model", _stub)
-    BOUND.clear()
+    SCHEMAS.clear()
     CALLS["n"] = 0
     return graph
 
 
 async def test_tool_mode_streams_deltas(wired, monkeypatch):
-    """工具模式：只有 delta，模型只被调一次（旧代码会让它跑两遍/直接炸）。"""
+    """工具模式：收工时用一次真流式调用写正文，token 逐块到达（方案②）。
+
+    2026-11-27 两次变更：
+      - 决策层换结构化输出 → 正文一度只能整段传（当时断言 [delta] 只有一条）；
+      - 收工加 `_stream_final()` → 正文重新逐 token 流，断言回到"多条 delta"。
+    """
     monkeypatch.setattr(cs, "get_rag_settings", lambda: SimpleNamespace(prepass=False))
 
     events = [(kind, data) async for kind, data in cs.chat_stream(1, 1, "你好")]
 
-    assert [k for k, _ in events] == ["delta"] * len(events), f"事件序列不对：{events}"
-    assert "".join(d for _, d in events) == "你好 我是 学习助手"
-    assert CALLS["n"] == 1, f"模型被调了 {CALLS['n']} 次，应该只有 1 次"
+    kinds = [k for k, _ in events]
+    assert kinds[0] == "thought", f"第一步应该是 thought（过程先到），实际 {kinds[:3]}"
+    assert [k for k in kinds if k == "delta"] == ["delta"] * kinds.count("delta"), f"事件序列不对：{kinds}"
+    assert "".join(d for k, d in events if k == "delta") == "你好 我是 学习助手"
+    assert len([k for k in kinds if k == "delta"]) > 1, "应该是多条 delta（真流式），不是一条整段"
 
 
-async def test_chat_mode_binds_all_tools(wired, monkeypatch):
-    """聊天现在挂全量：写工具走确认卡 + resume（以前靠"不挂"防孤立 tool_calls）。"""
+async def test_tool_mode_uses_envelope_schema(wired, monkeypatch):
+    """新决策层必须用 StepEnvelope（传错 schema → final 分支永远走不到）。"""
     monkeypatch.setattr(cs, "get_rag_settings", lambda: SimpleNamespace(prepass=False))
 
     async for _ in cs.chat_stream(1, 1, "你好"):
         pass
 
-    bound = BOUND[0]
-    assert "save_plan" in bound and "delete_plan" in bound, f"写工具没挂上：{bound}"
-    assert len(bound) == 10, f"应该挂全量 10 个（7 工具 + 3 记忆）：{bound}"
+    assert SCHEMAS and SCHEMAS[0] is StepEnvelope, f"schema 不对：{SCHEMAS}"
 
 
 async def test_prepass_still_emits_sources(wired, monkeypatch):
@@ -116,7 +130,7 @@ async def test_prepass_still_emits_sources(wired, monkeypatch):
     assert kinds[0] == "sources", f"第一个事件应该是 sources，实际 {kinds}"
     assert events[0][1][0]["chunk_id"] == 1
     assert kinds.count("delta") > 0
-    assert BOUND == [], "旧路径不该挂任何工具"
+    assert SCHEMAS == [], "旧路径不该走结构化输出"
 
 
 async def test_missing_context_still_raises(wired, monkeypatch):

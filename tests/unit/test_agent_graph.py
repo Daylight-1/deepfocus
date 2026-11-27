@@ -1,31 +1,51 @@
-"""图层面的行为（不连库、不调模型）：cited 只收本轮、工具集按 mode 分、同批工具串行。
+"""图层面的行为（不连库、不调模型）：cited 只收本轮、工具清单完整、同批工具各开 session。
 
 这几个 bug 都是"看起来对、跑起来错"的类型，所以用 build_graph 真跑图来钉：
   1. `cited_chunks` 跨轮串（`dispatch` 清零了 state，但 `messages` 是跨轮累积的）；
-  2. 聊天模式误挂写工具（会 interrupt，而聊天接口没有 resume 入口）；
+  2. 工具清单必须覆盖全部工具（2026-11-27 起从 ALL_TOOLS 生成 catalog，不再 bind_tools）；
   3. 同批工具并发用同一个 AsyncSession（ToolNode 默认 gather），线上报
      "concurrent operations are not permitted"。
 """
 
 import asyncio
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 import deepfocus.agent.nodes as nodes
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.graph import build_graph
+from deepfocus.agent.react.schema import ActionStep, FinalStep, StepEnvelope
 from deepfocus.services.agent.toolbox import ToolBox
 
-QUEUE: list[AIMessage] = []
-BOUND: list[list[str]] = []
+# 结构化决策的队列：ActionStep = 要调工具，FinalStep = 收工给答案
+QUEUE: list[ActionStep | FinalStep] = []
+SCHEMAS: list[object] = []
 CHUNK = {"n": 10}
 
 
+class _StructuredStub:
+    """假装是 with_structured_output 返回的 Runnable：从队列里取一个 StepEnvelope。"""
+
+    async def ainvoke(self, messages):
+        return StepEnvelope(step=QUEUE.pop(0))
+
+
 class StubModel:
-    def bind_tools(self, tools, **kwargs):
-        BOUND.append([t.name for t in tools])
-        return self
+    """2026-11-27 起模型节点走结构化输出（不再是 bind_tools）。
+
+    三个入口都要有：
+      - `with_structured_output` → 决策（ActionStep / FinalStep）
+      - `astream`               → 收工时写正文（真流式那条路）
+      - `ainvoke`               → 旧 RAG 对照路径（RAG_PREPASS=1）
+    """
+
+    def with_structured_output(self, schema, **kwargs):
+        SCHEMAS.append(schema)
+        return _StructuredStub()
+
+    async def astream(self, messages):
+        yield AIMessageChunk(content="答案")
 
     async def ainvoke(self, msgs):
         return QUEUE.pop(0)
@@ -68,11 +88,16 @@ class FakeToolBox:
         return {"status": "ok"}
 
 
-def _tool_call(name: str = "search_notes", args: dict | None = None) -> AIMessage:
+def _tool_call(name: str = "search_notes", args: dict | None = None) -> ActionStep:
+    """一步"要调工具"的决策（等价于以前那个带 tool_calls 的 AIMessage）。"""
     if args is None:
         args = {"chunk_id": 11} if name == "fetch_chunk_context" else {"query": "q"}
-    return AIMessage(content="", tool_calls=[
-        {"name": name, "args": args, "id": f"c-{name}", "type": "tool_call"}])
+    return ActionStep(thought=f"需要调 {name}", tool=name, args=args)
+
+
+def _final(answer: str) -> FinalStep:
+    """一步"收工"的决策。"""
+    return FinalStep(thought="信息够了", answer=answer)
 
 
 def _ctx(tool_mode: bool = True) -> AgentContext:
@@ -88,7 +113,7 @@ def _turn(content: str) -> dict:
 
 def setup_function() -> None:
     QUEUE.clear()
-    BOUND.clear()
+    SCHEMAS.clear()
     CHUNK["n"] = 10
     nodes.get_chat_model = lambda: StubModel()
 
@@ -97,12 +122,12 @@ async def test_cited_chunks_only_current_turn():
     """第二轮只该有本轮的块，不能把上一轮 ToolMessage 里的块捞回来。"""
     g = build_graph(InMemorySaver())
 
-    QUEUE.extend([_tool_call(), AIMessage(content="第一轮答案")])
+    QUEUE.extend([_tool_call(), _final("第一轮答案")])
     out1 = await g.ainvoke(_turn("第一问"), CFG, context=_ctx())
     assert [c["chunk_id"] for c in out1["cited_chunks"]] == [11]
 
     cfg2 = {"configurable": {"thread_id": "t"}, "recursion_limit": 22}
-    QUEUE.extend([_tool_call(), AIMessage(content="第二轮答案")])
+    QUEUE.extend([_tool_call(), _final("第二轮答案")])
     out2 = await g.ainvoke(_turn("第二问"), cfg2, context=_ctx())
 
     assert [c["chunk_id"] for c in out2["cited_chunks"]] == [12], (
@@ -114,7 +139,7 @@ async def test_fetch_chunk_context_also_counts_as_citation():
     """二级检索展开的片段也要进引用列表，并带上 backfilled + score=0.0（P2）。"""
     g = build_graph(InMemorySaver())
 
-    QUEUE.extend([_tool_call("fetch_chunk_context"), AIMessage(content="展开后回答")])
+    QUEUE.extend([_tool_call("fetch_chunk_context"), _final("展开后回答")])
     out = await g.ainvoke(_turn("那段展开看看"), CFG, context=_ctx())
 
     cited = out["cited_chunks"]
@@ -125,18 +150,16 @@ async def test_fetch_chunk_context_also_counts_as_citation():
     assert cited[0]["cite"] == 9, "cite 必须透传到 cited_chunks，正文里的 [9] 才点得开"
 
 
-async def test_binds_all_tools():
-    """模型节点挂全量 10 个工具（写工具走确认卡 + resume，不靠"不挂"来防孤立 tool_calls）。
+async def test_catalog_lists_all_tools():
+    """工具清单必须覆盖全部 10 个工具。
 
-    2026-11-27 起只剩一种模式（plan 分支已删），所以这里只跑一轮，断言挂满即可。
+    2026-11-27 起节点不再 bind_tools，模型"看到工具"的唯一途径是 `_tool_catalog()`；
+    漏一个工具 = 模型永远调不到它，而且不会报错（只是"变笨"）。
     """
-    g = build_graph(InMemorySaver())
-
-    QUEUE.append(AIMessage(content="聊天回答"))
-    await g.ainvoke(_turn("你好"), CFG, context=_ctx())
-
-    all_tools = {t.name for t in nodes.ALL_TOOLS}
-    assert set(BOUND[0]) == all_tools, f"应该挂全量：{BOUND[0]}"
+    catalog = nodes._tool_catalog()
+    for t in nodes.ALL_TOOLS:
+        assert f"- {t.name}(" in catalog, f"工具 {t.name} 没进清单：\n{catalog}"
+    assert len(nodes.ALL_TOOLS) == 10, f"工具数量变了？现在 {len(nodes.ALL_TOOLS)} 个"
 # ---------------------------------------------------------------- session：每次调用各开一个
 async def test_each_tool_call_opens_its_own_session():
     """工具箱改成"每次调用一个 session"：并发两次 → 两个不同对象、工厂被调两次。

@@ -62,6 +62,15 @@ async def chat(
                 sources_payload = _map_sources(data)
                 yield {"type": "sources", "items": sources_payload}
                 continue
+            elif kind == "thought":
+                # 决策层每步的"为什么"（2026-11-27）：前端渲染成过程区，不进正文
+                yield {
+                    "type": "thought",
+                    "conversation_id": conversation_id,
+                    "text": data.get("text"),
+                    "step": data.get("step"),
+                }
+                continue
             elif kind == "stage":
                 yield {"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}
                 continue
@@ -118,6 +127,15 @@ async def resume(
             if kind == "sources":
                 sources_payload = _map_sources(data)
                 yield {"type": "sources", "items": sources_payload}
+                continue
+            elif kind == "thought":
+                # 同上（resume 通道）：确认卡之后的那一轮也要有过程区
+                yield {
+                    "type": "thought",
+                    "conversation_id": conversation_id,
+                    "text": data.get("text"),
+                    "step": data.get("step"),
+                }
                 continue
             elif kind == "approval":
                 # reject 之后模型可能又排一版，再要一次确认

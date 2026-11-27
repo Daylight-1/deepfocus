@@ -371,9 +371,10 @@ function applyEvent(ev, m) {
     m.content = (m.content || '') + (ev.text || '');
     scheduleRender(); // 90ms 内多次 delta 合并成一次渲染
     scrollToBottom(false);
-  } else if (ev.type === 'reasoning') {
-    // 2026-11-27 下线：生成模型不再产出思考内容（见后端 agent/llm.py）。
-    // 保留空分支只为兼容旧服务端，不再渲染任何东西。
+  } else if (ev.type === 'thought') {
+    // 过程区：决策层每步的"为什么"，累积显示（不进正文）
+    m.thoughts = [...(m.thoughts || []), { step: ev.step, text: ev.text }];
+    scheduleRender();
   } else if (ev.type === 'sources') {
     // 召回的资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
     m.sources = ev.items;
@@ -619,6 +620,14 @@ function onKeydown(e) {
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
                     <!-- 降级说明：检索不可用时告知"这次没参考你的资料"，放在正文前 -->
+                    <!-- 过程区：每步一句"为什么这么做"（后端 step.thought） -->
+                    <div v-if="m.thoughts?.length" class="thoughts">
+                      <div class="th-hd">思考 · {{ m.thoughts.length }} 步</div>
+                      <div v-for="t in m.thoughts" :key="t.step" class="th-row">
+                        <span class="th-n">{{ t.step }}</span>
+                        <span>{{ t.text }}</span>
+                      </div>
+                    </div>
                     <div v-if="m.notice" class="turn-note">{{ m.notice }}</div>
                     <!-- 流式期间也走同一个 markdown 管线（节流 90ms），光标用 CSS 伪元素
                          挂在最后一个块元素末尾，不塞进 v-html 里破坏结构 -->
@@ -869,6 +878,31 @@ html[data-scene="dark"] .cf-chip:hover { background: rgba(255, 255, 255, 0.07); 
 
 /* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
    scoped 样式够不着里面的 ::after） */
+
+/* 过程区：决策层每步的"为什么"（后端推 thought 事件） */
+.thoughts {
+  margin: 2px 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(20, 22, 26, 0.03);
+  border: 1px dashed rgba(20, 22, 26, 0.12);
+}
+html[data-scene="dark"] .thoughts {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.th-hd { font-size: 11.5px; color: var(--ink-3); margin-bottom: 6px; }
+.th-row {
+  display: flex; gap: 8px; align-items: flex-start;
+  font-size: 12px; line-height: 1.7; color: var(--ink-2);
+}
+.th-n {
+  flex: none; width: 16px; height: 16px; margin-top: 1px;
+  border-radius: 50%; background: rgba(143, 127, 208, 0.18);
+  color: #6b5bb0; font-size: 10px;
+  display: flex; align-items: center; justify-content: center;
+}
+
 /* 确认卡：模型要写库时停在这里，等用户点头 */
 .approve-card{
   margin:.6rem 0 0;padding:.75rem .9rem;border-radius:.6rem;
