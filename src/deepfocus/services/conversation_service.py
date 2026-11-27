@@ -219,11 +219,9 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
 
     state = {
         "messages": [HumanMessage(content=content)],
-        "mode": "chat",
         "retrieved": chunks if not tool_mode else [],
         "tool_rounds": 0,
         "cited_chunks": [],
-        "revision_round": 0,
     }
     config = _agent_config(conversation_id)
 

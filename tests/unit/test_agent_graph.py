@@ -82,8 +82,8 @@ def _ctx(tool_mode: bool = True) -> AgentContext:
 CFG = {"configurable": {"thread_id": "t"}, "recursion_limit": 22}
 
 
-def _turn(content: str, mode: str = "chat") -> dict:
-    return {"messages": [HumanMessage(content=content)], "mode": mode}
+def _turn(content: str) -> dict:
+    return {"messages": [HumanMessage(content=content)]}
 
 
 def setup_function() -> None:
@@ -125,23 +125,18 @@ async def test_fetch_chunk_context_also_counts_as_citation():
     assert cited[0]["cite"] == 9, "cite 必须透传到 cited_chunks，正文里的 [9] 才点得开"
 
 
-async def test_both_modes_bind_all_tools():
-    """chat 和 plan 现在都挂全量（写工具走确认卡 + resume，不再靠"不挂"来防孤立 tool_calls）。"""
+async def test_binds_all_tools():
+    """模型节点挂全量 10 个工具（写工具走确认卡 + resume，不靠"不挂"来防孤立 tool_calls）。
+
+    2026-11-27 起只剩一种模式（plan 分支已删），所以这里只跑一轮，断言挂满即可。
+    """
     g = build_graph(InMemorySaver())
 
     QUEUE.append(AIMessage(content="聊天回答"))
     await g.ainvoke(_turn("你好"), CFG, context=_ctx())
 
-    QUEUE.append(AIMessage(content="计划回答"))
-    await g.ainvoke(
-        _turn("做个计划", mode="plan"),
-        {"configurable": {"thread_id": "t"}, "recursion_limit": 22},
-        context=_ctx(),
-    )
-
     all_tools = {t.name for t in nodes.ALL_TOOLS}
-    assert set(BOUND[0]) == all_tools, f"chat 应该挂全量：{BOUND[0]}"
-    assert set(BOUND[1]) == all_tools, f"plan 应该挂全量：{BOUND[1]}"
+    assert set(BOUND[0]) == all_tools, f"应该挂全量：{BOUND[0]}"
 # ---------------------------------------------------------------- session：每次调用各开一个
 async def test_each_tool_call_opens_its_own_session():
     """工具箱改成"每次调用一个 session"：并发两次 → 两个不同对象、工厂被调两次。

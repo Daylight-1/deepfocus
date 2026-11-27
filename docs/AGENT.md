@@ -563,11 +563,14 @@ await runtime.graph.ainvoke(state, config, context=ctx)
 > 本节按本机实装的 **langgraph 1.2.19 / langchain 1.5.2 实测重画**（16 条断言全通过，见 §5.9 末尾的 spike），
 > 是**写代码的唯一依据**；旧版形状作废，不要再按它写。
 
-### 5.1 形状：一张图、7 个节点、只有 2 条静态边
+### 5.1 形状：一张图、5 个节点、只有 2 条静态边
 
 > 📌 **想直接看图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染，不是手画）。
-> ⚠️ 下面的 ASCII 是 11-25 的**设计**形状 —— 其中 **`approval` 这一支没有实现**（D10 暂不上收，入边 0 条）、
-> **`edit` 分支没有实现**（见 §6.4 A4/A5）。真实跑着的只有 `dispatch → chat_model ⇄ tools → after_tools` 这一圈。
+>
+> ⚠️ **2026-11-27 变更**：`plan_model` 与 `approval` 两个死节点已删除 —— 前者因 `state.mode` 恒为 `"chat"`
+> 从未执行，后者因确认落在工具层而没有任何入边。现在图 = **5 节点 / 8 条边 / 2 条静态边**，
+> 与"真实可能走到的路径"一致。下面的 ASCII 与代码块保留 **11-25 的设计形状**（用于理解当时的取舍），
+> 但**不要照着它建图**；现状以 §6.4 与本条为准。
 
 ```
                      dispatch
@@ -997,7 +1000,7 @@ state = {"messages": [HumanMessage(content=content)], "mode": "chat",
 | **A2** | **记忆写工具不 `interrupt`**：`remember_space` / `remember_global` 直接写库 | `agent/tools/memory.py:40,57`：函数体只有 `return await runtime.context.toolbox.…`，**没有 `interrupt`**；`services/agent/toolbox/memory.py:33-42`：`async with self._session()` → `remember_memory(...)` → `db.commit()`，一气写完 | 与 §3.6「改数据必须确认」冲突：模型**单方面判定"这是结论"就落库**，用户既没看到也无法否掉。**这是待定项，不是 bug**：口径① 记忆是"低风险、可撤销、用户能查能删的笔记"→ 不拦；口径② 记忆是"模型对用户画像的单方面断言"→ 必须拦。**先定口径再动实现**；要拦的话会多一张确认卡，得跟 §5.6 的"中断点是否唯一"一起想 |
 | **A3** | `/plans/generate`、`/plans/confirm` **没有实现**，P3 改道 | `api/v1/plans.py` 只有 5 个路由：`GET ""`(31) / `GET /current`(42) / `POST ""`(56) / `PATCH /{id}`(77) / `DELETE /{id}`(90)，**没有 generate / confirm** | 11-26 决定：确认卡放聊天里，计划页不再做"AI 生成"入口（`web/src/views/PlanView.vue:4,211` 已按此写）。连带失效：§5.9 P3 的两条验收、§7.3 的 approve 事务、§10 D2 的 `plan_service.generate(...)`。**`API.md` §2 这两个契约要标"未实现 / 已改道"**，否则前端照文档写会 404 |
 | **A4** | `resume` **只有 approve / reject，缺 `edit`** | `schemas/conversation.py:35` `decision: Literal["approve", "reject"]`；`agent/tools/plan.py::_decision_of` 只返回 `(bool, str)`（同意 / 不同意 + 理由） | §5.9 P3 要的「approve / edit / reject」三分支**只到 2/3**：用户"改一下再存"只能 reject → 让模型重排 → **整份重生成**（多一次模型调用，而且改得可能更多）。补齐要动三处：schema 加 `edit`（带改后的 `days`）、工具层把参数合并进 `draft` 再落库、前端确认卡加"直接改"表单。**附带发现**：`revision_round` 在全仓库只有"写 0"没有"+1"（`nodes.py:58` 每轮复位、`conversation_service.py:232` 初值），唯一会 `+1` 的 `approval` 不可达 → P3 验收里"`reject` → `revision_round` +1"这条**同样没达成**（reject 只让模型重排，计数器不动） |
-| **A5** | **`plan_model` 与 `approval` 都不可达**（图仍是 7 节点 / 2 静态边） | `conversation_service.py:228` `"mode": "chat"` **硬编码**；`nodes.py:64` 只发 `chat_model`/`plan_model`；`nodes.py:73` 有 `tool_calls` 直接 `goto="tools"`；`approval` 无任何入边（`graph.py:21` 只 `add_node`，没接边） | 形状没坏（§5.1 的"2 条静态边"判据仍成立），但**两条分支是死的**：计划模式没人传、确认节点没边进。保留理由与"删或接上都要另立决策"见 §5.6。真实风险是**读图的人会以为它们在跑**（面试被问"7 个节点哪几个活着"必须答得出来） |
+| **A5** | ~~**`plan_model` 与 `approval` 都不可达**~~ | ✅ **2026-11-27 已删干净**：`graph.py` 去掉两个 `add_node`；`nodes.py` 删掉两个函数、`dispatch` 收成 `Command[Literal["chat_model"]]`、`after_tools` 收成 `Command[Literal["chat_model","fallback"]]`；`state.py` 删 `mode` / `revision_round`；`conversation_service.py` 的 `"mode": "chat"` 一并移除 | 决策走"删"而不是"接线"：`mode` 全仓只有一处写死 `"chat"`，计划能力实际由 `save_plan` 工具 + 确认卡承担。**现在图 = 5 节点 / 8 边 / 2 静态边**，面试问"哪几个节点活着"可以直接答"全部"。precheck 16/16 仍过 |
 | **A6** | **P4 的两条预算闸零测试** | `tests/` 里 `remaining_steps`、`fallback`、`MAX_TOOL_ROUNDS` **0 处引用**（`Select-String` 计数为 0） | 4 轮产品闸 + 剩余步数安全闸是"防死循环 / 防 `GraphRecursionError`"的唯一保险，**改坏了没有任何测试会红**。补法：假模型连发 5 轮 `tool_calls` → 断言停在 `FALLBACK_TEXT`；`recursion_limit` 调到极小 → 断言走 `fallback` 而不是抛异常 |
 | **A7** | **P5 评测为 0**；运维看板也没有 tool 维度 | `eval/` 下只有 `rag/`，**`eval/agent/` 目录不存在**；`/admin/metrics` 只聚合 `kind='rag'`（§11.4 的 ⚠️） | §8 的四个指标（首调 / 集合 / 参数 / 完成率）**一个数字都没有**；切到 agent 后看板会在 24h 窗口内归零。**但要排在 A4/A6 之后**：在"改不动（缺 `edit`）、保险丝没测过（预算闸零测试）"的系统上跑评测，测出来的是空转 |
 | **A8** | **多步执行 / 失败重规划没有 e2e 证据**（§1.1.1 #2、#5） | 只有 11-26 的历史实测（模型自调 `search_notes` 649ms、`sources` 先于正文），**没有** `tool_round ≥ 2` 的题、**没有**注入 `degraded` 的用例 | 当前 Docker 未起，真库 e2e 跑不了 → 只能标"未验"。这正说明本文档为什么要按"证据位置"记状态：**没验的写没验，别写成已验证** |
@@ -1282,6 +1285,9 @@ ODR 的 `Configuration.from_runnable_config` 同时读环境变量和 `config["c
 | v0.5.7 | 2026-11-26 | **确认卡落地（聊天内），计划页改为手动创建**：① `save_plan` / `delete_plan` 的 interrupt 支持结构化 resume `{decision, message}`（兼容老的 True/False），拒绝理由进 `error.message` 回灌模型；`_decision_of` 统一解析。② 新增 `GET /conversations/{id}/pending`（刷新后把确认卡捞回来）+ `POST /conversations/{id}/resume`（SSE，继续出正文并落库）。③ chat 与 plan 都挂全量工具（以前 chat 只挂只读是为了防孤立 `tool_calls`，现在有 resume 兜底）；`chat_stream` 入口先 `_settle_pending` 把没人回应的中断按 reject 收尾。④ 前端：聊天内确认卡（确认 / 不要这版+理由）、计划页去掉「让 AI 重排」、加手动新建表单。⑤ 提示词纠偏：**排出一版具体安排就直接调 `save_plan`**（确认由卡片负责），不要列完草案再问「要保存吗」——实测不改这句模型只会给文字草案。**验证（真模型 + 真库）**：聊天排计划 → 确认卡（刷新后仍在）→ 点确认 → plan#19 落库 7 天；手动新建表单 → plan#20 落库；`pytest` 75 passed |
 | v0.6.0 | 2026-11-26 | 文档对齐实施：工具 7→10；P3 改道聊天确认卡且缺 edit 分支；plan_model/approval 不可达；P4/P5 状态；新增缺口清单。具体：① **工具数全文更正为 10**（§3 标题、§1.1、§1.2、§3.0），新增 **§3.7 记忆工具**（`remember_space` / `remember_global` / `recall_memory`，作用域写在工具名里的三条理由）；② §5.9 施工顺序表加「实际状态」列（P1 ✅ / P2 ✅ / P3 ⚠️ 部分·改道且缺 `edit` / P4 ⚠️ 部分·预算闸无测试 / P5 ⬜ 未开始），**原有验收文字一条没删**；③ §5.6、§5.11 补现状：`approval` 无入边不可达、`plan_model` 因 `mode="chat"` 硬编码也是死路径，保留是为 D10 上收留位置，**删或接上都要另立决策**；④ §1.1 四步表 + §1.1.1 七条硬指标逐行补「当前达成」（#2 多步执行、#5 失败重规划标"未验/无 e2e 证据"）；⑤ §5.3 标注骨架与实现的三处差异（`READ_TOOLS`/`WRITE_TOOLS` 已删、`cite` 按轮分配）；⑥ §6.3 写明"不展示工具流水"的现状结论 + 触发条件；⑦ 新增 **§6.4 实施状态与缺口**（A1~A12，每条带 file:line 证据）；⑧ `pytest` 79 passed、`check_graph_shape.py` 16/16，HEAD `55eadd7` |
 
+| v0.6.1 | 2026-11-27 | **删掉两个死节点，图从 7 → 5**：`plan_model`（`state.mode` 全仓只有一处写死 `"chat"`，从未执行）与 `approval`（确认落在工具层，节点零入边）连同 `state.mode` / `revision_round` / `conversation_service` 里的 `"mode": "chat"` 一并删除。判断依据：两个开源项目（agent-service-toolkit、open_deep_research）里没有"注册了但不接线"的节点，"计划"由 `save_plan` 工具 + 确认卡承担，不需要模式。验证：`pytest` 79 passed、`check_graph_shape` 16/16、`build_graph().get_graph()` 导出 **5 节点 / 8 边 / 2 静态边**；`docs/agent-graph.png` 重画（不再有灰色死节点） |
+
 > 📌 **本表的读法**：v0.6.0 之前的行是**当时的事实记录**，里面的工具数（4 / 5 / 7 个）**故意不改**——
-> 改历史会让"什么时候变的、为什么变"断线。**现行数量以 v0.6.0 行和 §3 标题为准：10 个**。
+> 改历史会让"什么时候变的、为什么变"断线。**现行数量以 v0.6.0 行和 §3 标题为准：10 个**；
+> **图结构以 v0.6.1 行为准：5 节点**。
 > 现状与缺口的唯一入口是 **§6.4**；本表只记"哪天改了什么"。

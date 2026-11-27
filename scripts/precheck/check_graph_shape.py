@@ -3,6 +3,13 @@
 ⚠️ 本脚本**故意不和 `deepfocus/agent` 共享代码**：它验的是"框架语义"，不是"我们的实现"。
    真图写错了不该让这里跟着变红；框架升级改了语义，这里必须先红。
 
+⚠️ 2026-11-27 备注：脚本内部镜像的那张图是 **11-25 的设计形状（7 节点，含 `plan_model` / `approval`）**，
+   而真实图已经删成 **5 节点**（见 `docs/ARCH.md` §11.4）。这里暂时保留旧形状是因为
+   A7/A8 两条断言正好在验"按 mode 分流 / 同 thread 两种 mode 不串"这类语义 —— 它们现在
+   对产品无用（产品只剩一种模式），但仍能验证框架行为。**等下次重构 precheck 时再一起收敛**。
+   别拿它当"我们的图长这样"的证据；要看作图请跑：
+       .venv/Scripts/python.exe -c "from deepfocus.agent.graph import build_graph; print(build_graph(None).get_graph().draw_mermaid())"
+
 用法：
     .venv/Scripts/python.exe scripts/precheck/check_graph_shape.py
 

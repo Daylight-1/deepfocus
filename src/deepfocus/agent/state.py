@@ -4,11 +4,15 @@ from langgraph.managed import RemainingSteps
 
 class ChatState(MessagesState):
     # —— 调用方每轮传入 ——
-    mode: str              # "chat" | "plan"
     retrieved: list[dict]  # 只有 RAG_PREPASS=1 的旧路径会填
     # —— 本轮计数：dispatch 清零，after_tools 累加 ——
     tool_rounds: int
     cited_chunks: list[dict]
-    revision_round: int
     # —— 框架托管（只读）：防撞 recursion_limit ——
     remaining_steps: RemainingSteps
+
+
+# 2026-11-27 删掉了两个字段：
+#   mode            —— "chat | plan" 的分支没通电（全仓只有一处写死 "chat"），
+#                      计划能力走的是 save_plan 工具 + 确认卡，不需要模式。
+#   revision_round  —— 只服务于"计划改第几版"，随 plan 分支一起下线。

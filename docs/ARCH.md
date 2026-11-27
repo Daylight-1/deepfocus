@@ -116,11 +116,11 @@ E:\DeepFocus\
 │   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
 │   ├── agent\                        ⭐ 图，不懂 HTTP / DB
 │   │   ├── state.py                  ChatState（messages + mode/retrieved/tool_rounds/cited_chunks/revision_round/remaining_steps）
-│   │   ├── nodes.py                  dispatch / chat_model / plan_model / approval / after_tools / fallback
+│   │   ├── nodes.py                  dispatch / chat_model / after_tools / fallback
 │   │   ├── prompts.py                SYSTEM / RAG / NO_RAG / ⭐ AGENT_PROMPT
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
-│   │   ├── graph.py                  ⭐ 编译：7 节点、只有 2 条静态边，其余全走 Command
+│   │   ├── graph.py                  ⭐ 编译：5 节点、只有 2 条静态边，其余全走 Command
 │   │   ├── runtime.py                checkpointer 生命周期
 │   │   └── tools\                    ⭐ 10 个工具的 schema 合同（本包不许 import sqlalchemy）
 │   │       ├── notes.py              search_notes / fetch_chunk_context
@@ -227,7 +227,7 @@ HTTP → middleware(分配 request_id)
 ### 4.3 ⭐ 中断怎么落到 HTTP 上（工具层中断 + 确认卡）
 
 > ⚠️ **2026-11-26 重写**。旧版写的是 `POST /plans/confirm {thread_id, action, feedback}` 三态，**未实现**。
-> 现在确认点落在**工具层**（`save_plan` / `delete_plan` 各自 `interrupt`），`approval` 节点空放行（D10：暂不上收）。
+> 现在确认点落在**工具层**（`save_plan` / `delete_plan` 各自 `interrupt`）。原来的 `approval` 节点已 **2026-11-27 删除**（无入边、运行时不可达）。
 
 ```
 POST /conversations/{id}/messages
@@ -247,10 +247,10 @@ POST /conversations/{id}/resume  {decision: "approve"|"reject", message?}
 - ⭐ **新消息进来先收尾**：`_settle_pending()` 用 `reject` 把悬挂的中断结掉，
   否则历史里留下孤立 `tool_calls` → 下一次模型调用直接 400。
 - **`thread_id` 语义（ADR-007）不变**：一个 conversation = 一个 thread（`thread_id = str(conversation_id)`）。
-- ⚠️ **两处已知缺口**（详见 §11.4）：
-  1. `resume` **只有 approve / reject，没有 `edit`** —— 用户不能"改两个参数再放行"，只能 reject 让模型重排；
-  2. `state.mode` 目前**硬编码 `"chat"`**，`dispatch` 的 plan 分支、`plan_model`、`approval` 三个节点实际不可达 ——
-     "计划模式"是设计里的形状，运行时还没接上。
+- ⚠️ **一处已知缺口**（详见 §11.4）：
+  1. `resume` **只有 approve / reject，没有 `edit`** —— 用户不能"改两个参数再放行"，只能 reject 让模型重排。
+- ✅ **2026-11-27 已清理**：`state.mode` 恒为 `"chat"` 的假分支、`plan_model`、`approval` 三个死节点/死字段全部删除。
+  "计划"不再是"模式"，而是模型调 `save_plan` 工具（工具自带校验 + 确认卡）。图现在 = 真实可能走到的路径。
 - ⚠️ **禁止**：Plan 做成第二张图却共用 conversation 的 thread_id —— 两张 state 结构不同的图写同一 thread，channel 互相覆盖，状态错乱。
 
 ---
@@ -665,7 +665,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 > ⭐ **RAG 阶段已于 2026-11-23 收口**。阶段复盘（含三处真实浪费与可执行规则）放在 Obsidian 笔记库：
 > `E:\mjxstudy\DeepFocus项目\05_RAG评测阶段\RAG阶段复盘.md`（面试材料在同目录 `面试准备.md`）。
 >
-> ⭐ **Agent 阶段进行中（2026-11-26）**：工具 10 个 + 图 7 节点 + 聊天内人工确认已落地，
+> ⭐ **Agent 阶段进行中（2026-11-27）**：工具 10 个 + 图 5 节点（死节点已删）+ 聊天内人工确认已落地，
 > **但计划闭环只完成一半、P5 评测未开始** —— 缺口清单见 **§11.4**，那份清单比下面这些数字更该先看。
 
 | 阶段 | 状态 |
@@ -802,10 +802,12 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
   > 注：这句原本写的是"变好 0 条"，那是因为 8 条里有 4 条没标 `answer_points`、测不了。
   > 2026-11-23 补齐 11 条标注后重算，才看到那 1 条。**先确认"有没有度量"，再报"N 条没变"。**
 
-### 11.4 Agent 阶段现状与缺口（2026-11-26 逐文件核对）
+### 11.4 Agent 阶段现状与缺口（2026-11-27 更新）
 
 > 📌 **图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染）。
-> 一眼能看出：主循环是 `dispatch → chat_model ⇄ tools → after_tools`，而 `plan_model` / `approval` 是灰色的 —— 它们在图上但永不执行。
+> 现在是 **5 个节点 / 8 条边 / 2 条静态边**：`dispatch → chat_model ⇄ tools → after_tools`，到预算去 `fallback`。
+> **2026-11-27 删掉了 `plan_model` 与 `approval` 两个死节点**（前者因 `mode` 恒为 `"chat"` 从未执行，后者无任何入边）——
+> 图从此等于"真实可能走到的路径"，不再是设计稿。
 
 > 这一节是**唯一可信的"Agent 做到哪了"**。别拿 `STATUS` 或旧版设计文档的顺序当进度。
 
@@ -813,7 +815,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 | 项 | 证据 |
 |---|---|
-| 图：7 节点 / 只有 2 条静态边 / 其余全走 `Command` | `scripts/precheck/check_graph_shape.py` **16/16 passed** |
+| 图：**5 节点** / 8 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
 | 工具 10 个（检索 2 + 统计 2 + 计划 3 + 记忆 3） | `agent/tools/__init__.py::ALL_TOOLS` |
 | 工具留痕 `df_trace(kind='tool')` + 三态降级 | `services/agent/tool_trace.py`、`toolbox/base.py` |
 | 人工确认（工具层 `interrupt`，approve / reject 两态） | `agent/tools/plan.py`；`GET /pending` + `POST /resume` |
@@ -827,7 +829,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | # | 缺口 | 证据 / 影响 |
 |---|---|---|
 | 1 | **计划闭环缺 `edit` 分支** | `resume` 只认 approve / reject，`grep '"edit"' src/` 无命中。用户"改两个参数再存"只能 reject 让模型重排 —— 多一轮模型调用，还可能改别的 |
-| 2 | **`mode` 硬编码 `"chat"`，`plan_model` / `approval` / dispatch 的 plan 分支不可达** | `conversation_service.py` 里 `"mode": "chat"`；全仓无 `goto="approval"` → 图里 7 个节点有 2 个是死的 |
+| 2 | ~~`mode` 硬编码 / `plan_model` / `approval` 不可达~~ | ✅ **2026-11-27 已删干净**（`state.mode`、`revision_round`、两个节点、`conversation_service` 里的 `"mode": "chat"`）。"计划"= 工具 + 校验 + 确认卡，不是模式 |
 | 3 | **两道预算闸零测试** | `remaining_steps` / `fallback` 在 `tests/` 里 **0 处引用**：4 轮上限和 `remaining_steps<=2` 从未被验证 |
 | 4 | **记忆写工具绕过确认** | `remember_space` / `remember_global` 直接写库不 interrupt，与"改数据必须确认"策略冲突（待定） |
 | 5 | **`P5` 评测为 0** | `eval/agent/` 不存在；旧 chunk R@6 95.0% **不可比**（口径重开） |

@@ -51,23 +51,28 @@ def _chat_system(state: ChatState, ctx: AgentContext) -> str:
     )
     return f"{SYSTEM_PROMPT}\n\n{RAG_PROMPT.format(context=context)}"
 
-def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model", "plan_model"]]:
+def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model"]]:
+    """入口：校验上下文、清零本轮计数，然后去调模型。
+
+    2026-11-27 简化：原来按 `state.mode` 分流到 chat_model / plan_model，
+    但 mode 在全仓只有一处写死 "chat"，plan 分支从未执行过 → 分支和节点一起删掉
+    （"计划"是模型调 save_plan 工具 + 确认卡，不是一种模式）。
+    """
     ctx = runtime.context
     if ctx is None or ctx.toolbox is None:
         raise RuntimeError("AgentContext.toolbox 未注入：调用方漏传 context=")
-    reset = {"tool_rounds": 0, "cited_chunks": [], "revision_round": 0}
+    reset = {"tool_rounds": 0, "cited_chunks": []}
     # 引用编号也要每轮清零：上一轮的 [3] 不能和这一轮的 [3] 指向不同资料
     reset_cites = getattr(ctx.toolbox, "reset_cites", None)
     if callable(reset_cites):
         reset_cites()
-    goto = "plan_model" if state.get("mode") == "plan" else "chat_model"
-    return Command(update=reset, goto=goto)
+    return Command(update=reset, goto="chat_model")
 
 async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: str) -> Command:
     # BYOK：用户自己配了 Key 就用他的模型实例；没配才回落到服务端默认
     model = runtime.context.llm or get_chat_model()
     if runtime.context.tool_mode:
-        # 形状不变，只换工具集：现在两种模式都挂全量（写工具走确认卡 + resume）
+        # 只读 + 写工具全挂：写工具自己 interrupt 弹确认卡，不靠"不挂"来防
         model = model.bind_tools(ALL_TOOLS)
     ai = await model.ainvoke([SystemMessage(content=system), *state["messages"]])
     return Command(update={"messages": [ai]}, goto="tools" if ai.tool_calls else END)
@@ -75,16 +80,6 @@ async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: 
 
 async def chat_model(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools", "__end__"]]:
     return await _model_step(state, runtime, _chat_system(state, runtime.context))
-
-
-async def plan_model(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools", "__end__"]]:
-    # P1 先复用同一套 prompt；P3 再写 PLAN_PROMPT（排计划的规矩很多，别现在混进来）
-    return await _model_step(state, runtime, _chat_system(state, runtime.context))
-
-def approval(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["tools"]]:
-    # 确认已经落在工具层（save_plan / delete_plan 各自 interrupt）。
-    # ⚠️ 这里再拦一次 = 用户被问两遍。要上收成"全图唯一中断点"时再改这里（AGENT.md D10）。
-    return Command(goto="tools")
 
 
 def _current_turn(messages: list) -> list:
@@ -134,12 +129,11 @@ def _merge_cited(existing: list[dict], messages: list) -> list[dict]:
     return out
 
 
-def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model", "plan_model", "fallback"]]:
+def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model", "fallback"]]:
     rounds = state.get("tool_rounds", 0) + 1
     before = state.get("cited_chunks") or []
     cited = _merge_cited(before, _current_turn(state["messages"]))
     update = {"tool_rounds": rounds, "cited_chunks": cited}
-    back = "plan_model" if state.get("mode") == "plan" else "chat_model"
 
     if state["remaining_steps"] <= 2:          # 安全闸
         return Command(update=update, goto="fallback")
@@ -147,7 +141,7 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
         return Command(update=update, goto="fallback")
     if len(cited) > len(before):
         runtime.stream_writer({"type": "sources", "items": cited})   # 引用先于正文到达
-    return Command(update=update, goto=back)
+    return Command(update=update, goto="chat_model")
 
 def fallback(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["__end__"]]:
     return Command(update={"messages": [AIMessage(content=FALLBACK_TEXT)]}, goto=END)
