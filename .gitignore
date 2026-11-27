@@ -31,8 +31,3 @@ volumes/
 # 鏁版嵁闆嗘墜宸ュ浠斤紙琛ユ爣娉ㄥ墠鐣欑殑搴曪紝涓嶈繘鐗堟湰搴擄級
 *.jsonl.bak-*
 
-# 下载的 UI 设计 skill（参考用，不进仓库）
-.design-skills/
-
-# 工具产生的缓存
-data-gym-cache/

@@ -816,6 +816,8 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | 项 | 证据 |
 |---|---|
 | 图：**5 节点** / 8 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
+| **决策层 = 结构化一步**（`thought` + 动作/收工），动作合成 `tool_calls` 交给原 `ToolNode` | `agent/react/{schema,step}.py`、`nodes.py::_model_step` |
+| **过程可见**：每步推 SSE `thought`；收工时再调一次普通模型流式写正文 | `nodes.py::_emit_thought/_stream_final`；`API.md` §4.8 |
 | 工具 10 个（检索 2 + 统计 2 + 计划 3 + 记忆 3） | `agent/tools/__init__.py::ALL_TOOLS` |
 | 工具留痕 `df_trace(kind='tool')` + 三态降级 | `services/agent/tool_trace.py`、`toolbox/base.py` |
 | 人工确认（工具层 `interrupt`，approve / reject 两态） | `agent/tools/plan.py`；`GET /pending` + `POST /resume` |

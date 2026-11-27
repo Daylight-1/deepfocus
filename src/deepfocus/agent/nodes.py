@@ -72,7 +72,7 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
         reset_cites()
     return Command(update=reset, goto="chat_model")
 
-async def _stream_final(model, system: str, messages: list, outline: str) -> str:
+async def _stream_final(model, messages: list, outline: str) -> str:
     """收工时再调一次普通模型，让它把要点写成正文（token 会被 messages 模式捕获）。
 
     ⚠️ 这次调用**不要** bind_tools、**不要**结构化 —— 我们要的就是正文 text 流。
@@ -104,8 +104,7 @@ async def _model_step(state: ChatState, runtime: Runtime[AgentContext], system: 
 
         if isinstance(step, FinalStep):
             # 收工：再用一次流式调用写正文（要点锁结论，token 由 messages 模式推给前端）
-            text = await _stream_final(model, _react_system(state, runtime.context),
-                                       state["messages"], step.answer)
+            text = await _stream_final(model, state["messages"], step.answer)
             return Command(update={"messages": [AIMessage(content=text)]}, goto=END)
 
         # 动作：合成一条带 tool_calls 的 AI 消息 —— 下游（ToolNode/确认卡/引用/留痕）全不改
