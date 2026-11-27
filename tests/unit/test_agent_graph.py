@@ -12,6 +12,7 @@ import asyncio
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+import deepfocus.agent.llm as llm_module
 import deepfocus.agent.nodes as nodes
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.graph import build_graph
@@ -115,7 +116,7 @@ def setup_function() -> None:
     QUEUE.clear()
     SCHEMAS.clear()
     CHUNK["n"] = 10
-    nodes.get_chat_model = lambda: StubModel()
+    llm_module.get_chat_model = lambda: StubModel()
 
 
 async def test_cited_chunks_only_current_turn():
@@ -156,10 +157,12 @@ async def test_catalog_lists_all_tools():
     2026-11-27 起节点不再 bind_tools，模型"看到工具"的唯一途径是 `_tool_catalog()`；
     漏一个工具 = 模型永远调不到它，而且不会报错（只是"变笨"）。
     """
-    catalog = nodes._tool_catalog()
-    for t in nodes.ALL_TOOLS:
+    catalog = nodes.tool_catalog()
+    from deepfocus.agent.tools import ALL_TOOLS
+
+    for t in ALL_TOOLS:
         assert f"- {t.name}(" in catalog, f"工具 {t.name} 没进清单：\n{catalog}"
-    assert len(nodes.ALL_TOOLS) == 10, f"工具数量变了？现在 {len(nodes.ALL_TOOLS)} 个"
+    assert len(ALL_TOOLS) == 10, f"工具数量变了？现在 {len(ALL_TOOLS)} 个"
 # ---------------------------------------------------------------- session：每次调用各开一个
 async def test_each_tool_call_opens_its_own_session():
     """工具箱改成"每次调用一个 session"：并发两次 → 两个不同对象、工厂被调两次。

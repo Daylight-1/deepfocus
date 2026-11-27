@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage
 from deepfocus.agent.react.schema import FinalStep, StepEnvelope
 from langgraph.checkpoint.memory import InMemorySaver
 
-import deepfocus.agent.nodes as nodes
+import deepfocus.agent.llm as llm_module
 from deepfocus.agent.graph import build_graph
 from deepfocus.services import conversation_service as cs
 
@@ -76,7 +76,7 @@ def wired(monkeypatch):
     graph = build_graph(InMemorySaver())
     monkeypatch.setattr(cs.runtime, "graph", graph)
     monkeypatch.setattr(cs, "SessionLocal", lambda: FakeSession())
-    monkeypatch.setattr(nodes, "get_chat_model", _stub)
+    monkeypatch.setattr(llm_module, "get_chat_model", _stub)
     SCHEMAS.clear()
     CALLS["n"] = 0
     return graph

@@ -1,0 +1,64 @@
+"""决策节点：走一步（调一个工具 / 收工），把动作合成为 `tool_calls` 交给下游。"""
+
+from typing import Literal
+from uuid import uuid4
+
+from langchain_core.messages import AIMessage, SystemMessage
+from langgraph.graph import END
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+
+from deepfocus.agent import llm as llm_module
+from deepfocus.agent.context import AgentContext
+from deepfocus.agent.nodes.common import emit_thought
+from deepfocus.agent.nodes.system import chat_system, react_system
+from deepfocus.agent.react.schema import ActionStep, FinalStep
+from deepfocus.agent.react.step import next_step
+from deepfocus.agent.state import ChatState
+
+
+async def _decide(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
+    """工具模式：结构化走一步。
+
+    ⚠️ 这里**不要** bind_tools：结构化输出与工具绑定互斥。
+    """
+    model = runtime.context.llm or llm_module.get_chat_model()
+    system = react_system(state, runtime.context)
+    step = await next_step(model, system, state["messages"])
+
+    # 要在分叉之前推：最后那步"为什么可以回答了"也要让用户看见
+    emit_thought(runtime, step.thought, state.get("tool_rounds", 0) + 1)
+
+    if isinstance(step, FinalStep):
+        # 收工：只把"要点"写进 state，交给 write_answer 节点流式成文
+        return Command(update={"final_outline": step.answer}, goto="write_answer")
+
+    # 动作：合成一条带 tool_calls 的 AI 消息 —— 下游（ToolNode/确认卡/引用/留痕）全不改
+    ai = AIMessage(
+        content=step.thought,  # 让下一轮"记得自己为什么这么做"
+        tool_calls=[
+            {
+                "name": step.tool,
+                "args": step.args,
+                "id": uuid4().hex,  # 必须与随后 ToolMessage 的 tool_call_id 一致
+                "type": "tool_call",
+            }
+        ],
+    )
+    return Command(update={"messages": [ai]}, goto="tools")
+
+
+async def _legacy(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
+    """旧路径（RAG_PREPASS=1 的 A/B 对照组）：一次调用，模型自己决定要不要工具。"""
+    model = runtime.context.llm or llm_module.get_chat_model()
+    ai = await model.ainvoke([SystemMessage(content=chat_system(state, runtime.context)), *state["messages"]])
+    return Command(update={"messages": [ai]}, goto="tools" if ai.tool_calls else END)
+
+
+async def chat_model(
+    state: ChatState, runtime: Runtime[AgentContext]
+) -> Command[Literal["tools", "write_answer", "__end__"]]:
+    """决策入口：工具模式走结构化一步；旧路径保持原样。"""
+    if runtime.context.tool_mode:
+        return await _decide(state, runtime)
+    return await _legacy(state, runtime)

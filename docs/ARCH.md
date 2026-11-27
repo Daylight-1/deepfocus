@@ -116,11 +116,22 @@ E:\DeepFocus\
 │   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
 │   ├── agent\                        ⭐ 图，不懂 HTTP / DB
 │   │   ├── state.py                  ChatState（messages + mode/retrieved/tool_rounds/cited_chunks/revision_round/remaining_steps）
-│   │   ├── nodes.py                  dispatch / chat_model / after_tools / fallback
-│   │   ├── prompts.py                SYSTEM / RAG / NO_RAG / ⭐ AGENT_PROMPT
+│   │   ├── nodes\                    ⭐ 一个节点一个文件（2026-11-27 从单文件拆开）
+│   │   │   ├── dispatch.py           入口：校验 context / 清零本轮计数
+│   │   │   ├── chat_model.py         决策：结构化一步（thought + 动作/收工）
+│   │   │   ├── write_answer.py       收工写作：按要点写正文（真流式）
+│   │   │   ├── after_tools.py        记账：收引用 / 判预算（不判断答案好坏）
+│   │   │   ├── fallback.py           兜底话术
+│   │   │   ├── system.py             提示词组装（今天 / 记忆 / 工具清单）
+│   │   │   └── common.py             共用常量与小工具
+│   │   ├── prompts\                  ⭐ 纯文本资产（按用途分文件，不含逻辑）
+│   │   │   ├── chat.py               SYSTEM / RAG / NO_RAG / AGENT_PROMPT
+│   │   │   ├── react.py              REACT_SYSTEM_PROMPT
+│   │   │   ├── final.py              FINAL_SYSTEM
+│   │   │   └── retrieval.py          REWRITE / RERANK
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
-│   │   ├── graph.py                  ⭐ 编译：5 节点、只有 2 条静态边，其余全走 Command
+│   │   ├── graph.py                  ⭐ 编译：6 节点、只有 2 条静态边，其余全走 Command
 │   │   ├── runtime.py                checkpointer 生命周期
 │   │   └── tools\                    ⭐ 10 个工具的 schema 合同（本包不许 import sqlalchemy）
 │   │       ├── notes.py              search_notes / fetch_chunk_context
@@ -805,7 +816,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 ### 11.4 Agent 阶段现状与缺口（2026-11-27 更新）
 
 > 📌 **图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染）。
-> 现在是 **5 个节点 / 8 条边 / 2 条静态边**：`dispatch → chat_model ⇄ tools → after_tools`，到预算去 `fallback`。
+> 现在是 **6 个节点 / 10 条边 / 2 条静态边**：`dispatch → chat_model`，有动作时 `⇄ tools → after_tools`，收工时去 `write_answer` 写正文，到预算去 `fallback`。
 > **2026-11-27 删掉了 `plan_model` 与 `approval` 两个死节点**（前者因 `mode` 恒为 `"chat"` 从未执行，后者无任何入边）——
 > 图从此等于"真实可能走到的路径"，不再是设计稿。
 
@@ -815,9 +826,9 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 | 项 | 证据 |
 |---|---|
-| 图：**5 节点** / 8 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
+| 图：**6 节点** / 10 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
 | **决策层 = 结构化一步**（`thought` + 动作/收工），动作合成 `tool_calls` 交给原 `ToolNode` | `agent/react/{schema,step}.py`、`nodes.py::_model_step` |
-| **过程可见**：每步推 SSE `thought`；收工时再调一次普通模型流式写正文 | `nodes.py::_emit_thought/_stream_final`；`API.md` §4.8 |
+| **过程可见**：每步推 SSE `thought`；收工由 `write_answer` 节点流式写正文 | `nodes/common.py::emit_thought`、`nodes/write_answer.py`；`API.md` §4.8 |
 | 工具 10 个（检索 2 + 统计 2 + 计划 3 + 记忆 3） | `agent/tools/__init__.py::ALL_TOOLS` |
 | 工具留痕 `df_trace(kind='tool')` + 三态降级 | `services/agent/tool_trace.py`、`toolbox/base.py` |
 | 人工确认（工具层 `interrupt`，approve / reject 两态） | `agent/tools/plan.py`；`GET /pending` + `POST /resume` |

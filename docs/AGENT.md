@@ -563,7 +563,7 @@ await runtime.graph.ainvoke(state, config, context=ctx)
 > 本节按本机实装的 **langgraph 1.2.19 / langchain 1.5.2 实测重画**（16 条断言全通过，见 §5.9 末尾的 spike），
 > 是**写代码的唯一依据**；旧版形状作废，不要再按它写。
 
-### 5.1 形状：一张图、5 个节点、只有 2 条静态边
+### 5.1 形状：一张图、6 个节点、只有 2 条静态边
 
 > 📌 **想直接看图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染，不是手画）。
 >
@@ -1287,6 +1287,7 @@ ODR 的 `Configuration.from_runnable_config` 同时读环境变量和 `config["c
 
 | v0.6.1 | 2026-11-27 | **删掉两个死节点，图从 7 → 5**：`plan_model`（`state.mode` 全仓只有一处写死 `"chat"`，从未执行）与 `approval`（确认落在工具层，节点零入边）连同 `state.mode` / `revision_round` / `conversation_service` 里的 `"mode": "chat"` 一并删除。判断依据：两个开源项目（agent-service-toolkit、open_deep_research）里没有"注册了但不接线"的节点，"计划"由 `save_plan` 工具 + 确认卡承担，不需要模式。验证：`pytest` 79 passed、`check_graph_shape` 16/16、`build_graph().get_graph()` 导出 **5 节点 / 8 边 / 2 静态边**；`docs/agent-graph.png` 重画（不再有灰色死节点） |
 
+| v0.6.2 | 2026-11-27 | **收工写作独立成节点 + 节点/提示词拆包**：① 新增 `write_answer` 节点（`state.final_outline` 交接要点 → 逐 token 写正文），图 5→**6 节点 / 10 边**，「决策完还要写一次」现在读图可见；② `agent/nodes.py` → `agent/nodes/`（dispatch / chat_model / write_answer / after_tools / fallback / system / common），`agent/prompts.py` → `agent/prompts/`（chat / react / final / retrieval，纯文本）；③ 模型工厂改走 `deepfocus.agent.llm.get_chat_model()` 模块属性，测试 monkeypatch 目标随之改变；④ 修一处提示词漏拼：ReAct 路径此前只拼了 REACT_SYSTEM_PROMPT，丢了 SYSTEM_PROMPT / AGENT_PROMPT（含「通识必须标明不是笔记内容」等硬规矩）。验证：pytest 83 passed、precheck 16/16、真机闲聊 `thought → delta×N → end`、查资料 `thought → sources → thought → …` 均正常 |
 > 📌 **本表的读法**：v0.6.0 之前的行是**当时的事实记录**，里面的工具数（4 / 5 / 7 个）**故意不改**——
 > 改历史会让"什么时候变的、为什么变"断线。**现行数量以 v0.6.0 行和 §3 标题为准：10 个**；
 > **图结构以 v0.6.1 行为准：5 节点**。

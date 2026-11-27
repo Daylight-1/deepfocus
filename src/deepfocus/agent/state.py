@@ -8,6 +8,8 @@ class ChatState(MessagesState):
     # —— 本轮计数：dispatch 清零，after_tools 累加 ——
     tool_rounds: int
     cited_chunks: list[dict]
+    # —— 收工交接：chat_model 写要点，write_answer 读它写正文（2026-11-27）——
+    final_outline: str
     # —— 框架托管（只读）：防撞 recursion_limit ——
     remaining_steps: RemainingSteps
 
