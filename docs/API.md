@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.33
+# DeepFocus · 接口契约 v3.35
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -195,6 +195,7 @@
 | type | 时机 | 载荷 |
 |---|---|---|
 | `stage` | 执行中，可多次 | `stage` + `message`（中文进度） |
+| `quiz` | `{"type":"quiz","conversation_id":93,"items":[{"id":12,"stem":"…","options":["…","…","…","…"]}]}` | **v3.34 新增**：AI 出题卡片。`items` 里**没有 `answer_index`**（防泄题），作答走 `POST /questions/{id}/answer`；前端渲染成可直接点的卡片 |
 | `pending_approval` | 中断，等用户确认 | `thread_id` + `revision_round` + `question` + `draft` |
 | `approved` | 计划已生效 | `plan_id` + `plan` |
 | `ping` | 心跳 | 无 |
@@ -768,6 +769,35 @@ Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给
 
 ⭐ 级联删除该对话下的消息（`df_message.conversation_id` 外键 `ON DELETE CASCADE`）。
 ⚠️ **只删自己的**：`WHERE id = ? AND user_id = ?`（用户 id 经 `df_space` 关联），删别人的和删不存在的都返回 404。
+
+### 4.7.9 POST /conversations/{conversation_id}/quiz-followup（SSE，2026-11-28）
+
+用户答完 AI 出的题 → 让模型讲解这道题。
+
+**请求 `application/json`**
+
+```json
+{"question_id": 42, "choice": 1}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `question_id` | 题目 id（`quiz` 事件里的 `id`） |
+| `choice` | 用户选的下标 0~3（判分已由 `POST /questions/{id}/answer` 完成） |
+
+**响应**：SSE，事件表同 §4.8（`thought` / `delta` / `quiz` / `end`）。
+
+⭐ **一次回复里既有讲解、又有 1 道新题**：先推 `quiz`（新卡）再推正文 `delta`，二者挂在同一条助手消息上。
+⭐ **讲解是追加到上一条 assistant 消息**（不是新存一条）：前端追到同一个气泡、刷新后也还是同一条。
+⭐ **不产生用户消息**：`df_message` 里只多一条 assistant。
+讲解所需的"题目 / 学生选择 / 正确答案 / 参考解析"由后端作为**系统上下文**注入本轮
+（`state["quiz_feedback"]`），不写进对话历史 —— 否则用户会看到一条像提示词的"用户消息"。
+
+⚠️ 这一轮**不走决策层**：`chat_model` 检测到 `quiz_feedback` 直接进 `write_answer`，
+用专门的讲评提示词（`agent/prompts/quiz.py::QUIZ_EXPLAIN_SYSTEM`），且**不带历史消息** ——
+带历史时模型会顺着"出了题、去卡片作答"的话头继续讲，而不是讲这道题。
+
+---
 
 ### 4.8 POST /conversations/{conversation_id}/messages（SSE）
 
@@ -1694,3 +1724,5 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.31 | 2026-11-28 | 计划接入科目：`PlanOut` 返回 `subject_id`；保存时**从条目科目名自动推断**（所有条目同名才挂，混合科目留未分类）；`GET /plans` 与 `GET /plans/current` 支持 `?subject_id=` |
 | v3.32 | 2026-11-28 | **题库（AI 出题）接口**：`POST /spaces/{id}/questions/generate`（从该科目笔记出 1~10 道单选）、`GET /questions`、`POST /questions/{id}/answer`（答错自动进错题本）、`GET /mistakes`、`GET /mistakes/due`（间隔复习到点）；`df_question` / `df_mistake` 两张新表，错题带掌握度 0~3 与 `next_review_at` |
 | v3.33 | 2026-11-28 | **资料可改 + 题库删除**：`PATCH /documents/{id}`（改正文后重新切分+向量化）；`DELETE /questions/{id}`（删题，级联错题）、`DELETE /mistakes/{id}`（只移出错题本）；新增 §2.6 题库、§2.7 科目总览两节 |
+| v3.34 | 2026-11-28 | **聊天里出题**：新增工具 `create_questions(count, topic)`（工具 14→15）+ SSE `quiz` 事件；`delta` 收紧为**只推 `write_answer` 节点的正文**（此前结构化决策时模型吐的工具参数 JSON 会被当成正文，已修） |
+| v3.35 | 2026-11-28 | **答题讲解**：新增 `POST /conversations/{id}/quiz-followup`（SSE，不产生用户消息）；`quiz_feedback` 作为系统上下文注入、讲解轮跳过决策层直接写作；`delta` 增加开头 `thinking` 清洗 |

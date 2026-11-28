@@ -67,7 +67,7 @@
 |---|---|---|
 | 多智能体 / 子图编排 | 单人学习助手里，**没有一个子任务需要"独立的上下文 + 独立的决策权"**；硬上会变成"为了画图而画图"，面试一问"为什么不是一个 agent"就穿 | 出现两个角色需要**各自长上下文**且**互不信任**时（如"计划生成"与"复盘审计"要各自读几十份笔记） |
 | 长期记忆（`PostgresStore` 语义检索） | 现在跨会话要记的是**用户画像/偏好**（目标岗位、每周可投入时长、偏弱的科目），一张表 + 明确字段就够；向量记忆解决的是"模糊回忆" | 用户开始问"我上个月纠结过的那个概念"这类**模糊回忆**，且画像表答不了 |
-| MCP / 工具自动发现 | MCP 的价值是**接第三方工具生态**；本项目 14 个工具全是自己写的，没有第三方可接 | 要接日历 / Notion / GitHub 这类外部服务时 |
+| MCP / 工具自动发现 | MCP 的价值是**接第三方工具生态**；本项目 15 个工具全是自己写的，没有第三方可接 | 要接日历 / Notion / GitHub 这类外部服务时 |
 | 上传转异步 / 任务队列 | 已有 ADR-009 的结论 | 单次处理 > 60s |
 
 ### 1.3 为什么用工具 —— 以及这件事真正的分量
@@ -105,7 +105,7 @@
 > 唯一清单是 `agent/tools/__init__.py::ALL_TOOLS`（`ToolNode` 和 `bind_tools` 都读它，别处不要再手抄）。
 > 本节：§3.1~§3.4 四个只读工具、§3.5 已作废的写工具（留档）、§3.6 三个计划工具、**§3.7 三个记忆工具**。
 
-### 3.0 统一约定（14 个工具都遵守）
+### 3.0 统一约定（15 个工具都遵守）
 
 **① 命名**：`snake_case` 动词开头，模型靠名字 + description 选工具，**名字里不要出现内部术语**（`df_`、`repo`、`service`）。
 
@@ -1001,16 +1001,16 @@ state = {"messages": [HumanMessage(content=content)], "mode": "chat",
 | # | 缺口 | 证据位置（可验证） | 影响 / 下一步 |
 |---|---|---|---|
 | **A1** | 工具数：文档曾写 4 / 5 / 7，实际 **10** | `agent/tools/__init__.py:22-33`（`ALL_TOOLS` 正好 10 项）；多出的 3 个是记忆工具（§3.7，`agent/tools/memory.py`） | 本版已全文更正。`ToolNode` 和 `bind_tools` 都读这一份清单，**别处再手抄一次就会再漂一次**——这是"文档数字错误"的根因，不是笔误 |
-| **A2** | **记忆写工具不 `interrupt`**：`remember_space` / `remember_global` 直接写库 | `agent/tools/memory.py:40,57`：函数体只有 `return await runtime.context.toolbox.…`，**没有 `interrupt`**；`services/agent/toolbox/memory.py:33-42`：`async with self._session()` → `remember_memory(...)` → `db.commit()`，一气写完 | 与 §3.6「改数据必须确认」冲突：模型**单方面判定"这是结论"就落库**，用户既没看到也无法否掉。**这是待定项，不是 bug**：口径① 记忆是"低风险、可撤销、用户能查能删的笔记"→ 不拦；口径② 记忆是"模型对用户画像的单方面断言"→ 必须拦。**先定口径再动实现**；要拦的话会多一张确认卡，得跟 §5.6 的"中断点是否唯一"一起想 |
+| **A2** | **记忆写工具不 `interrupt`**：`remember_space` / `remember_global` 直接写库 | `agent/tools/memory.py:40,57`：函数体只有 `return await runtime.context.toolbox.…`，**没有 `interrupt`**；`services/agent/toolbox/memory.py:33-42`：`async with self._session()` → `remember_memory(...)` → `db.commit()`，一气写完 | 与 §3.6「改数据必须确认」冲突：模型**单方面判定"这是结论"就落库**，用户既没看到也无法否掉。**这是待定项，不是 bug**：口径① 记忆是"低风险、可撤销、用户能查能删的笔记"→ 不拦；口径② 记忆是"模型对用户画像的单方面断言"→ 必须拦。**2026-11-28 已定口径①：记忆写入不弹确认** —— 记忆是「用户能查、能改、能删」的笔记，不是对用户画像的不可逆断言；弹卡会让"记一下"变成两次交互。兜底靠记忆页可见可删。（若将来做"记忆影响回答权重"再重新评估） |
 | **A3** | `/plans/generate`、`/plans/confirm` **没有实现**，P3 改道 | `api/v1/plans.py` 只有 5 个路由：`GET ""`(31) / `GET /current`(42) / `POST ""`(56) / `PATCH /{id}`(77) / `DELETE /{id}`(90)，**没有 generate / confirm** | 11-26 决定：确认卡放聊天里，计划页不再做"AI 生成"入口（`web/src/views/PlanView.vue:4,211` 已按此写）。连带失效：§5.9 P3 的两条验收、§7.3 的 approve 事务、§10 D2 的 `plan_service.generate(...)`。**`API.md` §2 这两个契约要标"未实现 / 已改道"**，否则前端照文档写会 404 |
 | **A4** | ~~`resume` 只有 approve / reject，缺 `edit`~~ → ✅ **2026-11-28 已补** | `schemas/conversation.py::ResumeIn` 加 `edit` + `days`；`agent/tools/plan.py::_parse_decision` 三态、`_too_long` 复用校验；`resume_stream`/API 透传 `days`；前端确认卡可改分钟数 | `edit` 的语义：用户就地改条目 → **用他给的落库，不调模型重排**（省一轮调用、不改别处）。仍过校验：单项 ≤240 / 单日 ≤480 / week_start 须周一；超限 denied 且透出具体原因。单测 3 条：改后落库、超限拒绝、没带 days 拒绝 |
 | **A5** | ~~**`plan_model` 与 `approval` 都不可达**~~ | ✅ **2026-11-27 已删干净**：`graph.py` 去掉两个 `add_node`；`nodes.py` 删掉两个函数、`dispatch` 收成 `Command[Literal["chat_model"]]`、`after_tools` 收成 `Command[Literal["chat_model","fallback"]]`；`state.py` 删 `mode` / `revision_round`；`conversation_service.py` 的 `"mode": "chat"` 一并移除 | 决策走"删"而不是"接线"：`mode` 全仓只有一处写死 `"chat"`，计划能力实际由 `save_plan` 工具 + 确认卡承担。**现在图 = 5 节点 / 8 边 / 2 静态边**，面试问"哪几个节点活着"可以直接答"全部"。precheck 16/16 仍过 |
 | **A6** | **P4 的两条预算闸零测试** | `tests/` 里 `remaining_steps`、`fallback`、`MAX_TOOL_ROUNDS` **0 处引用**（`Select-String` 计数为 0） | 4 轮产品闸 + 剩余步数安全闸是"防死循环 / 防 `GraphRecursionError`"的唯一保险，**改坏了没有任何测试会红**。补法：假模型连发 5 轮 `tool_calls` → 断言停在 `FALLBACK_TEXT`；`recursion_limit` 调到极小 → 断言走 `fallback` 而不是抛异常 |
 | **A7** | **P5 评测为 0**；运维看板也没有 tool 维度 | `eval/` 下只有 `rag/`，**`eval/agent/` 目录不存在**；`/admin/metrics` 只聚合 `kind='rag'`（§11.4 的 ⚠️） | §8 的四个指标（首调 / 集合 / 参数 / 完成率）**一个数字都没有**；切到 agent 后看板会在 24h 窗口内归零。**但要排在 A4/A6 之后**：在"改不动（缺 `edit`）、保险丝没测过（预算闸零测试）"的系统上跑评测，测出来的是空转 |
-| **A8** | **多步执行 / 失败重规划没有 e2e 证据**（§1.1.1 #2、#5） | 只有 11-26 的历史实测（模型自调 `search_notes` 649ms、`sources` 先于正文），**没有** `tool_round ≥ 2` 的题、**没有**注入 `degraded` 的用例 | 当前 Docker 未起，真库 e2e 跑不了 → 只能标"未验"。这正说明本文档为什么要按"证据位置"记状态：**没验的写没验，别写成已验证** |
+| **A8** | **多步执行 / 失败重规划没有 e2e 证据**（§1.1.1 #2、#5） | ✅ **2026-11-28 已补**：`tests/unit/test_agent_multi_round.py` —— 两轮工具（`tool_rounds=2`、两轮引用都在）、第二轮能看到第一轮的 `ToolMessage`、工具返回 `degraded` 时图仍能收工（引用为空、轮次照计） | 当前 Docker 未起，真库 e2e 跑不了 → 只能标"未验"。这正说明本文档为什么要按"证据位置"记状态：**没验的写没验，别写成已验证** |
 | **A9** | 前端**不展示工具调用流水**（§6.3 的待定项） | `ChatView.vue` 只处理 `delta`/`sources`/`stage`/`pending_approval`/`title`/`end`/`error`，**无 `tool` 事件**（`reasoning` 已于 2026-11-27 删除）；`df_message` 也没有 `kind='tool'` 的写入 | 现状结论：**不做**（理由 + 触发条件见 §6.3）。列为缺口是为了把"想清楚了不做"和"忘了做"区分开 |
 | **A10** | 三个已落地、但正文没记的行为 | ① `cite`：`toolbox/base.py:134-145`（`_alloc_cites` / `reset_cites`）+ `toolbox/notes.py:76-87`（编号**写进正文开头** `[{cite}] …`）；② 系统提示注入"今天"：`nodes.py:27-34`；③ 默认链路 `RAG_PREPASS=0`：会话 `.env`，而**代码默认值仍是 `True`**（`core/config.py:76`） | 三条都动契约：① 前端按 `cite` **精确匹配**引用（不再靠顺序猜），跨轮编号由 `dispatch` 调 `reset_cites()` 归零；② 模型没时钟，不注入就会编日期（曾编出"8-26"）；③ 代码默认值**故意没改**，新部署仍走旧预取路径当安全回退 |
-| **A11** | §9 要求的"schema 里搜不到 `user_id`"回归单测**不存在** | `tests/` 里 `tool_call_schema` / `args_schema` **0 处引用** | 安全红线目前只靠"评审时眼睛看"。一行就能补：遍历 `ALL_TOOLS` 断言 `"user_id" not in t.tool_call_schema["properties"]`，一次覆盖 10 个工具 |
+| **A11** | §9 要求的"schema 里搜不到 `user_id`"回归单测**不存在** | ✅ **2026-11-28 已补**：`tests/unit/test_tool_schema_safety.py` —— 遍历 `ALL_TOOLS` 断言 `user_id`/`space_id`/`thread_id`/`conversation_id` 都不在参数里，并校验每个工具都有 description、`ToolName` 覆盖全部工具 | 安全红线目前只靠"评审时眼睛看"。一行就能补：遍历 `ALL_TOOLS` 断言 `"user_id" not in t.tool_call_schema["properties"]`，一次覆盖 10 个工具 |
 | **A12** | §5.3 骨架与实现有三处差（`READ_TOOLS` / `WRITE_TOOLS` 已删、`approval` 只 `goto="tools"`） | 见 §5.3 代码块后的 ⚠️；代码：`nodes.py:16,73,84-87` | 骨架仍可用于理解形状，但**照抄会写出两个不存在的常量和一条不存在的入边**；已在 §5.3 就地标注，不重写代码块（改代码块等于毁掉"当时的设计"） |
 
 **一句话总结**：设计与实现的大方向一致（一张图、两层服务、确认落工具层、`sources` 先于正文），
@@ -1294,6 +1294,7 @@ ODR 的 `Configuration.from_runnable_config` 同时读环境变量和 `config["c
 | v0.6.2 | 2026-11-27 | **收工写作独立成节点 + 节点/提示词拆包**：① 新增 `write_answer` 节点（`state.final_outline` 交接要点 → 逐 token 写正文），图 5→**6 节点 / 10 边**，「决策完还要写一次」现在读图可见；② `agent/nodes.py` → `agent/nodes/`（dispatch / chat_model / write_answer / after_tools / fallback / system / common），`agent/prompts.py` → `agent/prompts/`（chat / react / final / retrieval，纯文本）；③ 模型工厂改走 `deepfocus.agent.llm.get_chat_model()` 模块属性，测试 monkeypatch 目标随之改变；④ 修一处提示词漏拼：ReAct 路径此前只拼了 REACT_SYSTEM_PROMPT，丢了 SYSTEM_PROMPT / AGENT_PROMPT（含「通识必须标明不是笔记内容」等硬规矩）。验证：pytest 83 passed、precheck 16/16、真机闲聊 `thought → delta×N → end`、查资料 `thought → sources → thought → …` 均正常 |
 | v0.6.3 | 2026-11-28 | **笔记 CRUD 工具**：新增 `list_notes` / `read_note` / `write_note` / `delete_note`（工具 10→**14**）。写/删走 interrupt 确认卡，只读不打扰；写入复用 `document_service.create_note`（切分+向量化），写完立刻可被检索。同修一个真 bug：`react/schema.py` 的 `ToolName` 是**手写的 10 个名字**，新工具不在 Literal 里，模型只能从旧 10 个里选（表现成“我没有写笔记的工具”）——改为从 `ALL_TOOLS` 动态生成 |
 | v0.6.4 | 2026-11-28 | **题库提示词归位 + 科目/题库模块落地**：① `QUIZ_SYSTEM` / `QUIZ_USER` 从 `question_service.py` 移到 `agent/prompts/quiz.py`，并写死约定「所有提示词都放 `agent/prompts/`」；② 题库：`df_question` / `df_mistake` + AI 出题（抽科目 12 段笔记 → 结构化输出）+ 判分 + 间隔复习 `1/3/7/14/30/60` 天；③ 科目升为主组织维度（4 张表加 `subject_id`，三页侧栏按科目分组）。验证：pytest 96 passed + 1 xfailed、vite build 通过、真机出题/判分/结算/删题/改笔记全通 |
+| v0.6.5 | 2026-11-28 | **聊天里出题 + 答后讲解**：① 工具 14→15（`create_questions(count, topic)`），`after_tools` 推 SSE `quiz`（不含答案）；② 答题讲解走 `POST /conversations/{id}/quiz-followup`，`state.quiz_feedback` 注入、**跳过决策层直接 write_answer**、讲解轮不带历史；③ `dispatch` 不再清 `quiz_feedback`（否则讲解退化成又出题），普通聊天轮由 service 显式传空；④ 讲解轮**一次回复**内先出 1 道同知识点新题（`quiz` 事件）再写讲解正文；⑤ 流式开头 `thinking` 清洗；`after_tools` 只看最近一批工具结果（否则会把上一轮的卡片再推一次）。验证：真机出题→作答→「讲解 + 新卡」**同一条消息**（讲解追加到上一条 assistant、刷新后仍是同一条）；讲解轮出过题就直奔 `write_answer`，不会连续出题 |
 > 📌 **本表的读法**：v0.6.0 之前的行是**当时的事实记录**，里面的工具数（4 / 5 / 7 个）**故意不改**——
 > 改历史会让"什么时候变的、为什么变"断线。**现行数量以 v0.6.0 行和 §3 标题为准：10 个**；
 > **图结构以 v0.6.1 行为准：5 节点**。
