@@ -176,6 +176,10 @@ export async function openConversation(spaceId, convId) {
       when: timeOf(m.created_at),
       interrupted: !!m.interrupted,
       sources: m.sources || undefined,
+      // 出题卡片 / 讲解（2026-11-28）：刷新后靠 meta 恢复，否则"出题记录又没了"
+      quiz: (m.meta && m.meta.quiz) || undefined,
+      answers: (m.meta && m.meta.answers) || undefined,
+      explain: (m.meta && m.meta.explain) || undefined,
     }));
 
     // 刷新/切走再回来：中断还在，但消息列表里没有卡片（中断时没产出正文）。

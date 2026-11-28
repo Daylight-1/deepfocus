@@ -17,6 +17,7 @@ import { convApi, docsApi, modelsApi, settingsApi, subjectsApi } from '../api';
 import { renderChatMarkdown, renderMarkdown } from '../lib/markdown';
 import Modal from '../components/Modal.vue';
 import Icon from '../components/Icon.vue';
+import QuizCard from '../components/QuizCard.vue';
 
 const input = ref('');
 const scrollEl = ref(null);
@@ -412,6 +413,10 @@ function applyEvent(ev, m) {
     // 召回的资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
     m.sources = ev.items;
     scheduleRender();
+  } else if (ev.type === 'quiz') {
+    // AI 出题：聊天里直接渲染作答卡片（事件里没有答案）
+    m.quiz = ev.items;
+    scheduleRender();
   } else if (ev.type === 'stage') {
     m.notice = ev.message;
   } else if (ev.type === 'pending_approval') {
@@ -430,8 +435,46 @@ function applyEvent(ev, m) {
   }
 }
 
+/* 一轮卡片**全部答完** → 讲解一次，追加到卡片所在的那条消息。
+   用户要的是"问完一轮、答完一轮、再讲一轮"，不是答一题讲一题。 */
+async function onQuizCompleted(mi, ev) {
+  const conv = activeConv.value;
+  const m = app.messages[mi];
+  if (!conv || !m || app.sending || !ev?.answers?.length) return;
+
+  app.sending = true;
+  abortCtl = new AbortController();
+  m.explaining = true;
+
+  try {
+    await convApi.quizFollowup(conv.id, ev.answers, {
+      signal: abortCtl.signal,
+      onEvent(evt) {
+        if (evt.type === 'delta') {
+          m.explain = (m.explain || '') + (evt.text || '');
+        } else if (evt.type === 'sources') {
+          m.sources = evt.items;
+        }
+      },
+    });
+  } catch (e) {
+    m.explain = `请求失败：${e.message}`;
+  } finally {
+    m.explaining = false;
+    app.sending = false;
+    abortCtl = null;
+  }
+}
+
 async function send() {
   const text = input.value.trim();
+  if (!text || app.sending) return;
+  input.value = '';
+  resetInputHeight();
+  await sendText(text);
+}
+
+async function sendText(text, opts = {}) {
   if (!text || app.sending) return;
 
   let conv = activeConv.value;
@@ -440,12 +483,10 @@ async function send() {
     if (!conv) return;
   }
 
-  input.value = '';
-  resetInputHeight();
   app.sending = true;
 
-  // 本地先显示用户消息（服务端也会存一份）
-  app.messages.push({ role: 'user', content: text, when: nowHHMM() });
+  // 本地先显示用户消息（服务端也会存一份）；答题反馈这条标成 note，渲染成灰色小字
+  app.messages.push({ role: 'user', content: text, when: nowHHMM(), quizNote: !!opts.fromQuiz });
   // 占位的助手消息：逐段填充
   app.messages.push({ role: 'assistant', content: '', when: nowHHMM(), streaming: true });
   const aiIndex = app.messages.length - 1;
@@ -727,6 +768,10 @@ function onKeydown(e) {
                       }}</span>
                     </div>
                     <div v-else class="md-in" v-html="bodyHtml(m)"></div>
+                    <!-- AI 出题：卡片只拿题干+选项，答案在作答后才回来 -->
+                    <QuizCard v-if="m.quiz" :items="m.quiz" :answers="m.answers" @completed="onQuizCompleted(i, $event)" />
+                    <div v-if="m.explain" class="md-in quiz-explain" v-html="renderMarkdown(m.explain)"></div>
+                    <div v-else-if="m.explaining" class="quiz-explain loading">正在讲解…</div>
                     </div>
                     <!-- 确认卡：模型要写库（存/删计划）时停在这里，等用户点头 -->
                     <div v-if="m.approval" class="approve-card">
@@ -1114,4 +1159,19 @@ html[data-scene="dark"] .thoughts {
 }
 .sb-gadd:hover{border-color:var(--surface-card-border);color:var(--text-heading)}
 .sb-none{padding:.15rem .4rem .3rem 1.4rem;font-size:.7rem}
+
+/* 答题反馈：不占用户气泡，渲染成一条灰色小字 */
+.turn.turn-note .bubble,
+.turn.turn-note .turn-hd { display: none; }
+.turn.turn-note::after {
+  content: '已提交答案，正在讲解…';
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  padding: 2px 0 6px 2px;
+}
+
+/* 同一条消息里的"讲解正文"：和卡片留一点间距 */
+.quiz-explain { margin-top: 12px; }
+.quiz-explain.loading { font-size: 12px; color: var(--ink-3); }
 </style>

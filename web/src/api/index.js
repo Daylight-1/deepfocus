@@ -37,6 +37,14 @@ export const convApi = {
     streamSSE(`/conversations/${convId}/messages`, { content }, { onEvent, signal }),
   /* 这个会话有没有等着人点头的中断（刷新后靠它把确认卡捞回来） */
   pending: (convId) => request(`/conversations/${convId}/pending`),
+  /* 答完卡片后的讲解：不产生用户消息，模型拿到的是系统级作答上下文 */
+  // 一轮卡片全部答完才调（后端一次讲评所有题）
+  quizFollowup: (convId, answers, { onEvent, signal } = {}) =>
+    streamSSE(
+      `/conversations/${convId}/quiz-followup`,
+      { answers },
+      { onEvent, signal },
+    ),
   /* 确认卡：approve = 按这版存；reject = 不要这版（message 是给模型的理由，它会据此重排）。
    * 也是 SSE —— 确认之后模型还要说一句话，流式推回来。 */
   resume: (convId, decision, message, { onEvent, signal, days } = {}) =>
