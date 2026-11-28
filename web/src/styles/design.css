@@ -512,7 +512,7 @@ html[data-scene="dark"] .mem-empty { background: rgba(255, 255, 255, 0.04); }
 .cx-card { border-radius: var(--r-lg); }
 
 /* 对话左侧列表：一张小玻璃卡 */
-.space-rail { width: 226px; flex: none; }
+.space-rail { width: 260px; flex: none; }
 .space-side {
   display: flex; flex-direction: column; gap: 10px;
   height: 100%; padding: 12px;

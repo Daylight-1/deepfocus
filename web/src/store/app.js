@@ -122,15 +122,17 @@ export async function removeSpace(id) {
 
 /* ── 对话 ── */
 
-export async function loadConversations(spaceId) {
+export async function loadConversations(spaceId, { silent = false } = {}) {
+  /* silent：发完消息顺手刷新列表时用。
+     ⚠️ 不能切骨架屏 —— 列表会被整块替换掉，界面"闪一下"（2026-11-29 用户反馈）。 */
   try {
-    app.loadingConvs = true;
+    if (!silent) app.loadingConvs = true;
     const list = await convApi.list(spaceId);
     app.convsBySpace[spaceId] = list;
   } catch (e) {
     setError(e);
   } finally {
-    app.loadingConvs = false;
+    if (!silent) app.loadingConvs = false;
   }
 }
 

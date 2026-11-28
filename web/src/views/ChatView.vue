@@ -21,7 +21,25 @@ import QuizCard from '../components/QuizCard.vue';
 
 const input = ref('');
 const scrollEl = ref(null);
-const railOpen = ref(true);        // 右侧上下文栏（抽屉）
+const atBottom = ref(true);        // 是否贴底（决定"回到底部"按钮是否出现）
+const outlineHover = ref(false);   // 大纲浮层是否展开（hover 细条触发）
+const outlineActive = ref(0);      // 当前**读到**的轮次（随滚动变化；初值在 turns 算出后指向最后一条）
+const outlineHoverIdx = ref(-1);   // 鼠标悬停的轮次（只影响浮层高亮）
+const compact = ref(false);        // 窄屏：大纲细条直接隐藏
+let outlineTimer = null;
+
+function showOutline() {
+  clearTimeout(outlineTimer);
+  outlineHover.value = true;
+}
+
+function scheduleOutlineHide() {
+  clearTimeout(outlineTimer);
+  outlineTimer = setTimeout(() => {
+    outlineHover.value = false;
+  }, 240);   // 240ms 宽限：鼠标从细条移到浮层不会闪断
+}
+const railOpen = ref(true);        // 右侧上下文栏（抽屉）：默认展开
 const spaceMenuOpen = ref(false);  // 输入框下方的空间下拉
 const sideOpen = ref(false);       // 窄屏时侧栏抽屉
 const spaceModal = ref(false);     // 新建空间弹窗
@@ -159,8 +177,10 @@ onMounted(async () => {
   await loadSpaces();
   await Promise.all([loadLlmCfg(), loadSpaceDocs(), loadSubjectOverview()]);
   document.addEventListener('click', onDocClick);
+  watchChatWidth();   // 窄屏时把大纲细条藏起来
   // 从别的页面切回聊天页时组件会重新挂载，滚动位置归零 —— 恢复到最后一条
   if (app.messages.length) await scrollToBottom();
+  updateOutlineByScroll();
 });
 
 onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
@@ -245,6 +265,92 @@ async function confirmNewSpace(name) {
   spaceModal.value = false;
   const space = await createSpace(name);
   if (space) await openSpace(space.id);
+}
+
+/* 大纲预览用：把 markdown 压成一行可读文字（去掉 ** ` # 代码块 链接语法） */
+const previewCache = new WeakMap();   // message → { raw, text }
+
+function plainTextOf(msg) {
+  const raw = msg?.content || '';
+  const hit = previewCache.get(msg);
+  if (hit && hit.raw === raw) return hit.text;
+  const text = plainText(raw);
+  previewCache.set(msg, { raw, text });
+  return text;
+}
+
+function plainText(md) {
+  return (md || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^\s{0,3}#{1,6}\s*/gm, '')          // 行首标题 #
+    .replace(/^\s{0,3}[-*+]\s+/gm, '')           // 行首列表符号
+    .replace(/^\s{0,3}>\s?/gm, '')               // 引用
+    .replace(/#{1,6}\s+/g, '')                   // 行内残留的 ##
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')          // 粗体
+    .replace(/(\*|_)(.+?)\1/g, '$2')              // 斜体
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/* 右侧"对话大纲"：一轮 = 一条用户消息（含它后面的助手回答）
+   用户 2026-11-29 要求：侧边能看到"问过什么"，点一下能跳过去。 */
+const turns = computed(() => {
+  const list = [];
+  (app.messages || []).forEach((m, i) => {
+    if (m.role !== 'user') return;
+    const answer = app.messages[i + 1];
+    const answerText = answer && answer.role === 'assistant' ? plainTextOf(answer) : '';
+    list.push({
+      index: i,
+      text: plainTextOf(m).slice(0, 80),
+      answer: answerText.slice(0, 90),
+      meta:
+        (answerText ? `${answerText.length} 字` : '待回答') +
+        (answer && answer.quiz ? ` · ${answer.quiz.length} 题` : ''),
+    });
+  });
+  return list;
+});
+
+function jumpToBottom() {
+  const el = scrollEl.value;
+  if (!el) return;
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+}
+
+/* 浮层纵向位置：直接量那根细条的屏幕坐标，换算成 .chat-shell 内的像素 */
+const outlinePopTopPx = ref(null);
+
+function onBarHover(k, ev) {
+  outlineHoverIdx.value = k;
+  showOutline();
+  const bar = ev?.currentTarget || ev?.target;
+  const shell = bar?.closest('.chat-shell');
+  if (!bar || !shell) return;
+  const br = bar.getBoundingClientRect();
+  const sr = shell.getBoundingClientRect();
+  outlinePopTopPx.value = Math.round(br.top - sr.top + br.height / 2);
+}
+
+const outlinePopTop = computed(() =>
+  outlinePopTopPx.value != null
+    ? `${outlinePopTopPx.value}px`
+    : '50%',
+);
+
+function jumpToTurn(index) {
+  const el = scrollEl.value?.querySelector(`[data-turn="${index}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 900);
+  // 跳转后立即把"当前轮次"指过去（不等 scroll 事件）
+  const k = turns.value.findIndex((x) => x.index === index);
+  if (k >= 0) outlineActive.value = k;
 }
 
 function nearBottom(threshold = 80) {
@@ -394,8 +500,51 @@ function cleanSnippet(item) {
 }
 
 // 滚动时浮层会飘在错位置，直接收起
+/* 窄屏（聊天列 < 760px）隐藏大纲细条：用户不会只有一个尺寸 */
+function watchChatWidth() {
+  // ⚠️ 用 `.chat-col` 的**边框盒**宽度（不是 contentRect）：
+  // 右栏占位是 padding，contentRect 会把它扣掉 → 宽屏也被误判成"窄"。
+  const el = document.querySelector('.chat-col');
+  if (!el || typeof ResizeObserver === 'undefined') return;
+  const read = () => {
+    compact.value = el.getBoundingClientRect().width < 420;
+  };
+  const ro = new ResizeObserver(read);
+  ro.observe(el);
+  read();
+  onBeforeUnmount(() => ro.disconnect());
+}
+
+/* scroll-spy：滚动时判断"现在读到第几轮"，右侧细条跟着高亮 */
+let spyTimer = null;
+
+function updateOutlineByScroll() {
+  const el = scrollEl.value;
+  if (!el || !turns.value.length) return;
+  // 滚到底 = 正在读最后一轮（否则最后一轮永远高亮不到）
+  if (nearBottom()) {
+    outlineActive.value = turns.value.length - 1;
+    return;
+  }
+  const top = el.getBoundingClientRect().top + 80;   // 视口上方 80px 作为判定线
+  let current = 0;
+  for (let k = 0; k < turns.value.length; k++) {
+    const node = el.querySelector(`[data-turn="${turns.value[k].index}"]`);
+    if (!node) continue;
+    if (node.getBoundingClientRect().top <= top) current = k;
+    else break;
+  }
+  if (current !== outlineActive.value) outlineActive.value = current;
+}
+
 function onChatScroll() {
   if (citePop.value) citePop.value = null;
+  atBottom.value = nearBottom();
+  if (spyTimer) return;
+  spyTimer = setTimeout(() => {
+    spyTimer = null;
+    updateOutlineByScroll();
+  }, 120);
 }
 
 /* 事件 → 消息对象的唯一入口：send 和 resume 共用（两条流式通道的契约完全一样） */
@@ -522,7 +671,7 @@ async function sendText(text, opts = {}) {
     app.messages[aiIndex].streaming = false;
     app.sending = false;
     abortCtl = null;
-    loadConversations(app.openSpaceId); // 标题可能变了
+    loadConversations(app.openSpaceId, { silent: true }); // 静默刷新标题，不闪骨架屏
   }
 }
 
@@ -561,7 +710,7 @@ async function approveCard(mi, decision, message, days = null) {
     app.messages[aiIndex].streaming = false;
     app.sending = false;
     abortCtl = null;
-    loadConversations(app.openSpaceId);
+    loadConversations(app.openSpaceId, { silent: true });
     loadPlanHint();
   }
 }
@@ -746,6 +895,7 @@ function onKeydown(e) {
                   <div
                     v-for="(m, i) in app.messages"
                     :key="i"
+                    :data-turn="i"
                     class="turn"
                     :class="{ me: m.role === 'user' }"
                   >
@@ -895,6 +1045,51 @@ function onKeydown(e) {
                         </div>
                       </div>
               </div>
+
+              <!-- 回到底部（往下滚读过历史时出现） -->
+              <button v-if="!atBottom" class="to-bottom" title="回到最新" @click="jumpToBottom">
+                <Icon name="chevronDown" :size="16" />
+              </button>
+
+              <!-- 对话大纲：右侧常驻细条 + 悬停预览（纯覆盖层，不动正文布局）
+                   参考 dsh-conversation-outline / dsh-conversation-toc：一根横条 = 一轮 -->
+              <div
+                v-if="turns.length > 1 && !compact"
+                class="ol-rail"
+                @mouseenter="showOutline"
+                @mouseleave="scheduleOutlineHide"
+              >
+                <button
+                  v-for="(tn, k) in turns.slice(0, 60)"
+                  :key="tn.index"
+                  class="ol-bar"
+                  :class="{ on: outlineActive === k, hover: outlineHoverIdx === k }"
+                  :aria-label="`第 ${k + 1} 轮：${tn.text}`"
+                  @click="jumpToTurn(tn.index)"
+                  @focus="onBarHover(k, $event)"
+                  @mouseenter="onBarHover(k, $event)"
+                ></button>
+                <span v-if="turns.length > 60" class="ol-more">+{{ turns.length - 60 }}</span>
+
+              </div>
+
+              <!-- 悬停浮层：只展示鼠标指向的那一轮（问题加粗 + 回答灰色摘要） -->
+              <transition name="olfade">
+                <div
+                  v-if="outlineHover && turns[outlineHoverIdx >= 0 ? outlineHoverIdx : outlineActive]"
+                  class="ol-pop"
+                  :style="{ top: outlinePopTop }"
+                  @mouseenter="showOutline"
+                  @mouseleave="scheduleOutlineHide"
+                >
+                  <div class="ol-q">
+                    {{ (turns[outlineHoverIdx >= 0 ? outlineHoverIdx : outlineActive] || {}).text || '（空提问）' }}
+                  </div>
+                  <div class="ol-a">
+                    {{ (turns[outlineHoverIdx >= 0 ? outlineHoverIdx : outlineActive] || {}).answer || '尚未回答' }}
+                  </div>
+                </div>
+              </transition>
             </template>
           </div>
         </div>
@@ -1190,4 +1385,68 @@ html[data-scene="dark"] .thoughts {
 /* 同一条消息里的"讲解正文"：和卡片留一点间距 */
 .quiz-explain { margin-top: 12px; }
 .quiz-explain.loading { font-size: 12px; color: var(--ink-3); }
+
+/* 回到底部：贴在聊天区右下角，避开输入框 */
+.to-bottom {
+  position: absolute; right: 18px; bottom: 96px; z-index: 6;
+  width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer;
+  border: 1px solid var(--surface-card-border); background: var(--surface-card);
+  color: var(--ink-2); box-shadow: 0 6px 18px rgba(20, 22, 26, 0.12);
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.to-bottom:hover { transform: translateY(-1px); background: var(--surface-2); }
+
+/* 对话大纲：右侧细条（minimap）+ 悬停浮层
+   参考 dsh-conversation-outline：细条常驻、浮层是纯覆盖层，正文布局不动 */
+.ol-rail {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%); z-index: 8;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 3px;
+  padding: 6px 0; max-height: 62vh; overflow: hidden;
+}
+.ol-bar {
+  width: 12px; height: 3px; padding: 0; border: none; border-radius: 2px;
+  background: rgba(20, 22, 26, 0.18); cursor: pointer;
+  transition: width .12s ease, background .12s ease;
+}
+.ol-bar.on { width: 22px; background: var(--primary); }        /* 当前读到的那一轮 */
+.ol-bar.hover { width: 22px; background: var(--primary); }      /* 鼠标扫到的那一轮：和当前一样长、一样亮 */
+.ol-bar:hover { background: var(--primary); }
+.ol-more { font-size: 10px; color: var(--ink-3); }
+
+/* 单轮浮层：问题加粗 + 回答灰色摘要（对齐用户给的参考图） */
+.ol-pop {
+  position: absolute; right: 34px; z-index: 9;
+  transform: translateY(-50%);
+  width: 360px; max-width: calc(100% - 56px);
+  padding: 12px 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--surface-card-border);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(20, 22, 26, 0.12);
+}
+.ol-pop .ol-q {
+  font-size: 13px; line-height: 1.45; font-weight: 600;
+  color: var(--text-heading);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ol-pop .ol-a {
+  margin-top: 6px;
+  font-size: 12px; line-height: 1.5;
+  color: var(--ink-3);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.olfade-enter-active, .olfade-leave-active { transition: opacity .14s ease; }
+.olfade-enter-from, .olfade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .ol-bar, .ol-pop, .olfade-enter-active, .olfade-leave-active { transition: none; }
+}
+
+/* 跳转后闪一下，告诉用户"到这儿了" */
+.turn.flash { animation: turnFlash 0.9s ease; }
+@keyframes turnFlash {
+  0% { background: rgba(124, 108, 240, 0.12); }
+  100% { background: transparent; }
+}
 </style>
