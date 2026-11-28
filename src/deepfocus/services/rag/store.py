@@ -23,6 +23,7 @@ async def ingest_document(
     vectors: list[list[float]],
     origin_filename: str | None = None,
     raw_text: str | None = None,
+    subject_id: int | None = None,
 ) -> int:
     """原子替换一篇文档的 chunks 和文档行，返回写入条数。
 
@@ -98,6 +99,7 @@ async def ingest_document(
             else None
         ),
         raw_text=raw_text,
+        subject_id=subject_id,
     )
 
     return len(rows)

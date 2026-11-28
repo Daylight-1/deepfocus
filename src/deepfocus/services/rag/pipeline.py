@@ -21,6 +21,7 @@ async def ingest_text(
     source_name: str,
     text: str,
     origin_filename: str | None = None,
+    subject_id: int | None = None,
 ) -> tuple[Document, int]:
     """一篇文本 → 切分、向量化、入库。上传和离线灌库共用这一条链。
 
@@ -40,6 +41,7 @@ async def ingest_text(
         vectors,
         origin_filename=origin_filename,
         raw_text=text,
+        subject_id=subject_id,
     )
     doc = await document_repo.get_by_source(db, user_id, space_id, source_name)
     if doc is None:

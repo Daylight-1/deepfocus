@@ -5,18 +5,17 @@ from deepfocus.models import Space
 from deepfocus.models.conversation import Conversation
 
 
-async def list_by_space(db:AsyncSession,space_id):
-    """根据空间id获取对话"""
-    result = await db.execute(
-        select(Conversation)
-        .where(Conversation.space_id == space_id)
-        .order_by(Conversation.created_at.desc())
-    )
+async def list_by_space(db: AsyncSession, space_id: int, subject_id: int | None = None):
+    """根据空间 id 获取对话；`subject_id` 给了就按科目过滤（None = 全部）。"""
+    stmt = select(Conversation).where(Conversation.space_id == space_id)
+    if subject_id is not None:
+        stmt = stmt.where(Conversation.subject_id == subject_id)
+    result = await db.execute(stmt.order_by(Conversation.created_at.desc()))
     return result.scalars().all()
 
-async def create(db:AsyncSession,space_id,title):
-    """创建对话"""
-    conversation = Conversation(space_id=space_id, title=title)
+async def create(db: AsyncSession, space_id: int, title: str, subject_id: int | None = None):
+    """创建对话；`subject_id` 为空 = 未分类。"""
+    conversation = Conversation(space_id=space_id, title=title, subject_id=subject_id)
     db.add(conversation)
     await db.flush()
     return conversation

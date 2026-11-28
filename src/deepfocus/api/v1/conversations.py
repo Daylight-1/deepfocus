@@ -8,7 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.core.db import get_db
 from deepfocus.deps import ensure_conversation_owner, get_current_user_id, prepare_chat
-from deepfocus.schemas.conversation import MessageCreate, MessageOut, ResumeIn
+from deepfocus.schemas.conversation import (
+    ConversationOut,
+    ConversationUpdate,
+    MessageCreate,
+    MessageOut,
+    ResumeIn,
+)
+from deepfocus.core.exceptions import SubjectNotFound
+from deepfocus.repositories import subject_repo
 from deepfocus.services import conversation_service
 
 router=APIRouter()
@@ -122,7 +130,7 @@ async def resume(
     sources_payload = None
     try:
         async for kind, data in conversation_service.resume_stream(
-            conversation_id, user_id, payload.decision, payload.message or ""
+            conversation_id, user_id, payload.decision, payload.message or "", payload.days
         ):
             if kind == "sources":
                 sources_payload = _map_sources(data)
@@ -155,6 +163,26 @@ async def resume(
                         conversation_id, full, False, sources_payload
                     )
                 )
+
+
+@router.patch("/{conversation_id}", response_model=ConversationOut)
+async def move_conversation(
+    conversation_id: int,
+    payload: ConversationUpdate,
+    conversation=Depends(ensure_conversation_owner),
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """把对话挪到另一个科目（`subject_id: null` = 未分类）。
+
+    为什么要这个接口：建错科目后只能删了重建，对话历史会丢 —— 用户实际踩到过。
+    """
+    if payload.subject_id is not None:
+        subject = await subject_repo.get_by_id(db, user_id, payload.subject_id)
+        if subject is None or subject.space_id != conversation.space_id:
+            raise SubjectNotFound(f"科目 {payload.subject_id} 不在这个空间里")
+    await conversation_service.move_conversation(db, conversation, payload.subject_id)
+    return conversation
 
 
 @router.delete("/{conversation_id}",status_code=204)

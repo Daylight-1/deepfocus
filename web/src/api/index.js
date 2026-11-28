@@ -23,9 +23,13 @@ export const spacesApi = {
 };
 
 export const convApi = {
-  list: (spaceId) => request(`/spaces/${spaceId}/conversations`),
-  create: (spaceId, title) =>
-    request(`/spaces/${spaceId}/conversations`, { method: 'POST', body: title ? { title } : {} }),
+  list: (spaceId, subjectId) =>
+    request(`/spaces/${spaceId}/conversations${subjectId ? `?subject_id=${subjectId}` : ''}`),
+  create: (spaceId, title, subjectId) =>
+    request(`/spaces/${spaceId}/conversations`, {
+      method: 'POST',
+      body: { title: title || null, subject_id: subjectId ?? null },
+    }),
   messages: (convId) => request(`/conversations/${convId}/messages`),
   remove: (convId) => request(`/conversations/${convId}`, { method: 'DELETE' }),
   /* 发消息走 SSE：onEvent 收到 title / sources / delta / stage / pending_approval / ping / error / end */
@@ -35,8 +39,31 @@ export const convApi = {
   pending: (convId) => request(`/conversations/${convId}/pending`),
   /* 确认卡：approve = 按这版存；reject = 不要这版（message 是给模型的理由，它会据此重排）。
    * 也是 SSE —— 确认之后模型还要说一句话，流式推回来。 */
-  resume: (convId, decision, message, { onEvent, signal } = {}) =>
-    streamSSE(`/conversations/${convId}/resume`, { decision, message: message || null }, { onEvent, signal }),
+  resume: (convId, decision, message, { onEvent, signal, days } = {}) =>
+    streamSSE(
+      `/conversations/${convId}/resume`,
+      { decision, message: message || null, days: days || null },
+      { onEvent, signal },
+    ),
+};
+
+export const questionsApi = {
+  generate: (spaceId, subjectId, count) =>
+    request(`/spaces/${spaceId}/questions/generate`, {
+      method: 'POST',
+      body: { subject_id: subjectId ?? null, count },
+    }),
+  list: (spaceId, subjectId) =>
+    request(`/questions?space_id=${spaceId}${subjectId ? `&subject_id=${subjectId}` : ''}`),
+  answer: (questionId, choice) =>
+    request(`/questions/${questionId}/answer`, { method: 'POST', body: { choice } }),
+  remove: (questionId) => request(`/questions/${questionId}`, { method: 'DELETE' }),
+  mistakes: (spaceId, subjectId) =>
+    request(`/mistakes?space_id=${spaceId}${subjectId ? `&subject_id=${subjectId}` : ''}`),
+  removeMistake: (mistakeId) => request(`/mistakes/${mistakeId}`, { method: 'DELETE' }),
+  due: (spaceId, subjectId) =>
+    request(`/mistakes/due?space_id=${spaceId}${subjectId ? `&subject_id=${subjectId}` : ''}`),
+  subjects: (spaceId) => request(`/spaces/${spaceId}/subjects/overview`),
 };
 
 export const checkinsApi = {
@@ -52,14 +79,23 @@ export const docsApi = {
   list: (spaceId) => request(spaceId ? `/spaces/${spaceId}/documents` : '/documents'),
   detail: (id) => request(`/documents/${id}`),
   remove: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
-  upload: (file, spaceId) => {
+  update: (id, content) =>
+    request(`/documents/${id}`, { method: 'PATCH', body: { content } }),
+  upload: (file, spaceId, subjectId) => {
     const fd = new FormData();
     fd.append('file', file);
-    return request(spaceId ? `/spaces/${spaceId}/documents` : '/documents', { method: 'POST', body: fd });
+    const qs = subjectId ? `?subject_id=${subjectId}` : '';
+    return request(
+      spaceId ? `/spaces/${spaceId}/documents${qs}` : `/documents${qs}`,
+      { method: 'POST', body: fd },
+    );
   },
   /* 手写笔记：标题 + markdown → 同一套切分/向量化入资料库（同标题=覆盖） */
-  createNote: (spaceId, title, content) =>
-    request(`/spaces/${spaceId}/notes`, { method: 'POST', body: { title, content } }),
+  createNote: (spaceId, title, content, subjectId) =>
+    request(`/spaces/${spaceId}/notes`, {
+      method: 'POST',
+      body: { title, content, subject_id: subjectId ?? null },
+    }),
 };
 
 /* 计划（docs/API.md §2.5，v3.22）：用户直接读写，不经过模型。
@@ -70,7 +106,13 @@ export const plansApi = {
   list: (limit = 20, spaceId) =>
     request(`/plans?limit=${limit}${spaceId ? `&space_id=${spaceId}` : ''}`),
   /* 没有生效计划时后端返回 plan_id=null（不是 404），见 API.md §2.4 */
-  current: (spaceId) => request(`/plans/current${spaceId ? `?space_id=${spaceId}` : ''}`),
+  current: (spaceId, subjectId) => {
+    const q = new URLSearchParams();
+    if (spaceId) q.set('space_id', spaceId);
+    if (subjectId) q.set('subject_id', subjectId);
+    const qs = q.toString();
+    return request(`/plans/current${qs ? `?${qs}` : ''}`);
+  },
   /* 幂等：同一 week_start 已有生效计划时旧版转 superseded，不会堆出两份 */
   create: (payload) => request('/plans', { method: 'POST', body: payload }),
   update: (planId, payload) => request(`/plans/${planId}`, { method: 'PATCH', body: payload }),
@@ -104,6 +146,7 @@ export const adminApi = {
 /* 空间内的科目：打卡、计划、统计都按它聚合 */
 export const subjectsApi = {
   list: (spaceId) => request(`/spaces/${spaceId}/subjects`),
+  overview: (spaceId) => request(`/spaces/${spaceId}/subjects/overview`),
   create: (spaceId, name) =>
     request(`/spaces/${spaceId}/subjects`, { method: 'POST', body: { name } }),
   remove: (spaceId, subjectId) =>

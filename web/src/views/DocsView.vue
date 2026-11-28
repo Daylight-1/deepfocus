@@ -6,9 +6,11 @@
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
+import SubjectRail from '../components/SubjectRail.vue';
 import DocReader from '../components/DocReader.vue';
 import Modal from '../components/Modal.vue';
-import { docsApi } from '../api';
+import { docsApi, subjectsApi } from '../api';
+import { renderMarkdown } from '../lib/markdown';
 import { app, spaceName } from '../store/app';
 
 const spaceLabel = computed(() => spaceName(app.openSpaceId));
@@ -24,13 +26,125 @@ const dragging = ref(false);
 const fileInput = ref(null);
 const activeId = ref(null);      // 阅读视图
 const selected = ref(null);      // 右侧 Info 栏选中的文档
+const preview = ref(null);       // 右侧面板加载的正文（点卡片时拉 /documents/{id}）
+const previewLoading = ref(false);
+
+/* 点卡片：右侧面板显示属性 + 正文（不再弹悬浮框，也不再整页跳转） */
+async function selectDoc(d) {
+  selected.value = d;
+  // ⚠️ 不要先把 preview 清空：清空会让右侧面板高度塌一下，整页闪一下（实测踩到）。
+  //    保留旧正文、只显示 loading 状态，新内容到了再替换。
+  previewLoading.value = true;
+  try {
+    const detail = await docsApi.detail(d.id);
+    preview.value = detail.raw_text || '';
+  } catch (e) {
+    preview.value = '';
+  } finally {
+    previewLoading.value = false;
+  }
+}
+
+function previewHtml() {
+  if (!preview.value) return '';
+  // 不再截断：右侧面板内部滚动，能看完整笔记
+  return renderMarkdown(preview.value);
+}
+
+/* 编辑正文（2026-11-28）：保存后后端重新切分+向量化，所以改完立刻能搜到 */
+const editing = ref(false);
+const draft = ref('');
+const saving = ref(false);
+
+function openEdit() {
+  if (!selected.value) return;
+  draft.value = preview.value || '';
+  editing.value = true;
+}
+
+function cancelEdit() {
+  editing.value = false;
+  draft.value = '';
+}
+
+async function saveEdit() {
+  if (!selected.value || saving.value) return;
+  if (!draft.value.trim()) {
+    actionError.value = '正文不能为空';
+    return;
+  }
+  saving.value = true;
+  try {
+    await docsApi.update(selected.value.id, draft.value);
+    editing.value = false;
+    await load();
+    await selectDoc(selected.value);
+  } catch (e) {
+    actionError.value = e.message || '保存失败';
+  } finally {
+    saving.value = false;
+  }
+}
 
 const keyword = ref('');
 const seg = ref('all');          // all / md / other
 
+/* 2026-11-28：资料按科目分组（科目是主组织维度） */
+const subjectOverview = ref([]);
+const activeSubject = ref('all');   // 'all' | subject_id | 'none'(未分类)
+
+/* 当前选中的科目 id（'all' / 'none' 都不指定科目 → 落未分类） */
+const currentSubjectId = computed(() =>
+  activeSubject.value === 'all' || activeSubject.value === 'none'
+    ? null
+    : Number(activeSubject.value),
+);
+
+async function onCreateSubject(name) {
+  try {
+    await subjectsApi.create(app.openSpaceId, name);
+    await loadSubjectOverview();
+  } catch (e) {
+    actionError.value = e.message || '新建科目失败';
+  }
+}
+
+async function loadSubjectOverview() {
+  try {
+    subjectOverview.value = await subjectsApi.overview(app.openSpaceId);
+  } catch (e) {
+    subjectOverview.value = [];
+  }
+}
+
+/* 侧栏条目：全部 + 每个科目 + 未分类，都带本页真实条数 */
+function subjectNameOf(key) {
+  const row = subjectOverview.value.find((s) => String(s.id) === String(key));
+  return row ? row.name : '';
+}
+
+const subjectRail = computed(() => {
+  const rows = docs.value;
+  const countOf = (sid) => rows.filter((d) => (d.subject_id ?? null) === sid).length;
+  const list = subjectOverview.value
+    .filter((s) => s.id !== null)
+    .map((s) => ({ key: String(s.id), id: s.id, name: s.name, n: countOf(s.id) }));
+  const unc = subjectOverview.value.find((s) => s.id === null);
+  return [
+    { key: 'all', id: 'all', name: '全部科目', n: rows.length },
+    ...list,
+    { key: 'none', id: 'none', name: '未分类', n: countOf(null) || (unc ? unc.documents : 0) },
+  ];
+});
+
 const filtered = computed(() => {
   const k = keyword.value.trim().toLowerCase();
   let rows = docs.value;
+  if (activeSubject.value === 'none') rows = rows.filter((d) => (d.subject_id ?? null) === null);
+  else if (activeSubject.value !== 'all') {
+    const sid = Number(activeSubject.value);
+    rows = rows.filter((d) => d.subject_id === sid);
+  }
   if (seg.value === 'md') rows = rows.filter((d) => badgeOf(d) === 'md');
   if (seg.value === 'other') rows = rows.filter((d) => badgeOf(d) !== 'md');
   if (!k) return rows;
@@ -39,12 +153,36 @@ const filtered = computed(() => {
   );
 });
 
+/* 切科目时把"全部/Markdown/其他格式"重置回全部 ——
+   否则在"其他格式"下切到一个没有非 MD 的科目，会看到空列表（实测踩到）。 */
+watch(activeSubject, () => {
+  seg.value = 'all';
+});
+
+/* 切科目/搜索后，如果选中的文章已经不在列表里，就把右侧面板清掉 ——
+   否则会出现"左侧是 LangGraph，右侧还挂着 Agent 的文章"（实测踩到）。 */
+watch([activeSubject, keyword, seg], () => {
+  if (!selected.value) return;
+  const still = filtered.value.some((d) => d.id === selected.value.id);
+  if (!still) {
+    selected.value = null;
+    preview.value = null;
+    editing.value = false;
+  }
+});
+
 const segs = computed(() => {
-  const md = docs.value.filter((d) => badgeOf(d) === 'md').length;
+  // 计数必须是**当前科目**下的（否则切到 Agent 还显示"其他格式 1"，点进去却是空的）
+  const scope = docs.value.filter((d) => {
+    if (activeSubject.value === 'none') return (d.subject_id ?? null) === null;
+    if (activeSubject.value === 'all') return true;
+    return String(d.subject_id) === activeSubject.value;
+  });
+  const md = scope.filter((d) => badgeOf(d) === 'md').length;
   return [
-    { key: 'all', label: '全部', n: docs.value.length },
+    { key: 'all', label: '全部', n: scope.length },
     { key: 'md', label: 'Markdown', n: md },
-    { key: 'other', label: '其他格式', n: docs.value.length - md },
+    { key: 'other', label: '其他格式', n: scope.length - md },
   ];
 });
 
@@ -65,7 +203,12 @@ async function submitNote() {
   savingNote.value = true;
   actionError.value = '';
   try {
-    await docsApi.createNote(app.openSpaceId, noteTitle.value.trim(), noteBody.value);
+    await docsApi.createNote(
+      app.openSpaceId,
+      noteTitle.value.trim(),
+      noteBody.value,
+      currentSubjectId.value,
+    );
     noteOpen.value = false;
     await load();
   } catch (e) {
@@ -79,7 +222,8 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    const data = await docsApi.list(app.openSpaceId);
+    await loadSubjectOverview();
+  const data = await docsApi.list(app.openSpaceId);
     docs.value = data.documents || [];
     summary.value = data.summary || { documents: 0, chunks: 0, tokens: 0 };
     if (selected.value) selected.value = docs.value.find((d) => d.id === selected.value.id) || null;
@@ -95,7 +239,7 @@ async function upload(file) {
   uploading.value = true;
   actionError.value = '';
   try {
-    await docsApi.upload(file, app.openSpaceId);
+    await docsApi.upload(file, app.openSpaceId, currentSubjectId.value);
     keyword.value = '';
     await load();
   } catch (e) {
@@ -166,7 +310,19 @@ watch(() => app.openSpaceId, load);
 </script>
 
 <template>
-  <div class="product-page--narrow">
+  <div class="split-page">
+    <aside class="split-rail">
+      <SubjectRail
+        flat
+        v-model="activeSubject"
+        :items="subjectRail"
+        title="科目"
+        @create="onCreateSubject"
+      />
+    </aside>
+
+    <div class="split-body">
+      <div class="product-page--narrow">
     <DocReader v-if="activeId" :doc-id="activeId" @back="activeId = null" @remove="askRemove" />
 
     <template v-else>
@@ -177,7 +333,13 @@ watch(() => app.openSpaceId, load);
             <template v-if="loading">正在读取…</template>
             <template v-else-if="error">{{ error }}</template>
             <template v-else>
-              {{ summary.documents }} 份文档 · {{ summary.chunks.toLocaleString() }} 个分块 · AI 只在这个空间里检索
+              <template v-if="activeSubject !== 'all'">
+                {{ activeSubject === 'none' ? '未分类' : subjectNameOf(activeSubject) }} ·
+                {{ filtered.length }} 份文档（空间共 {{ summary.documents }} 份）
+              </template>
+              <template v-else>
+                {{ summary.documents }} 份文档 · {{ summary.chunks.toLocaleString() }} 个分块 · AI 只在这个空间里检索
+              </template>
             </template>
           </p>
         </div>
@@ -250,7 +412,13 @@ watch(() => app.openSpaceId, load);
             </span>
           </div>
 
-          <p v-else-if="!filtered.length" class="doc-err">没有匹配「{{ keyword }}」的文档</p>
+          <p v-else-if="!filtered.length" class="doc-err">
+            <template v-if="keyword.trim()">没有匹配「{{ keyword }}」的文档</template>
+            <template v-else-if="seg !== 'all'">
+              这个科目下没有{{ seg === 'md' ? ' Markdown ' : '其他格式' }}的文档
+            </template>
+            <template v-else>这个科目下还没有资料</template>
+          </p>
 
           <div v-else class="doc-grid">
             <article
@@ -258,7 +426,7 @@ watch(() => app.openSpaceId, load);
               :key="d.source_name"
               class="doc-card"
               :class="{ on: selected && selected.id === d.id }"
-              @click="selected = d"
+              @click="selectDoc(d)"
               @dblclick="activeId = d.id"
             >
               <div class="dc-top">
@@ -267,6 +435,13 @@ watch(() => app.openSpaceId, load);
               </div>
               <h3 class="dc-nm">{{ nameOf(d) }}</h3>
               <p class="dc-meta">{{ dirOf(d) || '根目录' }}</p>
+              <!-- 悬浮提示：不点也能看到关键信息 -->
+              <div class="dc-tip">
+                <b>{{ nameOf(d) }}</b>
+                <span>{{ d.chunk_count }} 块 · {{ (d.token_count || 0).toLocaleString() }} token</span>
+                <span>更新：{{ fmtTime(d.updated_at) }}</span>
+                <span>目录：{{ dirOf(d) || '根目录' }}</span>
+              </div>
             </article>
           </div>
         </div>
@@ -286,8 +461,32 @@ watch(() => app.openSpaceId, load);
               <span class="itag">{{ badgeOf(selected) }}</span>
             </div>
             <div class="info-act">
-              <button class="btn-ghost" style="flex:1" @click="activeId = selected.id">阅读</button>
+              <button class="btn-ghost" @click="openEdit">编辑</button>
+              <button class="btn-ghost" style="flex:1" @click="activeId = selected.id">全屏阅读</button>
               <button class="btn-ghost danger" @click="askRemove(selected)">删除</button>
+            </div>
+            <div class="info-body">
+              <template v-if="editing">
+                <textarea v-model="draft" class="info-editor" spellcheck="false" />
+                <div class="info-editor-act">
+                  <button class="btn-primary" :disabled="saving" @click="saveEdit">
+                    {{ saving ? '保存中…' : '保存' }}
+                  </button>
+                  <button class="btn-ghost" @click="cancelEdit">取消</button>
+                  <span class="info-editor-tip">保存后会重新切分并重建索引</span>
+                </div>
+              </template>
+              <template v-else>
+                <!-- 保留旧正文、只淡出：加载时换成"正在读取"会让面板塌一下（就是用户看到的闪） -->
+                <div
+                  v-if="preview"
+                  class="info-md"
+                  :class="{ reading: previewLoading }"
+                  v-html="previewHtml()"
+                ></div>
+                <div v-else-if="previewLoading" class="info-body-empty">正在读取正文…</div>
+                <div v-else class="info-body-empty">这篇还没有可读正文（可能是扫描件）。</div>
+              </template>
             </div>
           </template>
           <p v-else class="info-empty">点左边任意一份资料，这里会显示它的属性。</p>
@@ -305,6 +504,8 @@ watch(() => app.openSpaceId, load);
       @confirm="doRemove"
       @cancel="confirmDel.open = false"
     />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -347,11 +548,16 @@ watch(() => app.openSpaceId, load);
 .search-box { flex: 1; max-width: 260px; height: 32px; padding: 0 14px; font-size: 12.5px; outline: none; }
 
 /* 两栏：卡片网格 + Info 栏 */
-.doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 236px; gap: 14px; align-items: start; }
-.doc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
+.doc-layout { display: flex; gap: 16px; align-items: flex-start; }
+/* 关键：两个子项的 flex-basis 必须固定（0 或 660），否则"内容多宽就多宽" ——
+   实测点开一篇长文，右侧从 320 涨到 421、把网格挤成 1 列。 */
+.doc-grid-wrap { flex: 0 1 660px; min-width: 300px; }
+.doc-layout > .info { flex: 1 1 0; min-width: 320px; max-width: 52%; overflow-x: hidden; }
+.doc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; grid-auto-rows: 1fr; }
 .doc-card {
   display: flex; flex-direction: column; gap: 8px;
-  padding: 14px; min-height: 132px;
+  min-width: 0; overflow: hidden;
+  padding: 14px; min-height: 132px; height: 100%;
   border-radius: var(--r-lg);
   background: rgba(255, 255, 255, 0.55);
   border: 1px solid var(--glass-border);
@@ -375,7 +581,7 @@ html[data-scene="dark"] .doc-card { background: rgba(255, 255, 255, 0.05); }
 .dc-meta { font-size: 10.5px; color: var(--ink-3); margin-top: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .info {
-  padding: 14px; border-radius: var(--r-lg);
+  padding: 16px; border-radius: var(--r-lg);
   background: rgba(255, 255, 255, 0.55);
   border: 1px solid var(--glass-border);
   position: sticky; top: 8px;
@@ -404,4 +610,79 @@ html[data-scene="dark"] .info { background: rgba(255, 255, 255, 0.05); }
   .doc-layout { grid-template-columns: 1fr; }
   .info { position: static; }
 }
+
+/* 科目侧栏（2026-11-28） */
+.doc-layout{display:flex;gap:1rem;align-items:flex-start}
+.doc-rail{
+  flex:none;width:150px;display:flex;flex-direction:column;gap:.15rem;
+  padding:.4rem;border-radius:var(--r-lg);background:var(--surface-2);
+  border:1px solid var(--surface-card-border);position:sticky;top:.5rem;
+}
+.dr-item{
+  display:flex;align-items:center;justify-content:space-between;gap:.3rem;
+  padding:.35rem .45rem;border:none;border-radius:.35rem;background:transparent;
+  color:var(--text-heading-muted);font-size:.74rem;cursor:pointer;text-align:left;
+}
+.dr-item:hover{background:var(--surface-card)}
+.dr-item.on{background:var(--surface-card);color:var(--text-heading);font-weight:600}
+.dr-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dr-n{font-size:.68rem;opacity:.65}
+@media (max-width: 900px){.doc-layout{flex-direction:column}.doc-rail{width:100%;flex-direction:row;flex-wrap:wrap;position:static}}
+
+/* 第二侧边栏布局（2026-11-28）：科目栏贴页面最左、通栏高度 */
+.split-page{display:flex;align-items:stretch;min-height:100%}
+.split-rail{
+  flex:none;width:188px;
+  position:sticky;top:0;align-self:flex-start;
+  max-height:calc(100vh - 56px);overflow-y:auto;
+  padding:18px 12px;
+  border-right:1px solid var(--glass-line);
+  background:linear-gradient(180deg, rgba(255,255,255,.35), rgba(255,255,255,0));
+}
+.split-body{flex:1;min-width:0}
+.split-body .product-page--narrow{max-width:none;margin:0;padding:22px 28px 56px}
+@media (max-width: 980px){
+  .split-page{flex-direction:column}
+  .split-rail{width:100%;max-height:none;position:static;border-right:none;border-bottom:1px solid var(--glass-line);padding:10px 12px}
+}
+
+/* 悬浮提示（2026-11-28）：卡片右上角弹出关键信息 */
+.doc-card { position: relative; }
+.dc-tip {
+  display: none;
+  position: absolute; inset: 0; padding: 14px; border-radius: var(--r-lg);
+  background: #fff;
+  border: 1px solid var(--glass-border);
+  z-index: 5;
+  font-size: 11.5px; line-height: 1.75; color: var(--ink-3);
+  flex-direction: column; gap: 2px; overflow: hidden;
+  pointer-events: none;
+}
+.dc-tip b { color: var(--ink-1); font-size: 12px; margin-bottom: 4px; word-break: break-all; }
+.doc-card:hover .dc-tip { display: flex; }
+html[data-scene="dark"] .dc-tip { background: #1b1e24; }
+.doc-card:hover .dc-top, .doc-card:hover .dc-nm, .doc-card:hover .dc-meta { opacity: 0; }
+
+/* 右侧面板：属性 + 正文 */
+.info { max-height: calc(100vh - 140px); overflow-y: auto; }
+.info-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--glass-line); min-height: 280px; max-height: calc(100vh - 380px); overflow-y: auto; }
+.info-md.reading { opacity: .4; transition: opacity .15s ease; }
+.info-body-empty { font-size: 11.5px; color: var(--ink-3); }
+.info-md { font-size: 12px; line-height: 1.75; color: var(--ink-2); overflow-wrap: anywhere; }
+.info-md table { display: block; width: 100%; overflow-x: auto; border-collapse: collapse; }
+.info-md img { max-width: 100%; height: auto; }
+.info-md h1,.info-md h2,.info-md h3 { font-size: 13px; margin: 10px 0 6px; }
+.info-md p { margin: 0 0 8px; }
+.info-md ul,.info-md ol { margin: 0 0 8px 1.1em; padding: 0; }
+.info-md code { font-size: 11px; }
+.info-md pre { overflow-x: auto; padding: 8px; border-radius: 6px; background: rgba(0,0,0,.04); }
+
+.info-editor{
+  width:100%;min-height:320px;resize:vertical;padding:10px 12px;border-radius:8px;
+  border:1px solid var(--surface-card-border);background:var(--surface-2);color:var(--text-heading);
+  font-size:12px;line-height:1.7;font-family:ui-monospace,Consolas,monospace;
+}
+.info-editor-act{display:flex;align-items:center;gap:8px;margin-top:8px}
+.info-editor-act .btn-primary,.info-editor-act .btn-ghost{padding:5px 12px;font-size:12.5px}
+.info-editor-tip{font-size:11px;color:var(--text-heading-muted)}
 </style>

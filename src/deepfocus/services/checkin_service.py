@@ -8,10 +8,26 @@ from deepfocus.services.space_service import ensure_default_space
 
 
 async def create_checkin(
-    db: AsyncSession, user_id, date, subject, duration_minutes, mood, note, space_id: int | None = None
+    db: AsyncSession,
+    user_id,
+    date,
+    subject,
+    duration_minutes,
+    mood,
+    note,
+    space_id: int | None = None,
+    subject_id: int | None = None,
 ):
     if space_id is None:
         space_id = (await ensure_default_space(db, user_id)).id
+
+    # 2026-11-28：科目升为主组织维度。优先用显式 subject_id；
+    # 没传就按名字在空间里找（找不到就留空 —— 打卡是历史数据，不该因为没建科目而失败）
+    if subject_id is None:
+        from deepfocus.repositories import subject_repo
+
+        found = await subject_repo.get_by_name(db, user_id, space_id, (subject or "").strip()[:30])
+        subject_id = found.id if found is not None else None
     checkin = await checkin_repo.create(
         db,
         user_id=user_id,
@@ -21,6 +37,7 @@ async def create_checkin(
         duration_minutes=duration_minutes,
         mood=mood,
         note=note,
+        subject_id=subject_id,
     )
     await db.commit()
     return checkin
@@ -35,13 +52,36 @@ async def get_checkins(db: AsyncSession, user_id, days, space_id: int | None = N
     total = sum(r.duration_minutes for r in checkin_list)
     days_active = len({r.date for r in checkin_list})
 
-    # ② 按科目聚合：{科目: 分钟} → 列表（按分钟降序）
-    subject_sum: dict[str, int] = {}
+    # ② 按科目聚合（2026-11-28 改：以 subject_id 为准，字符串只做兜底）
+    #
+    # 为什么不再按字符串：科目改名后，历史打卡里的旧字符串还在，会分裂成两行；
+    # 现在优先用 `subject_id`，老数据（id 为空）按名字回查一次，查不到才落「未分类」。
+    # 输出同时带 `subject_id`，前端可以直接点进科目。
+    from deepfocus.repositories import subject_repo
+
+    subjects = await subject_repo.list_by_space(db, user_id, space_id) if space_id else []
+    name_to_id = {s.name: s.id for s in subjects}
+    id_to_name = {s.id: s.name for s in subjects}
+
+    subject_sum: dict[int | None, int] = {}
+    fallback_name: dict[int | None, str] = {}
     for r in checkin_list:
-        subject_sum[r.subject] = subject_sum.get(r.subject, 0) + r.duration_minutes
+        sid = r.subject_id
+        if sid is None:
+            sid = name_to_id.get((r.subject or "").strip())
+        subject_sum[sid] = subject_sum.get(sid, 0) + r.duration_minutes
+        if sid is not None:
+            fallback_name[sid] = id_to_name.get(sid, r.subject)
+        else:
+            fallback_name[None] = "未分类"
+
     by_subject = [
-        {"subject": subject, "minutes": minutes}
-        for subject, minutes in sorted(subject_sum.items(), key=lambda kv: kv[1], reverse=True)
+        {
+            "subject": fallback_name.get(sid) or "未分类",
+            "subject_id": sid,
+            "minutes": minutes,
+        }
+        for sid, minutes in sorted(subject_sum.items(), key=lambda kv: kv[1], reverse=True)
     ]
 
     # ③ 按日期聚合：{日期: 分钟}，并把没有记录的日子补 0

@@ -55,7 +55,9 @@ async def _conversation_space_id(conversation_id: int) -> int | None:
 
 
 def _agent_config(conversation_id: int) -> dict:
-    return {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+    # 36 = 每轮工具约 3 个 superstep × MAX_TOOL_ROUNDS(8) + dispatch + write_answer + 余量。
+    # 2026-11-28：22 → 30 → 36（轮次上限涨到 8 后，30 步仍会在第 7~8 轮撞上限）。
+    return {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 36}
 
 
 async def _user_llm(user_id: int):
@@ -140,18 +142,23 @@ async def ensure_owner(db: AsyncSession, user_id: int, conversation_id: int):
         raise ConversationNotFound(f"对话「{conversation_id}」不存在")
     return conversation
 
-async def list_conversations(db:AsyncSession,user_id: int, space_id: int):
+async def list_conversations(
+    db: AsyncSession, user_id: int, space_id: int, subject_id: int | None = None
+):
+    """列空间内的对话；`subject_id` 给了就只要该科目的（侧栏分组用）。"""
     space = await space_repo.get_by_id(db, user_id, space_id)  # ← 关键
     if space is None:
         raise SpaceNotFound(f"空间「{space_id}」不存在")
-    return await conversation_repo.list_by_space(db,space_id)
+    return await conversation_repo.list_by_space(db, space_id, subject_id=subject_id)
 
-async def create_conversation(db:AsyncSession,user_id:int,space_id:int,title:str):
+async def create_conversation(
+    db: AsyncSession, user_id: int, space_id: int, title: str, subject_id: int | None = None
+):
     space = await space_repo.get_by_id(db, user_id, space_id)  # ← 关键
     if space is None:
         raise SpaceNotFound(f"空间「{space_id}」不存在")
     title = (title or "").strip() or "新对话"
-    conversation=await conversation_repo.create(db,space_id,title)
+    conversation = await conversation_repo.create(db, space_id, title, subject_id=subject_id)
     await db.commit()
     await db.refresh(conversation)
     return conversation
@@ -268,14 +275,17 @@ async def pending_approval(conversation_id: int) -> dict | None:
 
 
 async def resume_stream(
-    conversation_id: int, user_id: int, decision: str, message: str = ""
+    conversation_id: int, user_id: int, decision: str, message: str = "", days: list[dict] | None = None
 ):
-    """用户在确认卡上点了「确认 / 不要这版」之后，把中断恢复继续跑。
+    """用户在确认卡上点了「确认保存 / 改一下 / 不要这版」之后，把中断恢复继续跑。
 
     resume **必须重新传 context**（中断不保存上下文，只传 config 时工具里
     `runtime.context` 是 None → AttributeError → 整轮失败，PITFALLS #19）。
 
-    decision 走结构化载荷：`{"decision": "approve"}` / `{"decision": "reject", "message": "…"}`。
+    decision 走结构化载荷：
+      {"decision": "approve"}
+      {"decision": "edit", "days": [...]}   ← 用户就地改过的整份条目（2026-11-28）
+      {"decision": "reject", "message": "…"}
     拒绝理由会回灌给模型，它据此重排 —— 只传 False 的话它只会原样再排一遍。
     """
     space_id = await _conversation_space_id(conversation_id)
@@ -290,6 +300,8 @@ async def resume_stream(
     payload: dict = {"decision": decision}
     if message:
         payload["message"] = message
+    if days is not None:
+        payload["days"] = days
 
     async for kind, data in _stream_graph(Command(resume=payload), config, ctx, conversation_id):
         yield kind, data
@@ -316,6 +328,16 @@ async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:
         conversation.title = new_title
     await save_user_message(db, conversation_id, content)   # 内部 commit
     return new_title
+
+async def move_conversation(db: AsyncSession, conversation, subject_id: int | None) -> None:
+    """把对话挪到另一个科目（null = 未分类）。
+
+    ⚠️ 只改归属，不校验科目是否属于同一空间 —— 由路由层用 `ensure_conversation_owner`
+    拿到对话后，再按它的 space_id 校验一次（见 `move_conversation` 路由）。
+    """
+    conversation.subject_id = subject_id
+    await db.commit()
+
 
 async def delete_conversation(db, conversation) -> None:
     conv_id = conversation.id

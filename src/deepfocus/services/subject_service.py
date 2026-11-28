@@ -41,3 +41,35 @@ async def delete_subject(db: AsyncSession, user_id: int, subject_id: int) -> Non
     if not rows:
         raise SubjectNotFound(f"科目 {subject_id} 不存在")
     await db.commit()
+
+
+async def overview(db: AsyncSession, user_id: int, space_id: int) -> list[dict]:
+    """科目 + 每个科目下的条数（侧栏两级列表的数据源）。
+
+    未分类（subject_id 为 NULL）单独一项，id=None，前端显示成「未分类」文件夹。
+    """
+    subjects = await list_subjects(db, user_id, space_id)
+    counts = await subject_repo.count_items(db, user_id, space_id)
+
+    rows = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "conversations": counts["conversations"].get(s.id, 0),
+            "documents": counts["documents"].get(s.id, 0),
+            "plans": counts["plans"].get(s.id, 0),
+            "questions": counts["questions"].get(s.id, 0),
+        }
+        for s in subjects
+    ]
+    rows.append(
+        {
+            "id": None,
+            "name": "未分类",
+            "conversations": counts["conversations"].get(None, 0),
+            "documents": counts["documents"].get(None, 0),
+            "plans": counts["plans"].get(None, 0),
+            "questions": counts["questions"].get(None, 0),
+        }
+    )
+    return rows

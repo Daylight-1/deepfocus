@@ -13,7 +13,7 @@ import {
   openSpace,
   spaceName,
 } from '../store/app';
-import { convApi, docsApi, modelsApi, settingsApi } from '../api';
+import { convApi, docsApi, modelsApi, settingsApi, subjectsApi } from '../api';
 import { renderChatMarkdown, renderMarkdown } from '../lib/markdown';
 import Modal from '../components/Modal.vue';
 import Icon from '../components/Icon.vue';
@@ -30,6 +30,38 @@ const citePop = ref(null);         // 引用角标的浮层 { item, x, y }
 let abortCtl = null;
 
 const currentSpaceName = computed(() => spaceName(app.openSpaceId));
+// 2026-11-28：对话按「科目」分组显示（科目是主组织维度，空间退到后面）
+const subjectOverview = ref([]);
+const activeSubjectId = ref(null);   // 新建对话默认落在这个科目（点分组 + / 打开会话时更新）
+const openGroups = ref({});        // 每个科目组的展开状态；默认展开
+
+async function loadSubjectOverview() {
+  if (!app.openSpaceId) return;
+  try {
+    subjectOverview.value = await subjectsApi.overview(app.openSpaceId);
+  } catch (e) {
+    subjectOverview.value = [];
+  }
+}
+
+/* 把一个空间的对话按科目分组：科目顺序跟 overview 一致，「未分类」(id=null) 在最后 */
+const subjectGroups = computed(() => {
+  const list = convList.value || [];
+  const groups = subjectOverview.value.map((s) => ({
+    id: s.id,
+    name: s.name,
+    items: list.filter((c) => (c.subject_id ?? null) === s.id),
+  }));
+  if (!groups.length) {
+    return [{ id: null, name: '全部对话', items: list }];
+  }
+  return groups.filter((g) => g.id === null || g.items.length || g.name === '未分类');
+});
+
+function toggleGroup(gid) {
+  const k = String(gid);
+  openGroups.value = { ...openGroups.value, [k]: openGroups.value[k] === false };
+}
 const convList = computed(() => conversationsOf(app.openSpaceId));
 const activeConv = computed(() => activeConversation());
 
@@ -124,7 +156,7 @@ async function saveModel(name) {
 
 onMounted(async () => {
   await loadSpaces();
-  await Promise.all([loadLlmCfg(), loadSpaceDocs()]);
+  await Promise.all([loadLlmCfg(), loadSpaceDocs(), loadSubjectOverview()]);
   document.addEventListener('click', onDocClick);
   // 从别的页面切回聊天页时组件会重新挂载，滚动位置归零 —— 恢复到最后一条
   if (app.messages.length) await scrollToBottom();
@@ -140,7 +172,7 @@ function toggleSpace(space) {
   openSpace(space.id);
 }
 
-async function onNewConversation(spaceId) {
+async function onNewConversation(spaceId, subjectId = null) {
   const target = spaceId || app.openSpaceId;
   // 不立即建记录：切到该空间的欢迎页，等发第一条消息时再创建
   if (target !== app.openSpaceId) {
@@ -183,7 +215,8 @@ async function confirmDelete() {
   }
 }
 
-async function onOpenConversation(spaceId, conv) {
+async function onOpenConversation(spaceId, conv, subjectId = null) {
+  activeSubjectId.value = subjectId;
   railOpen.value = true;
   // 跨空间直接切换：先把当前空间切过去，再加载这条对话
   if (app.openSpaceId !== spaceId) {
@@ -403,7 +436,7 @@ async function send() {
 
   let conv = activeConv.value;
   if (!conv) {
-    conv = await createConversation(app.openSpaceId);
+    conv = await createConversation(app.openSpaceId, activeSubjectId.value);
     if (!conv) return;
   }
 
@@ -436,14 +469,19 @@ async function send() {
   }
 }
 
-/* 确认卡：approve 直接存；reject 先问一句理由（理由会回灌给模型重排） */
-async function approveCard(mi, decision, message) {
+/* 确认卡：approve 直接存；edit 就地改条目（不再让模型重排）；reject 先问一句理由 */
+async function approveCard(mi, decision, message, days = null) {
   const conv = activeConv.value;
   if (!conv || app.sending) return;
   const src = app.messages[mi];
   if (src) {
     src.approval = null;   // 卡片消失（后面的流式内容进新消息）
-    src.approvalResolved = decision === 'approve' ? '已确认保存' : '不要这版，正在按你的意见重排…';
+    src.editing = false;
+    src.editDraft = null;
+    src.approvalResolved =
+      decision === 'approve' ? '已确认保存'
+      : decision === 'edit' ? '已按你的修改保存'
+      : '不要这版，正在按你的意见重排…';
   }
 
   // 追加一条新的助手消息承接"确认之后"的输出
@@ -454,6 +492,7 @@ async function approveCard(mi, decision, message) {
 
   try {
     await convApi.resume(conv.id, decision, message || '', {
+      days,
       signal: abortCtl.signal,
       onEvent(ev) {
         applyEvent(ev, app.messages[aiIndex]);
@@ -474,6 +513,34 @@ const rejectTarget = ref(null);   // 正在填理由的那条消息下标
 
 function openReject(mi) {
   rejectTarget.value = mi;
+}
+
+/* 某一天合计多少分钟（确认卡用） */
+function dayMinutes(d) {
+  return (d.items || []).reduce((sum, it) => sum + (Number(it.minutes) || 0), 0);
+}
+
+/* 确认卡的"改一下"：把草案复制一份到消息上，就地改分钟数再提交。
+   为什么是复制：用户点了"取消"要能还原，不能改脏原始 draft。 */
+function beginEdit(mi) {
+  const m = app.messages[mi];
+  const days = m?.approval?.draft?.days;
+  if (!days) return;
+  m.editDraft = JSON.parse(JSON.stringify(days));
+  m.editing = true;
+}
+
+function cancelEdit(mi) {
+  const m = app.messages[mi];
+  if (!m) return;
+  m.editing = false;
+  m.editDraft = null;
+}
+
+function saveEdit(mi) {
+  const m = app.messages[mi];
+  if (!m?.editDraft) return;
+  approveCard(mi, 'edit', '', m.editDraft);
 }
 
 function confirmReject(reason) {
@@ -514,20 +581,32 @@ function onKeydown(e) {
         </div>
 
         <div class="ss-list">
-          <div
-            v-for="c in convList"
-            :key="c.id"
-            class="cv-row"
-            :class="{ on: c.id === app.activeConvId }"
-          >
-            <button class="cv-btn" :title="c.title" @click="onOpenConversation(app.openSpaceId, c)">
-              <span>{{ c.title }}</span>
-            </button>
-            <button class="cv-del" title="删除对话" @click.stop="deleteConversation(app.openSpaceId, c)">
-              <Icon name="trash" :size="12" />
-            </button>
+          <div v-for="g in subjectGroups" :key="String(g.id)" class="sb-group">
+            <div class="sb-ghd">
+              <button class="sb-gname" @click="toggleGroup(g.id)">
+                <span class="sb-caret">{{ openGroups[String(g.id)] === false ? '▸' : '▾' }}</span>
+                <span class="sb-gtext">{{ g.name }}</span>
+                <span class="sb-gn">{{ g.items.length }}</span>
+              </button>
+              <button class="sb-gadd" title="在这个科目下新建对话" @click.stop="onNewConversation(app.openSpaceId, g.id)">+</button>
+            </div>
+            <template v-if="openGroups[String(g.id)] !== false">
+              <div
+                v-for="c in g.items"
+                :key="c.id"
+                class="cv-row"
+                :class="{ on: c.id === app.activeConvId }"
+              >
+                <button class="cv-btn" :title="c.title" @click="onOpenConversation(app.openSpaceId, c, g.id)">
+                  <span>{{ c.title }}</span>
+                </button>
+                <button class="cv-del" title="删除对话" @click.stop="deleteConversation(app.openSpaceId, c)">
+                  <Icon name="trash" :size="12" />
+                </button>
+              </div>
+              <div v-if="!g.items.length" class="sf-none sb-none">这个科目还没有对话</div>
+            </template>
           </div>
-          <div v-if="!convList.length" class="sf-none">这个空间还没有对话，点上面「新对话」开始。</div>
         </div>
       </aside>
     </aside>
@@ -652,14 +731,68 @@ function onKeydown(e) {
                     <!-- 确认卡：模型要写库（存/删计划）时停在这里，等用户点头 -->
                     <div v-if="m.approval" class="approve-card">
                       <div class="ac-q">{{ m.approval.question || '这轮操作需要你确认' }}</div>
-                      <div v-if="m.approval.draft && m.approval.draft.days" class="ac-draft">
-                        <span v-for="(d, di) in m.approval.draft.days" :key="di" class="ac-day">
-                          {{ d.dow || d.date }}：{{ (d.items || []).map((i) => i.subject + ' ' + i.minutes + '′').join('、') }}
-                        </span>
+                      <!-- 编辑态：就地改每项分钟数（科目名不让改，避免和真实章节脱节） -->
+                      <div v-if="m.editing" class="ac-editbox">
+                        <div v-for="(d, di) in m.editDraft" :key="di" class="ac-edit-day">
+                          <div class="ac-edit-dow">{{ d.dow || d.date }}</div>
+                          <div v-for="(it, ii) in d.items" :key="ii" class="ac-edit-item">
+                            <span class="ac-edit-sub">{{ it.subject }}</span>
+                            <input
+                              class="ac-edit-min"
+                              type="number"
+                              min="0"
+                              max="240"
+                              step="15"
+                              v-model.number="it.minutes"
+                            />
+                            <span class="ac-edit-unit">分钟</span>
+                          </div>
+                        </div>
+                        <div class="ac-edit-tip">单项最多 240 分钟、单日合计最多 480 分钟</div>
+                      </div>
+                      <div v-else-if="m.approval.draft && (m.approval.draft.preview || m.approval.draft.title)" class="ac-note-block">
+                        <div class="ac-dayhd">{{ m.approval.draft.title }}</div>
+                        <div v-if="m.approval.draft.preview" class="ac-preview">{{ m.approval.draft.preview }}</div>
+                        <div class="ac-edit-tip">
+                          {{ m.approval.draft.exists ? '同名笔记会被整篇替换' : '新建笔记' }} · {{ m.approval.draft.chars }} 字
+                        </div>
+                      </div>
+                      <div v-else-if="m.approval.draft && m.approval.draft.days" class="ac-draft">
+                        <div v-if="m.approval.draft.note" class="ac-note">{{ m.approval.draft.note }}</div>
+                        <div v-for="(d, di) in m.approval.draft.days" :key="di" class="ac-dayblock">
+                          <div class="ac-dayhd">
+                            {{ d.dow || d.date }}
+                            <span class="ac-daytotal">{{ dayMinutes(d) }} 分钟</span>
+                          </div>
+                          <div v-for="(it, ii) in d.items" :key="ii" class="ac-item-block">
+                            <div class="ac-item">
+                              <span class="ac-isub">{{ it.subject }}</span>
+                              <span class="ac-imin">{{ it.minutes }}′</span>
+                              <span class="ac-idetail">{{ it.detail || it.reason || '' }}</span>
+                            </div>
+                            <ul v-if="(it.steps || []).length" class="ac-steps">
+                              <li v-for="(s, si) in it.steps" :key="si">{{ s }}</li>
+                            </ul>
+                            <div v-if="(it.refs || []).length" class="ac-refs">
+                              <span v-for="(r, ri) in it.refs" :key="ri" class="ac-ref">📎 {{ r }}</span>
+                            </div>
+                          </div>
+                        </div>
                       </div>
                       <div class="ac-actions">
-                        <button class="ac-ok" @click="approveCard(i, 'approve')">确认保存</button>
-                        <button class="ac-no" @click="openReject(i)">不要这版</button>
+                        <template v-if="m.editing">
+                          <button class="ac-ok" @click="saveEdit(i)">保存修改</button>
+                          <button class="ac-no" @click="cancelEdit(i)">取消</button>
+                        </template>
+                        <template v-else>
+                          <button class="ac-ok" @click="approveCard(i, 'approve')">确认保存</button>
+                          <button
+                            v-if="m.approval.draft && m.approval.draft.days"
+                            class="ac-edit"
+                            @click="beginEdit(i)"
+                          >改一下</button>
+                          <button class="ac-no" @click="openReject(i)">不要这版</button>
+                        </template>
                       </div>
                     </div>
                     <div v-else-if="m.approvalResolved" class="turn-note">{{ m.approvalResolved }}</div>
@@ -921,4 +1054,64 @@ html[data-scene="dark"] .thoughts {
 .ac-ok:hover{filter:brightness(1.08)}
 .ac-no{background:transparent;color:var(--text-heading-muted);border-color:var(--surface-card-border)}
 .ac-no:hover{color:var(--text-heading);border-color:var(--border)}
+
+/* 确认卡的计划明细：一天一块，条目带 subject / 分钟 / detail */
+.ac-note{font-size:.74rem;color:var(--text-heading);margin:.35rem 0 .2rem;line-height:1.6}
+.ac-dayblock{margin-top:.45rem;padding-top:.4rem;border-top:1px dashed var(--surface-card-border)}
+.ac-dayblock:first-of-type{border-top:none;padding-top:0}
+.ac-dayhd{font-size:.74rem;color:var(--text-heading);font-weight:600;margin-bottom:.2rem}
+.ac-daytotal{font-weight:400;color:var(--text-heading-muted);margin-left:.4rem;font-size:.7rem}
+.ac-item{display:flex;gap:.4rem;font-size:.72rem;line-height:1.7;color:var(--text-heading-muted)}
+.ac-isub{color:var(--text-heading);flex:none}
+.ac-imin{flex:none;color:var(--primary)}
+.ac-idetail{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ac-item-block{margin-bottom:.35rem}
+.ac-steps{margin:.15rem 0 0 1.1rem;padding:0;list-style:disc;font-size:.7rem;color:var(--text-heading-muted);line-height:1.65}
+.ac-refs{display:flex;flex-wrap:wrap;gap:.35rem;margin:.15rem 0 0 1.1rem}
+.ac-ref{font-size:.68rem;color:var(--primary);opacity:.85}
+/* 笔记类确认（write_note）：标题 + 正文预览 */
+.ac-note-block{margin:.5rem 0 0}
+.ac-preview{
+  margin-top:.3rem;padding:.5rem .6rem;border-radius:.4rem;max-height:180px;overflow:auto;
+  background:var(--surface-2);border:1px solid var(--surface-card-border);
+  font-size:.72rem;line-height:1.6;white-space:pre-wrap;color:var(--text-heading-muted);
+}
+
+/* 确认卡的"改一下"：就地编辑分钟数 */
+.ac-editbox{display:flex;flex-direction:column;gap:.45rem;margin:.6rem 0 0}
+.ac-edit-day{border-top:1px dashed var(--surface-card-border);padding-top:.4rem}
+.ac-edit-dow{font-size:.72rem;color:var(--text-heading-muted);margin-bottom:.25rem}
+.ac-edit-item{display:flex;align-items:center;gap:.45rem;font-size:.74rem;color:var(--text-heading)}
+.ac-edit-sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ac-edit-min{
+  width:64px;padding:.2rem .35rem;border-radius:.3rem;text-align:right;
+  border:1px solid var(--surface-card-border);background:var(--surface-2);color:var(--text-heading);
+}
+.ac-edit-unit{font-size:.7rem;color:var(--text-heading-muted)}
+.ac-edit-tip{font-size:.68rem;color:var(--text-heading-muted);margin-top:.2rem}
+.ac-edit{padding:.35rem .8rem;border-radius:.4rem;font-size:.74rem;cursor:pointer;
+  border:1px solid var(--surface-card-border);background:transparent;color:var(--text-heading-muted)}
+.ac-edit:hover{color:var(--text-heading);border-color:var(--border)}
+
+/* 科目分组（2026-11-28）：侧栏按科目折叠 */
+.sb-group{margin:.1rem 0 .35rem}
+.sb-ghd{display:flex;align-items:center;gap:.25rem}
+.sb-gname{
+  flex:1;min-width:0;display:flex;align-items:center;gap:.4rem;padding:.45rem .5rem;
+  border:none;background:transparent;color:var(--text-heading-muted);font-size:.86rem;
+  font-weight:600;cursor:pointer;border-radius:.5rem;text-align:left;
+}
+.sb-gname:hover{background:var(--surface-2);color:var(--text-heading)}
+.sb-caret{width:.7rem;flex:none;opacity:.7}
+.sb-gtext{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-gn{
+  font-weight:500;opacity:.75;font-size:.7rem;min-width:22px;padding:1px 7px;
+  border-radius:999px;background:var(--surface-3,rgba(0,0,0,.06));text-align:center;
+}
+.sb-gadd{
+  flex:none;width:22px;height:22px;border-radius:.35rem;border:1px solid var(--surface-card-border);
+  background:transparent;color:var(--text-heading-muted);cursor:pointer;line-height:1;font-size:.9rem;
+}
+.sb-gadd:hover{border-color:var(--surface-card-border);color:var(--text-heading)}
+.sb-none{padding:.15rem .4rem .3rem 1.4rem;font-size:.7rem}
 </style>

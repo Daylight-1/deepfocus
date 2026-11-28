@@ -8,6 +8,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { plansApi, subjectsApi } from '../api';
 import { app, spaceName } from '../store/app';
 import Icon from '../components/Icon.vue';
+import SubjectRail from '../components/SubjectRail.vue';
 import Modal from '../components/Modal.vue';
 
 const loading = ref(true);
@@ -60,17 +61,15 @@ const totalHours = computed(() => (totalMinutes.value / 60).toFixed(1));
 const itemCount = computed(() => days.value.reduce((n, d) => n + (d.items || []).length, 0));
 const histRows = computed(() => history.value.filter((p) => p.plan_id !== plan.value?.plan_id));
 
-/* 周视图固定 7 列：计划里只存"有安排的天"，缺的日子在这里补齐 */
-const weekDays = computed(() => {
-  const byDate = new Map(days.value.map((d) => [d.date, d]));
-  const start = plan.value?.week_start ? new Date(`${plan.value.week_start}T00:00:00`) : null;
-  if (!start) return days.value;
-  return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(d.getDate() + i);
-    const date = ymd(d);
-    return byDate.get(date) || { date, dow: DOW[i], items: [] };
-  });
+/* 2026-11-28 起计划按「天」算：直接展示计划里有的天，不补满 7 天 */
+const weekDays = computed(() => days.value);
+const planDayCount = computed(() => days.value.length);
+const planRangeText = computed(() => {
+  if (!days.value.length) return '';
+  const first = days.value[0].date;
+  const last = days.value[days.value.length - 1].date;
+  const label = `${fmtDate(first)} ~ ${fmtDate(last)}`;
+  return `${label} · ${planDayCount.value} 天`;
 });
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -82,17 +81,15 @@ function fmtDate(s) {
   return `${Number(m)} 月 ${Number(d)} 日`;
 }
 
-function fmtRange(weekStart) {
+function fmtRange(weekStart, dayCount = 7) {
   if (!weekStart) return '';
   const start = new Date(`${weekStart}T00:00:00`);
   const end = new Date(start);
-  end.setDate(end.getDate() + 6);
+  end.setDate(end.getDate() + Math.max(0, dayCount - 1));
   return `${pad(start.getMonth() + 1)}-${pad(start.getDate())} ~ ${pad(end.getMonth() + 1)}-${pad(end.getDate())}`;
 }
 
-const weekIsMonday = computed(
-  () => !!form.weekStart && new Date(`${form.weekStart}T00:00:00`).getDay() === 1
-);
+const weekIsMonday = computed(() => true);   // 按天算：起始日不必是周一（保留变量名避免大改）
 
 watch(
   () => form.weekStart,
@@ -152,11 +149,28 @@ async function load() {
   error.value = '';
   try {
     const [cur, all] = await Promise.all([
-      plansApi.current(app.openSpaceId),
+      plansApi.current(
+        app.openSpaceId,
+        activeSubject.value === 'all' || activeSubject.value === 'none'
+          ? null
+          : Number(activeSubject.value),
+      ),
       plansApi.list(20, app.openSpaceId),
     ]);
-    plan.value = cur && cur.plan_id ? cur : null;
-    history.value = all || [];
+    // 后端 current 不带科目时返回"最当前"的那份，所以要按选中的科目再滤一次
+    const curSid = cur && cur.plan_id ? (cur.subject_id ?? null) : null;
+    const match =
+      activeSubject.value === 'all' ||
+      (activeSubject.value === 'none' && curSid === null) ||
+      String(curSid) === activeSubject.value;
+    plan.value = cur && cur.plan_id && match ? cur : null;
+    const sid = activeSubject.value;
+    history.value = (all || []).filter((p) => {
+      if (sid === 'all') return true;
+      if (sid === 'none') return (p.subject_id ?? null) === null;
+      return String(p.subject_id) === sid;
+    });
+    await loadOverview();
   } catch (e) {
     error.value = e.message || '加载失败';
   } finally {
@@ -178,6 +192,49 @@ async function confirmDelete() {
   }
 }
 
+/* 2026-11-28：计划按科目分组（侧栏第二层） */
+const subjectOverview = ref([]);
+const activeSubject = ref('all');   // 'all' | subject_id 字符串
+
+async function onCreateSubject(name) {
+  try {
+    await subjectsApi.create(app.openSpaceId, name);
+    await loadOverview();
+  } catch (e) {
+    error.value = e.message || '新建科目失败';
+  }
+}
+
+async function loadOverview() {
+  if (!app.openSpaceId) return;
+  try {
+    subjectOverview.value = await subjectsApi.overview(app.openSpaceId);
+  } catch (e) {
+    subjectOverview.value = [];
+  }
+}
+
+const subjectRail = computed(() => {
+  const rows = subjectOverview.value;
+  // ⚠️ 计数必须来自 overview（该科目全量），**不能**用 history —— 它已经被科目过滤了，
+  //    否则切一次科目就把所有数字改塌（实测踩到）。
+  const list = rows
+    .filter((s) => s.id !== null)
+    .map((s) => ({ key: String(s.id), name: s.name, n: s.plans || 0 }));
+  const unc = rows.find((s) => s.id === null);
+  const total = list.reduce((n, s) => n + s.n, 0) + (unc ? (unc.plans || 0) : 0);
+  return [
+    { key: 'all', name: '全部科目', n: total },
+    ...list,
+    { key: 'none', name: '未分类', n: unc ? (unc.plans || 0) : 0 },
+  ];
+});
+
+function pickSubject(key) {
+  activeSubject.value = key;
+  load();
+}
+
 async function loadSubjects() {
   if (!app.openSpaceId) return;
   try {
@@ -191,6 +248,7 @@ async function loadSubjects() {
 onMounted(async () => {
   await load();
   await loadSubjects();
+  await loadOverview();
 });
 watch(() => app.openSpaceId, async () => {
   await load();
@@ -199,13 +257,26 @@ watch(() => app.openSpaceId, async () => {
 </script>
 
 <template>
-  <div class="product-page--narrow">
+  <div class="split-page">
+    <aside class="split-rail">
+      <SubjectRail
+        flat
+        v-model="activeSubject"
+        :items="subjectRail"
+        title="科目"
+        @create="onCreateSubject"
+        @update:model-value="pickSubject"
+      />
+    </aside>
+
+    <div class="split-body">
+      <div class="product-page--narrow">
     <header class="product-header">
       <div>
-        <h1 class="product-title">本周计划</h1>
+        <h1 class="product-title">学习计划</h1>
         <p class="product-subtitle">
           <template v-if="plan">
-            {{ fmtRange(plan.week_start) }} · 共 {{ totalHours }} 小时 / {{ itemCount }} 项 · {{ spaceName(app.openSpaceId) }}
+            {{ planRangeText }} · 共 {{ totalHours }} 小时 / {{ itemCount }} 项 · {{ spaceName(app.openSpaceId) }}
           </template>
           <template v-else>
             想让 AI 排，直接在「对话」里说一句，它排完会让你确认；也可以自己排一份。
@@ -378,6 +449,8 @@ watch(() => app.openSpaceId, async () => {
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
     />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -545,4 +618,40 @@ html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
 .dt-row { display: flex; flex-direction: column; gap: 4px; }
 .dt-row span { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
 .dt-row p { margin: 0; font-size: 12.5px; line-height: 1.8; color: var(--ink); }
+
+/* 科目侧栏（2026-11-28） */
+.plan-wrap{display:flex;gap:1rem;align-items:flex-start;max-width:1180px;margin:0 auto;padding:0 1rem}
+.plan-rail{
+  flex:none;width:150px;display:flex;flex-direction:column;gap:.15rem;
+  padding:.4rem;border-radius:var(--r-lg);background:var(--surface-2);
+  border:1px solid var(--surface-card-border);position:sticky;top:.5rem;
+}
+.pr-item{
+  display:flex;align-items:center;justify-content:space-between;gap:.3rem;
+  padding:.35rem .45rem;border:none;border-radius:.35rem;background:transparent;
+  color:var(--text-heading-muted);font-size:.74rem;cursor:pointer;text-align:left;
+}
+.pr-item:hover{background:var(--surface-card)}
+.pr-item.on{background:var(--surface-card);color:var(--text-heading);font-weight:600}
+.pr-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pr-n{font-size:.68rem;opacity:.65}
+.plan-wrap .product-page--narrow{flex:1;min-width:0;padding:0}
+@media (max-width: 900px){.plan-wrap{flex-direction:column}.plan-rail{width:100%;flex-direction:row;flex-wrap:wrap;position:static}}
+
+/* 第二侧边栏布局（2026-11-28）：科目栏贴页面最左、通栏高度 */
+.split-page{display:flex;align-items:stretch;min-height:100%}
+.split-rail{
+  flex:none;width:188px;
+  position:sticky;top:0;align-self:flex-start;
+  max-height:calc(100vh - 56px);overflow-y:auto;
+  padding:18px 12px;
+  border-right:1px solid var(--glass-line);
+  background:linear-gradient(180deg, rgba(255,255,255,.35), rgba(255,255,255,0));
+}
+.split-body{flex:1;min-width:0}
+.split-body .product-page--narrow{max-width:none;margin:0;padding:22px 28px 56px}
+@media (max-width: 980px){
+  .split-page{flex-direction:column}
+  .split-rail{width:100%;max-height:none;position:static;border-right:none;border-bottom:1px solid var(--glass-line);padding:10px 12px}
+}
 </style>

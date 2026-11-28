@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.api.v1.documents import _read_limited
@@ -35,8 +35,16 @@ async def delete_space(space_id:int,db:AsyncSession=Depends(get_db),user_id:int=
     return None
 
 @router.get("/{space_id}/conversations",response_model=list[ConversationOut])
-async def get_conversations(space_id:int,db:AsyncSession=Depends(get_db),user_id:int=Depends(get_current_user_id)):
-    return await conversation_service.list_conversations(db,user_id,space_id)
+async def get_conversations(
+    space_id: int,
+    subject_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """`subject_id` 给了就只列这个科目的对话（侧栏按科目分组）；不给 = 全部。"""
+    return await conversation_service.list_conversations(
+        db, user_id, space_id, subject_id=subject_id
+    )
 
 @router.post("/{space_id}/conversations",response_model=ConversationOut,status_code=201)
 async def create_conversation(
@@ -45,7 +53,9 @@ async def create_conversation(
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    return await conversation_service.create_conversation(db, user_id, space_id, payload.title)
+    return await conversation_service.create_conversation(
+        db, user_id, space_id, payload.title, subject_id=payload.subject_id
+    )
 
 
 async def _require_space(db: AsyncSession, user_id: int, space_id: int) -> None:
@@ -71,6 +81,7 @@ async def list_space_documents(
 async def upload_space_document(
     space_id: int,
     file: UploadFile = File(..., description="要上传的文件"),
+    subject_id: int | None = Query(None, description="归到哪个科目；不传 = 未分类"),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
@@ -80,7 +91,8 @@ async def upload_space_document(
         raise FileTooLarge(f"文件超过 {limit // 1024 // 1024} MB")
     content = await _read_limited(file, limit)
     return await document_service.upload_documents(
-        db, user_id, Path(file.filename or "").name, content, space_id=space_id
+        db, user_id, Path(file.filename or "").name, content,
+        space_id=space_id, subject_id=subject_id,
     )
 
 
@@ -97,7 +109,7 @@ async def create_space_note(
     """
     await _require_space(db, user_id, space_id)
     return await document_service.create_note(
-        db, user_id, space_id, payload.title, payload.content
+        db, user_id, space_id, payload.title, payload.content, subject_id=payload.subject_id
     )
 
 
@@ -112,6 +124,20 @@ async def list_subjects(
 ):
     await _require_space(db, user_id, space_id)
     return await subject_service.list_subjects(db, user_id, space_id)
+
+@router.get("/{space_id}/subjects/overview")
+async def subjects_overview(
+    space_id: int,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """科目 + 每科条数（侧栏两级列表用）。未分类以 `id: null` 出现在最后一项。
+
+    ⚠️ 必须放在 `/{space_id}/subjects` **之后**吗？不 —— FastAPI 按声明顺序匹配，
+    `/subjects/overview` 比 `/subjects` 更长，不会冲突；但放在这里更直观。
+    """
+    await _require_space(db, user_id, space_id)
+    return await subject_service.overview(db, user_id, space_id)
 
 
 @router.post("/{space_id}/subjects", status_code=201, response_model=SubjectOut)

@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Date, DateTime, Index, String, Text, func, text
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -36,6 +36,13 @@ class StudyPlan(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户（租户隔离键，来自 JWT 的 sub）")
     space_id: Mapped[int] = mapped_column(
         BigInteger, comment="所属学习空间（记忆边界：计划按空间隔离）"
+    )
+    # 2026-11-28：科目成为主组织维度（侧栏按科目分文件夹）。NULL = 未分类。
+    subject_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("df_subject.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="所属科目（NULL = 未分类）；科目删除时置空而不是级联删内容",
     )
     week_start: Mapped[date] = mapped_column(Date, comment="计划起始周（通常是周一）")
     days: Mapped[list] = mapped_column(

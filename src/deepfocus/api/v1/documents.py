@@ -5,7 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.core.exceptions import FileTooLarge
 from deepfocus.deps import get_current_user_id, get_db
-from deepfocus.schemas.document import DocumentDetailsOut, DocumentListOut, DocumentOut
+from deepfocus.schemas.document import (
+    DocumentDetailsOut,
+    DocumentListOut,
+    DocumentOut,
+    DocumentUpdate,
+)
 from deepfocus.services import document_service
 
 router=APIRouter()
@@ -52,6 +57,18 @@ async def upload_document(
 @router.get("/{id}", response_model=DocumentDetailsOut)
 async def get_document(id: int, db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
     return await document_service.get_document(db, user_id, id)
+
+@router.patch("/{id}", response_model=DocumentOut)
+async def update_document(
+    id: int,
+    payload: DocumentUpdate,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """改一篇笔记的正文，改完**重新切分+向量化**（不重跑的话检索到的还是旧内容）。"""
+    doc = await document_service.update_note_content(db, user_id, id, payload.content)
+    return doc
+
 
 @router.delete("/{id}", status_code=204)
 async def delete_document(id: int, db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):

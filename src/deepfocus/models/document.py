@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     String,
@@ -40,6 +41,13 @@ class Document(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户")
     space_id: Mapped[int] = mapped_column(
         BigInteger, comment="所属学习空间（记忆边界：资料、检索、计划都按空间隔离）"
+    )
+    # 2026-11-28：科目成为主组织维度（侧栏按科目分文件夹）。NULL = 未分类。
+    subject_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("df_subject.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="所属科目（NULL = 未分类）；科目删除时置空而不是级联删内容",
     )
     source_name: Mapped[str] = mapped_column(
         String(255), comment="文档身份：离线灌库是相对路径，上传是文件名"

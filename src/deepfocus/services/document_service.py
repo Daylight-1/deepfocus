@@ -31,6 +31,7 @@ async def upload_documents(
     filename: str,
     content: bytes,
     space_id: int | None = None,
+    subject_id: int | None = None,
 ) -> Document:
     """上传一个文件 → 解析 → 切分 → 向量化 → 入库，返回文档行。
 
@@ -58,14 +59,19 @@ async def upload_documents(
     space = await ensure_default_space(db, user_id) if space_id is None else None
     sid = space_id or space.id
     doc, _ = await ingest_text(
-        db, user_id, sid, filename, text, origin_filename=filename
+        db, user_id, sid, filename, text, origin_filename=filename, subject_id=subject_id
     )
     await db.commit()
     return doc
 
 
 async def create_note(
-    db: AsyncSession, user_id: int, space_id: int, title: str, content: str
+    db: AsyncSession,
+    user_id: int,
+    space_id: int,
+    title: str,
+    content: str,
+    subject_id: int | None = None,
 ) -> Document:
     """用户手写一篇笔记 → 走和上传同一条链路（切分 + 向量化 + 落库）。
 
@@ -80,10 +86,38 @@ async def create_note(
 
     source_name = f"{title[:200]}.md"
     doc, _ = await ingest_text(
-        db, user_id, space_id, source_name, content, origin_filename=source_name
+        db, user_id, space_id, source_name, content, origin_filename=source_name, subject_id=subject_id
     )
     await db.commit()
     return doc
+
+
+async def update_note_content(
+    db: AsyncSession, user_id: int, doc_id: int, content: str
+):
+    """改一篇笔记的正文：重新切分 + 向量化（复用 ingest_text，按 source_name 覆盖）。
+
+    为什么不能只 UPDATE raw_text：检索走的是 `df_document_chunk` 的 embedding，
+    不重跑切分的话，改了正文但搜到的还是旧内容。
+    """
+    doc = await get_document(db, user_id, doc_id)
+    if not (content or "").strip():
+        raise ParseFailed("正文不能为空")
+    if doc.status == "failed":
+        # 解析失败的文档（比如扫描件）允许用户直接补正文
+        pass
+    await ingest_text(
+        db,
+        user_id,
+        doc.space_id,
+        doc.source_name,
+        content,
+        origin_filename=doc.origin_filename,
+        subject_id=doc.subject_id,
+    )
+    await db.commit()
+    refreshed = await document_repo.get_by_source(db, user_id, doc.space_id, doc.source_name)
+    return refreshed or doc
 
 
 async def get_document(db: AsyncSession, user_id: int, id: int):

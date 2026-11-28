@@ -4,8 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.models.study_record import StudyRecord
 
 
-async def create(db:AsyncSession,user_id,space_id,date,subject,duration_minutes,mood,note):
-    """创建打卡记录"""
+async def create(
+    db: AsyncSession, user_id, space_id, date, subject, duration_minutes, mood, note,
+    subject_id: int | None = None,
+):
+    """创建打卡记录（`subject` 字符串保留给历史数据，`subject_id` 是新的主关联）。"""
     study_record = StudyRecord(
         user_id=user_id,
         space_id=space_id,
@@ -14,6 +17,7 @@ async def create(db:AsyncSession,user_id,space_id,date,subject,duration_minutes,
         duration_minutes=duration_minutes,
         mood=mood,
         note=note,
+        subject_id=subject_id,
     )
     db.add(study_record)
     await db.flush()

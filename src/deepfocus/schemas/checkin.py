@@ -12,6 +12,7 @@ class CheckinCreate(BaseModel):
     mood:Literal["great","good","normal","tired"]|None=Field(default=None,description="心情")
     note:str|None=Field(default=None,max_length=200,description="备注")
     space_id:int|None=Field(default=None,description="所属空间；不传=默认空间")
+    subject_id:int|None=Field(default=None,description="所属科目 id；不传则按 subject 名字找")
 
     @field_validator("date")
     @classmethod
@@ -28,10 +29,12 @@ class CheckinOut(BaseModel):
     mood:Literal["great","good","normal","tired"]|None
     note:str|None
     created_at:datetime
+    subject_id:int|None = None
     model_config = ConfigDict(from_attributes=True)
 
 class SubjectMinutes(BaseModel):
     subject: str
+    subject_id: int | None = None
     minutes: int
 
 class DateMinutes(BaseModel):

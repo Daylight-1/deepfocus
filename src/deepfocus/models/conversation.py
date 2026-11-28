@@ -18,6 +18,13 @@ class Conversation(Base):
     space_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("df_space.id", ondelete="CASCADE"), comment="所属空间；空间删除时级联删除"
     )
+    # 2026-11-28：科目成为主组织维度（侧栏按科目分文件夹）。NULL = 未分类。
+    subject_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("df_subject.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="所属科目（NULL = 未分类）；科目删除时置空而不是级联删内容",
+    )
     title: Mapped[str] = mapped_column(String(30), comment="对话标题，取首条消息前 14 字")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), comment="创建时间"

@@ -9,7 +9,14 @@ class DocumentOut(BaseModel):
     chunk_count: int
     token_count: int
     updated_at: datetime
+    subject_id: int | None = None
     model_config = ConfigDict(from_attributes=True)
+
+class DocumentUpdate(BaseModel):
+    """改正文（2026-11-28）：保存后重新切分+向量化。"""
+
+    content: str = Field(min_length=1, max_length=200_000)
+
 
 class DocumentSummaryOut(BaseModel):
     documents:int
@@ -25,6 +32,7 @@ class NoteIn(BaseModel):
 
     title: str = Field(min_length=1, max_length=80)
     content: str = Field(min_length=1, max_length=200_000)
+    subject_id: int | None = Field(default=None, description="所属科目；不传 = 未分类")
 
 
 class DocumentDetailsOut(BaseModel):

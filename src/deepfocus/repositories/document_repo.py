@@ -21,6 +21,7 @@ async def upsert(
     token_count: int = 0,
     content_hash: str | None = None,
     raw_text: str | None = None,
+    subject_id: int | None = None,
 ) -> None:
     """按 (user_id, space_id, source_name) 写或更新一篇文档。
 
@@ -38,6 +39,7 @@ async def upsert(
         "token_count": token_count,
         "content_hash": content_hash,
         "raw_text": raw_text,
+        "subject_id": subject_id,
     }
     update_set = {
         k: v
@@ -68,6 +70,26 @@ async def get_by_source(
             Document.source_name == source_name,
         )
     )
+
+
+async def get_with_text(
+    db: AsyncSession, user_id: int, space_id: int, source_name: str
+) -> Document | None:
+    """按 source_name 取文档，**并取出 deferred 的 raw_text**（读笔记全文用）。
+
+    `raw_text` 在模型上是 `deferred=True`（列表页不加载它），
+    所以这里必须显式 `undefer`，否则访问 `doc.raw_text` 会触发异步懒加载报错。
+    """
+    stmt = (
+        select(Document)
+        .where(
+            Document.user_id == user_id,
+            Document.space_id == space_id,
+            Document.source_name == source_name,
+        )
+        .options(undefer(Document.raw_text))
+    )
+    return await db.scalar(stmt)
 
 
 async def count_by_space(db: AsyncSession, user_id: int) -> dict[int, int]:

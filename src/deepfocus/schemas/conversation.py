@@ -8,10 +8,18 @@ class ConversationOut(BaseModel):
     id:int
     title:str
     created_at:datetime
+    subject_id: int | None = None
     model_config = ConfigDict(from_attributes=True)
 
 class ConversationCreate(BaseModel):
     title:str|None = Field(default=None, max_length=30)
+    subject_id: int | None = Field(default=None, description="所属科目；不传 = 未分类")
+
+class ConversationUpdate(BaseModel):
+    """移动对话到别的科目（2026-11-28）。传 null = 挪到未分类。"""
+
+    subject_id: int | None = None
+
 
 class MessageOut(BaseModel):
     id:int
@@ -27,10 +35,17 @@ class MessageCreate(BaseModel):
     content:str = Field(min_length=1, max_length=2000)
 
 class ResumeIn(BaseModel):
-    """确认卡上的操作（2026-11-26）。
+    """确认卡上的操作（2026-11-26；2026-11-28 加 `edit`）。
 
-    approve = 就按这版存；reject = 不要这版，`message` 是给模型的理由（会回灌，它据此重排）。
+    - `approve` = 就按这版存
+    - `edit`    = **用户就地改了条目**，`days` 是改后的整份（工具层校验后直接落库，不再调模型）
+    - `reject`  = 不要这版，`message` 是给模型的理由（会回灌，它据此重排）
     """
 
-    decision: Literal["approve", "reject"]
+    decision: Literal["approve", "edit", "reject"]
     message: str | None = Field(default=None, max_length=200)
+    days: list[dict] | None = Field(
+        default=None,
+        max_length=7,
+        description="仅 decision=edit 时用：用户改后的完整条目（结构同 save_plan 的 days）",
+    )

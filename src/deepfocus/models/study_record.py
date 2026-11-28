@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Date, DateTime, Index, Integer, String, Text, func
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from deepfocus.models.base import Base
@@ -19,6 +19,13 @@ class StudyRecord(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户")
     space_id: Mapped[int] = mapped_column(
         BigInteger, comment="所属学习空间（记忆边界：统计、计划都按空间隔离）"
+    )
+    # 2026-11-28：科目成为主组织维度（侧栏按科目分文件夹）。NULL = 未分类。
+    subject_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("df_subject.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="所属科目（NULL = 未分类）；科目删除时置空而不是级联删内容",
     )
     date: Mapped[date] = mapped_column(Date, comment="打卡日期（只有年月日，不带时区）")
     subject: Mapped[str] = mapped_column(String(50), comment="学习主题（空间内的自由标签，如 LangGraph）")

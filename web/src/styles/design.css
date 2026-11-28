@@ -730,3 +730,30 @@ th { color: var(--ink-3); font-weight: 550; font-size: 11.5px; }
   }
   .df-app { transition: none; }
 }
+
+/* ---------------------------------------------------------------- 公共控件（2026-11-28 提到全局）
+ *
+ * 为什么：`.seg` / `.seg-item` / `.btn-primary` 原来只在 DocsView / PlanView 等页面的
+ * `<style scoped>` 里各自定义，新页面（题库）用了 class 却没有任何样式，
+ * 直接回落成浏览器默认按钮 —— 已在题库页踩到。
+ */
+.seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 999px; background: rgba(20, 22, 26, 0.05); }
+.seg-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 12px; border-radius: 999px; border: none;
+  background: transparent; color: var(--ink-2); font-size: 12px; cursor: pointer; transition: 140ms;
+}
+.seg-item:hover { color: var(--ink); }
+.seg-item.on { background: #fff; color: var(--ink); font-weight: 550; box-shadow: 0 1px 3px rgba(20, 22, 26, 0.1); }
+.seg-item i { font-style: normal; font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+html[data-scene="dark"] .seg { background: rgba(255, 255, 255, 0.08); }
+html[data-scene="dark"] .seg-item.on { background: rgba(255, 255, 255, 0.16); color: var(--ink); }
+
+.btn-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid var(--primary); background: var(--primary); color: var(--primary-fg);
+  font-size: 13px; cursor: pointer; transition: 140ms;
+}
+.btn-primary:hover { filter: brightness(1.06); }
+.btn-primary:disabled { opacity: .6; cursor: default; }

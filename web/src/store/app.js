@@ -142,10 +142,10 @@ export async function openSpace(spaceId) {
   await loadConversations(spaceId);
 }
 
-export async function createConversation(spaceId) {
+export async function createConversation(spaceId, subjectId = null) {
   try {
     markVisited(spaceId);
-    const conv = await convApi.create(spaceId);
+    const conv = await convApi.create(spaceId, subjectId);
     const list = app.convsBySpace[spaceId] || (app.convsBySpace[spaceId] = []);
     list.unshift(conv);
     app.expanded[spaceId] = true;
