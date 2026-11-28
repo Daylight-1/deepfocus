@@ -46,37 +46,17 @@ def _prefix(ctx: AgentContext) -> str:
     return f"{today}\n\n{memo}\n\n" if memo else f"{today}\n\n"
 
 
-def _quiz_block(state: ChatState) -> str:
-    """用户刚答完一轮卡片：把"题目 / 选择 / 正确答案"作为**系统上下文**喂进来。
-
-    为什么不拼成 HumanMessage：那会变成"用户发的提示词"，污染对话历史。
-    系统块只影响本轮。
-    """
-    fb = state.get("quiz_feedback") or {}
-    items = fb.get("items") or []
-    if not items:
-        return ""
-    return (
-        "【刚刚的作答（系统记录，不是用户说的话）】\n"
-        f"本轮共 {len(items)} 道题，用户已全部作答。\n"
-        "请逐题讲评：先一句话给结论，再讲为什么；答错的题指出错在哪；最后总结易错点。\n"
-        "不要复述这段系统记录，不要写思考过程。"
-    )
-
-
 def react_system(state: ChatState, ctx: AgentContext) -> str:
     """工具模式的系统提示：今天 + 记忆 + 基础规矩 + ReAct 规则 + 工具清单。
 
     ⚠️ 2026-11-27 补漏：之前只拼了 REACT_SYSTEM_PROMPT，把 SYSTEM_PROMPT / AGENT_PROMPT
     丢了 —— 那两段里有"通识可以用但必须标明不是笔记内容""空间与科目的用法"等硬规矩。
     """
-    quiz = _quiz_block(state)
     return (
         f"{_prefix(ctx)}"
         f"{SYSTEM_PROMPT}\n\n"
         f"{AGENT_PROMPT}\n\n"
         f"{REACT_SYSTEM_PROMPT}\n\n"
-        + (f"{quiz}\n\n" if quiz else "")
         + f"可用工具：\n{tool_catalog()}"
     )
 

@@ -95,15 +95,19 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     # 否则模型会一轮接一轮地出题（实测"无止境连续出题"）。
     if state.get("quiz_feedback") and state.get("quiz_pushed"):
         return Command(update=update, goto="write_answer")
-    if state["remaining_steps"] <= 2:
-        return Command(update=update, goto="fallback")
-    if rounds >= MAX_TOOL_ROUNDS:
-        return Command(update=update, goto="fallback")
+    # 预算闸放到"推事件"之后：否则最后一轮出的题已经落库、模型也拿到了结果，
+    # 却因为先去 fallback 而永远没有卡片（reviewer #16）
+
     if len(cited) > len(before):
         runtime.stream_writer({"type": "sources", "items": cited})   # 引用先于正文到达
 
     # 出题工具 → 推 quiz 事件，让前端在聊天里直接渲染作答卡片。
     # ⚠️ 只推 id/stem/options：**答案不能跟着事件走**（否则 DevTools 一开就看到了）
+    if state["remaining_steps"] <= 2:
+        return Command(update=update, goto="fallback")
+    if rounds >= MAX_TOOL_ROUNDS:
+        return Command(update=update, goto="fallback")
+
     for msg in latest_tool_batch(state["messages"]):
         if not isinstance(msg, ToolMessage) or msg.name != "create_questions":
             continue

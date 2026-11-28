@@ -34,6 +34,14 @@ async def create_questions(
     什么时候用：用户说"考考我 / 出几道题 / 给我出道题 / 测一下我"。
     什么时候别用：用户只是问概念、要总结、要计划——那些不是出题。
     ⚠️ 出完**不要**在正文里复述题干和选项：卡片会显示，正文只说明"出了几道、考什么范围"。
-    ⚠️ 用户答错/答对后系统会再叫你一次，那时要**先讲清楚为什么**，再按同一知识点出一道新题。
+    ⚠️ 用户答完一轮后系统会单独触发一次"讲评"，那条链路不暴露本工具，你不需要再调。
     """
+    # #9：同一轮只允许出一批题。`quiz_pushed` 为真说明这轮已经出过 ——
+    # 之前只拦"推卡片"，模型再调一次照样落库（白烧 token、题目只在题库里）
+    if getattr(runtime, "state", None) and runtime.state.get("quiz_pushed"):
+        return {
+            "status": "denied",
+            "error": {"code": "QUIZ_ALREADY_PUSHED", "message": "这一轮已经出过题了，不要重复出题"},
+            "hint": "直接告诉用户在看卡片作答即可，不要再调用本工具。",
+        }
     return await runtime.context.toolbox.create_questions(count, topic)

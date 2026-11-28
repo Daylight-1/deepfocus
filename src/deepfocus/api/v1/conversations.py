@@ -160,6 +160,13 @@ async def quiz_followup(
     quiz_items: list = []
     answered_meta: list = []
     question_ids = [a.question_id for a in payload.answers]
+    # 幂等键：同一会话 + 同一批题 + 同一批选择 → 只讲评一次
+    import hashlib
+
+    raw_key = f"{conversation_id}|" + ",".join(
+        f"{a.question_id}:{a.choice}" for a in payload.answers
+    )
+    idem = hashlib.sha1(raw_key.encode()).hexdigest()
 
     try:
         answered_meta = await conversation_service.answer_meta(
@@ -202,6 +209,7 @@ async def quiz_followup(
                         quiz_items=quiz_items,
                         answered=answered_meta,
                         question_ids=question_ids,
+                        idempotency_key=idem,
                     )
                 )
 

@@ -12,7 +12,7 @@ from deepfocus.agent.llm import build_chat_model
 from deepfocus.agent.runtime import runtime
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
-from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound
+from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound, ToolArgsInvalid
 from deepfocus.models import Conversation
 from deepfocus.repositories import conversation_repo, message_repo, space_repo, trace_repo
 from deepfocus.services import user_setting_service
@@ -466,6 +466,10 @@ async def quiz_followup_stream(conversation_id: int, user_id: int, answers: list
         raise ConversationNotFound("这些题目都不存在")
 
     tool_mode = not get_rag_settings().prepass
+    # #13：讲评依赖 agent 模式（要读 quiz_feedback 短路到 write_answer）。
+    # 旧预取路径（RAG_PREPASS=1）不认这个字段，硬跑只会拿旧历史再答一遍原问题。
+    if not tool_mode:
+        raise ToolArgsInvalid("讲评功能需要 agent 模式（RAG_PREPASS=0）")
     space_id = await _conversation_space_id(conversation_id)
     subject_id = await _conversation_subject_id(conversation_id)
     ctx = _agent_ctx(
@@ -516,6 +520,7 @@ async def append_assistant_message(
     quiz_items: list | None = None,
     answered: list | None = None,
     question_ids: list | None = None,
+    idempotency_key: str | None = None,
 ) -> None:
     """把讲评写进**卡片所在的那条 assistant 消息**（2026-11-28）。
 
@@ -538,6 +543,11 @@ async def append_assistant_message(
             return
 
         meta = dict(target.meta or {})
+        # #10：同一份作答重复调讲评（前端重试 / 双标签页）不要重复追加
+        if idempotency_key and idempotency_key in (meta.get("explain_keys") or []):
+            return
+        if idempotency_key:
+            meta["explain_keys"] = [*(meta.get("explain_keys") or []), idempotency_key]
         if quiz_items:
             meta["quiz"] = [*(meta.get("quiz") or []), *quiz_items]
         if answered:
