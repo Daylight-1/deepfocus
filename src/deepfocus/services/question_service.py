@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.models.document import Document
 from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.agent.prompts import QUIZ_SYSTEM, QUIZ_USER
+from deepfocus.core.exceptions import InsufficientMaterial, MistakeNotFound, QuestionNotFound
 from deepfocus.models.question import Mistake, Question
 
 logger = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ async def generate_questions(
     count = max(1, min(int(count), MAX_QUESTIONS))
     chunks = await _sample_chunks(db, user_id, space_id, subject_id, topic=topic)
     if not chunks:
-        raise ValueError("这个科目还没有资料，先上传/写点笔记再出题")
+        raise InsufficientMaterial("这个科目还没有资料，先上传/写点笔记再出题")
 
     if llm is None:
         from deepfocus.agent.llm import get_chat_model
@@ -190,7 +191,7 @@ async def answer_question(
         select(Question).where(Question.id == question_id, Question.user_id == user_id)
     )
     if q is None:
-        raise ValueError("题目不存在")
+        raise QuestionNotFound("题目不存在")
 
     correct = int(choice) == int(q.answer_index)
     now = datetime.now(timezone.utc)
@@ -274,7 +275,7 @@ async def answer_question(
         select(Question).where(Question.id == question_id, Question.user_id == user_id)
     )
     if q is None:
-        raise ValueError("题目不存在")
+        raise QuestionNotFound("题目不存在")
 
     correct = int(choice) == int(q.answer_index)
     now = datetime.now(timezone.utc)
@@ -397,7 +398,7 @@ async def delete_question(db: AsyncSession, user_id: int, question_id: int) -> N
         select(Question).where(Question.id == question_id, Question.user_id == user_id)
     )
     if q is None:
-        raise ValueError("题目不存在")
+        raise QuestionNotFound("题目不存在")
     await db.delete(q)
     await db.commit()
 
@@ -411,7 +412,7 @@ async def delete_mistake(db: AsyncSession, user_id: int, mistake_id: int) -> Non
         select(Mistake).where(Mistake.id == mistake_id, Mistake.user_id == user_id)
     )
     if m is None:
-        raise ValueError("错题记录不存在")
+        raise MistakeNotFound("错题记录不存在")
     await db.delete(m)
     await db.commit()
 

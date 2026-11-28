@@ -58,3 +58,9 @@ class QuizAnswer(BaseModel):
 
     question_id: int = Field(gt=0)
     choice: int = Field(ge=0, le=3)   # 和 AnswerIn 保持一致，别让越界下标进判分
+
+
+class QuizFollowupIn(BaseModel):
+    """答完一轮卡片后的讲评请求：一轮 N 道题一起提交。"""
+
+    answers: list[QuizAnswer] = Field(min_length=1, max_length=20)

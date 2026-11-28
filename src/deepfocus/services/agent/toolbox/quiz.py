@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from deepfocus.core.exceptions import ToolArgsInvalid
+from deepfocus.core.exceptions import DomainError, ToolArgsInvalid
 from deepfocus.services.agent.toolbox.base import BaseTools, _denied, _degraded, _ok
 from deepfocus.services.question_service import MAX_QUESTIONS, generate_questions
 
@@ -37,7 +37,7 @@ class QuizTools(BaseTools):
                     topic=topic,
                     llm=self._llm,
                 )
-        except ValueError as exc:  # 资料不足
+        except DomainError as exc:  # 资料不足 / 题目不存在：重试无意义
             result = _denied(ToolArgsInvalid(str(exc)))
             await self._trace("create_questions", args, result, started)
             return result

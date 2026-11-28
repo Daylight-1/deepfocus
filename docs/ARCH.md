@@ -69,7 +69,7 @@ E:\DeepFocus\
 │   │       └── admin.py              运维指标
 │   ├── schemas\                      API 契约模型（Pydantic，⭐ 路由文件里不许再写 class）
 │   │   ├── checkin.py / space.py / conversation.py / document.py
-│   │   ├── plan.py / subject.py / memory.py / question.py
+│   │   ├── plan.py / subject.py / memory.py / question.py（题库契约：GenerateIn / AnswerIn / QuestionOut / AnswerOut）
 │   │   ├── setting.py                LlmSettingOut / AvailableModelsOut
 │   │   └── user.py
 │   ├── services\                     ⭐ 业务编排 + 事务边界

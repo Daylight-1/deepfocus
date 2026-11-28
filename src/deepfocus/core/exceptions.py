@@ -74,6 +74,27 @@ class SubjectNotFound(DomainError):
     http_status = 404
 
 
+class QuestionNotFound(DomainError):
+    """题目不存在，或不属于当前用户（两种情况对外一致，不泄露存在性）。"""
+
+    code = "QUESTION_NOT_FOUND"
+    http_status = 404
+
+
+class MistakeNotFound(DomainError):
+    """错题记录不存在，或不属于当前用户。"""
+
+    code = "MISTAKE_NOT_FOUND"
+    http_status = 404
+
+
+class InsufficientMaterial(DomainError):
+    """出题素材不够（该科目还没有可用的笔记片段）。"""
+
+    code = "INSUFFICIENT_MATERIAL"
+    http_status = 400
+
+
 class DocumentNotFound(DomainError):
     code = "DOCUMENT_NOT_FOUND"
     http_status = 404

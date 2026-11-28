@@ -15,6 +15,7 @@ from deepfocus.schemas.conversation import (
     MessageCreate,
     MessageOut,
     QuizAnswer,
+    QuizFollowupIn,
     ResumeIn,
 )
 from deepfocus.core.exceptions import SubjectNotFound
@@ -131,16 +132,6 @@ async def get_pending(
 ):
     """这个会话有没有等着人点头的中断（刷新页面后靠它把确认卡捞回来）。"""
     return {"pending": await conversation_service.pending_approval(conversation_id)}
-
-
-class QuizFollowupIn(BaseModel):
-    """答完卡片后的讲解请求（2026-11-28）。
-
-    一轮卡片可能有 N 道题 —— 用户**全部答完**才讲解一次，
-    所以这里是 answers 列表，而不是单题。
-    """
-
-    answers: list[QuizAnswer] = Field(min_length=1, max_length=20)
 
 
 @router.post("/{conversation_id}/quiz-followup", response_class=EventSourceResponse)

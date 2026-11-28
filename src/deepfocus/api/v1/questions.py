@@ -8,41 +8,14 @@
 """
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.core.db import get_db
-from deepfocus.core.exceptions import ToolArgsInvalid
 from deepfocus.deps import get_current_user_id
+from deepfocus.schemas.question import AnswerIn, AnswerOut, GenerateIn, QuestionOut
 from deepfocus.services import question_service
 
 router = APIRouter()
-
-
-class GenerateIn(BaseModel):
-    subject_id: int | None = Field(default=None, description="按科目出题；不传=整个空间")
-    count: int = Field(default=5, ge=1, le=10, description="出几道（1~10）")
-
-
-class AnswerIn(BaseModel):
-    choice: int = Field(ge=0, le=3, description="你选的选项下标（0~3）")
-
-
-class QuestionOut(BaseModel):
-    id: int
-    subject_id: int | None = None
-    stem: str
-    options: list[str]
-    answer_index: int
-    explanation: str = ""
-    source_heading: str = ""
-
-
-class AnswerOut(BaseModel):
-    correct: bool
-    answer_index: int
-    explanation: str
-    mastery: int | None = None
 
 
 @router.post("/spaces/{space_id}/questions/generate", response_model=list[QuestionOut])
@@ -60,20 +33,15 @@ async def generate(
     from deepfocus.services import conversation_service
 
     llm = await conversation_service._user_llm(user_id)
-    try:
-        rows = await question_service.generate_questions(
-            db, user_id, space_id, subject_id=payload.subject_id, count=payload.count, llm=llm
-        )
-    except ValueError as exc:
-        raise ToolArgsInvalid(str(exc)) from exc
-    return [
-        QuestionOut(
-            id=q.id, subject_id=q.subject_id, stem=q.stem, options=q.options,
-            answer_index=q.answer_index, explanation=q.explanation or "",
-            source_heading=q.source_heading or "",
-        )
-        for q in rows
-    ]
+    return await question_service.generate_questions(
+        db,
+        user_id,
+        space_id,
+        subject_id=payload.subject_id,
+        count=payload.count,
+        topic=payload.topic,
+        llm=llm,
+    )
 
 
 @router.get("/questions", response_model=list[QuestionOut])
@@ -84,17 +52,9 @@ async def list_questions(
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    rows = await question_service.list_questions(
+    return await question_service.list_questions(
         db, user_id, space_id=space_id, subject_id=subject_id, limit=limit
     )
-    return [
-        QuestionOut(
-            id=q.id, subject_id=q.subject_id, stem=q.stem, options=q.options,
-            answer_index=q.answer_index, explanation=q.explanation or "",
-            source_heading=q.source_heading or "",
-        )
-        for q in rows
-    ]
 
 
 @router.post("/questions/{question_id}/answer", response_model=AnswerOut)
@@ -105,11 +65,7 @@ async def answer(
     user_id: int = Depends(get_current_user_id),
 ):
     """作答。答错自动进错题本（掌握度 0），答对且之前在错题本里则掌握度 +1。"""
-    try:
-        result = await question_service.answer_question(db, user_id, question_id, payload.choice)
-    except ValueError as exc:
-        raise ToolArgsInvalid(str(exc)) from exc
-    return AnswerOut(**result)
+    return AnswerOut(**await question_service.answer_question(db, user_id, question_id, payload.choice))
 
 
 @router.delete("/questions/{question_id}", status_code=204)
@@ -119,10 +75,7 @@ async def delete_question(
     user_id: int = Depends(get_current_user_id),
 ):
     """删一道题（连带它的错题记录，外键级联）。"""
-    try:
-        await question_service.delete_question(db, user_id, question_id)
-    except ValueError as exc:
-        raise ToolArgsInvalid(str(exc)) from exc
+    await question_service.delete_question(db, user_id, question_id)
     return None
 
 
@@ -162,8 +115,5 @@ async def delete_mistake(
     user_id: int = Depends(get_current_user_id),
 ):
     """删一条错题记录（题目保留在题库里）。"""
-    try:
-        await question_service.delete_mistake(db, user_id, mistake_id)
-    except ValueError as exc:
-        raise ToolArgsInvalid(str(exc)) from exc
+    await question_service.delete_mistake(db, user_id, mistake_id)
     return None
