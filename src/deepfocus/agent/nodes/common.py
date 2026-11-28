@@ -9,8 +9,11 @@ from langgraph.runtime import Runtime
 
 from deepfocus.agent.context import AgentContext
 
-# 产品闸：一轮最多跑几轮工具（超过就去 fallback，防"查了还想查"）
-MAX_TOOL_ROUNDS = 4
+# 产品闸：一轮最多跑几轮工具（超过就去 fallback，防"查了还想查"）。
+# 2026-11-28：4 → 6 → 8。真实"排一份计划"要 5~7 步（查统计 → 查科目 → 查章节 ×2~3 → 存 → 校验重试），
+# 4 轮会砍在存之前，6 轮仍偶发不够（实测 3 次 search_notes 就吃掉一半）。
+# 上限只是保险丝：不触发时零成本，触发时才多花钱。
+MAX_TOOL_ROUNDS = 8
 
 # 哪些工具返回的块要进引用列表（两级检索都算：一级召回 + 二级展开）
 CITE_TOOLS = {"search_notes", "fetch_chunk_context"}

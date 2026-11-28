@@ -32,20 +32,26 @@ def _to_days(payload: PlanCreate | PlanUpdate) -> list[dict] | None:
 async def list_plans(
     limit: int = Query(20, ge=1, le=100),
     space_id: int | None = Query(None, description="只看某个空间的计划；不传=全部"),
+    subject_id: int | None = Query(None, description="只看某个科目的计划"),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    plans = await plan_service.list_plans(db, user_id, limit, space_id=space_id)
+    plans = await plan_service.list_plans(
+        db, user_id, limit, space_id=space_id, subject_id=subject_id
+    )
     return [PlanOut.from_model(p) for p in plans]
 
 
 @router.get("/current", response_model=PlanCurrentOut)
 async def current_plan(
     space_id: int | None = Query(None, description="这个空间当前生效的计划"),
+    subject_id: int | None = Query(None, description="这个科目当前生效的计划"),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    plan = await plan_service.get_current(db, user_id, space_id=space_id)
+    plan = await plan_service.get_current(
+        db, user_id, space_id=space_id, subject_id=subject_id
+    )
     if plan is None:
         # 契约要求：没有生效计划时返回 {"plan_id": null}，不是 404
         return PlanCurrentOut()
@@ -67,7 +73,7 @@ async def save_plan(
     plan = await plan_service.save_plan(
         db,
         user_id,
-        week_start=payload.week_start,
+        week_start=payload.start_date,   # 列名历史原因：这里承载「计划起始日」
         days=_to_days(payload),
         note=payload.note,
     )

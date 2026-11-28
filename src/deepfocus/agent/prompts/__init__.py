@@ -4,8 +4,10 @@
     chat.py       对话侧（旧 RAG 路径 SYSTEM/RAG/NO_RAG + 工具模式 AGENT_PROMPT）
     react.py      一步决策（REACT_SYSTEM_PROMPT）
     final.py      收工写作（FINAL_SYSTEM）
+    quiz.py       AI 出题（QUIZ_SYSTEM / QUIZ_USER）
     retrieval.py  检索链路（REWRITE_PROMPT / RERANK_PROMPT）
 
+⚠️ **所有提示词都必须放这里**，不要写在 service / node 里（2026-11-28 约定）。
 组装（拼今天日期、记忆块、工具清单）在 `agent/nodes/system.py` ——
 那里才允许依赖 state / context / tools。
 """
@@ -18,6 +20,7 @@ from deepfocus.agent.prompts.chat import (
 )
 from deepfocus.agent.prompts.final import FINAL_SYSTEM
 from deepfocus.agent.prompts.react import REACT_SYSTEM_PROMPT
+from deepfocus.agent.prompts.quiz import QUIZ_SYSTEM, QUIZ_USER
 from deepfocus.agent.prompts.retrieval import RERANK_PROMPT, REWRITE_PROMPT
 
 __all__ = [
@@ -25,6 +28,8 @@ __all__ = [
     "FINAL_SYSTEM",
     "NO_RAG_PROMPT",
     "RAG_PROMPT",
+    "QUIZ_SYSTEM",
+    "QUIZ_USER",
     "REACT_SYSTEM_PROMPT",
     "RERANK_PROMPT",
     "REWRITE_PROMPT",

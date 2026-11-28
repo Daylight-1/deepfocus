@@ -19,10 +19,10 @@ from langgraph.types import Command
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.tools import ALL_TOOLS
 
-WEEK_START = "2026-11-23"  # 周一
+WEEK_START = "2026-12-01"  # 起始日（按天算，不必是周一）
 DAYS = [
     {
-        "date": "2026-11-23",
+        "date": "2026-12-01",
         "dow": "周一",
         "items": [{"subject": "LangGraph", "minutes": 90, "reason": "中断章掌握一般，补一次"}],
     }
@@ -35,10 +35,12 @@ class FakeToolBox:
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
         self.last_thread_id: str | None = "未调用"
+        self.last_days: list[dict] | None = None
 
     async def save_plan(self, week_start, days, note="", thread_id=None):
         self.calls.append(("save_plan", week_start))
         self.last_thread_id = thread_id
+        self.last_days = days
         return {"status": "ok", "plan_id": 7, "superseded": 1}
 
     async def delete_plan(self, plan_id):
@@ -48,6 +50,25 @@ class FakeToolBox:
     async def list_plans(self, limit=5):
         self.calls.append(("list_plans", limit))
         return {"status": "empty", "plans": []}
+
+    async def list_notes(self, limit=20):
+        self.calls.append(("list_notes", limit))
+        return {"status": "ok", "count": 1, "notes": [{"title": "A", "chunks": 3}]}
+
+    async def read_note(self, title, max_chars=6000):
+        self.calls.append(("read_note", title))
+        return {"status": "ok", "title": title, "chars": 12, "content": "正文内容"}
+
+    async def note_meta(self, title):
+        return {"exists": True, "chunks": 3, "chars": 120, "source_name": f"{title}.md"}
+
+    async def write_note(self, title, content):
+        self.calls.append(("write_note", title))
+        return {"status": "ok", "title": title, "chunks": 2}
+
+    async def delete_note(self, title):
+        self.calls.append(("delete_note", title))
+        return {"status": "ok", "deleted": True}
 
     async def list_spaces(self):
         self.calls.append(("list_spaces", None))
@@ -111,11 +132,11 @@ async def test_save_plan_waits_for_confirmation():
     box = FakeToolBox()
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
-    cfg, payload = await _run_until_pause(g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "wr-1")
+    cfg, payload = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-1")
 
     assert payload is not None, "save_plan 必须先停等人确认"
     assert payload["action"] == "save_plan"
-    assert payload["draft"]["week_start"] == WEEK_START
+    assert payload["draft"]["week_start"] == WEEK_START   # draft 仍用列名 week_start
     assert payload["draft"]["days"][0]["items"][0]["subject"] == "LangGraph"
     assert box.calls == [], "确认之前一行都不许写"
 
@@ -128,7 +149,7 @@ async def test_save_plan_rejected_writes_nothing():
     box = FakeToolBox()
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
-    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "wr-2")
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-2")
 
     state = await _resume(g, cfg, ctx, False)
     body = _last_tool_payload(state)
@@ -143,7 +164,7 @@ async def test_save_plan_reject_with_reason_reaches_model():
     box = FakeToolBox()
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
-    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "wr-3")
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-3")
 
     state = await _resume(g, cfg, ctx, {"decision": "reject", "message": "周三别排，我最累"})
     body = _last_tool_payload(state)
@@ -158,11 +179,188 @@ async def test_structured_approve_writes():
     box = FakeToolBox()
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
-    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "wr-4")
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-4")
 
     state = await _resume(g, cfg, ctx, {"decision": "approve"})
     assert _last_tool_payload(state)["status"] == "ok"
     assert box.calls == [("save_plan", WEEK_START)]
+
+
+async def test_save_plan_edit_writes_user_edited_days():
+    """`edit`：用户就地改条目后，按他给的那份落库 —— 不重新调模型、不重新排。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-5")
+
+    edited = [
+        {
+            "date": "2026-12-01",
+            "dow": "周一",
+            "items": [{"subject": "LangGraph", "minutes": 30, "reason": "用户压到 30 分钟"}],
+        }
+    ]
+    state = await _resume(g, cfg, ctx, {"decision": "edit", "days": edited})
+
+    assert _last_tool_payload(state)["status"] == "ok"
+    assert box.calls == [("save_plan", WEEK_START)]
+    assert box.last_days[0]["items"][0]["minutes"] == 30, f"用户改的分钟数没生效：{box.last_days}"
+
+
+async def test_save_plan_edit_rejects_over_480_minutes():
+    """`edit` 也要过校验：用户自己改超了 8 小时，一样要拒（不能因为"是人改的就放行"）。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-6")
+
+    too_long = [
+        {
+            "date": "2026-12-01",
+            "dow": "周一",
+            # 每项 200 分钟（单项上限 240）→ 3 项合计 600 > 480，卡在"单日合计"那道闸
+            "items": [
+                {"subject": "LangGraph", "minutes": 200, "reason": "改超了"},
+                {"subject": "RAG", "minutes": 200, "reason": "改超了"},
+                {"subject": "Agent", "minutes": 200, "reason": "改超了"},
+            ],
+        }
+    ]
+    state = await _resume(g, cfg, ctx, {"decision": "edit", "days": too_long})
+
+    body = _last_tool_payload(state)
+    assert body["status"] == "denied"
+    assert "600" in body["error"]["message"], f"要把具体原因透出来，而不是只说格式错：{body}"
+    assert box.calls == [], "超限就不该落库"
+
+
+async def test_save_plan_edit_without_days_denied():
+    """`edit` 但没带 days：拒绝并给出可读原因，不能让工具炸。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "wr-7")
+
+    state = await _resume(g, cfg, ctx, {"decision": "edit"})
+
+    body = _last_tool_payload(state)
+    assert body["status"] == "denied"
+    assert box.calls == []
+
+
+async def test_save_plan_rejects_empty_items():
+    """空壳计划必须被拦（2026-11-28 真机踩到）：模型只把内容写在正文里，参数给 items=[]。
+
+    不拦的后果：空计划落库并**覆盖同周旧计划**，用户看到"计划页是空的"（实际库里有一条空计划）。
+    """
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    empty = [{"date": "2026-12-01", "dow": "周一", "items": []}]
+
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": empty}), "wr-8")
+    body = _last_tool_payload(await _resume(g, cfg, ctx, {"decision": "approve"}))
+
+    assert body["status"] == "denied"
+    assert "空的" in body["error"]["message"] or "没有" in body["error"]["message"]
+    assert box.calls == [], "空计划绝不能落库"
+
+
+async def test_save_plan_rejects_partially_empty_days():
+    """有一天是空的也要拦：要么排上，要么把那一天从 days 里去掉。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    days = DAYS + [{"date": "2026-12-02", "dow": "周二", "items": []}]
+
+    cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": days}), "wr-9")
+    body = _last_tool_payload(await _resume(g, cfg, ctx, {"decision": "approve"}))
+
+    assert body["status"] == "denied"
+    assert "2026-12-02" in body["error"]["message"], f"要指出是哪一天空了：{body}"
+    assert box.calls == []
+
+
+async def test_list_notes_readonly():
+    """清单是只读工具：不中断、不打扰用户。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, payload = await _run_until_pause(g, ctx, _ai("list_notes", {"limit": 5}), "n-1")
+
+    assert payload is None, "只读工具不该中断"
+    assert [c[0] for c in box.calls] == ["list_notes"]
+
+
+async def test_read_note_readonly():
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    _, payload = await _run_until_pause(g, ctx, _ai("read_note", {"title": "A"}), "n-2")
+
+    assert payload is None
+    assert [c[0] for c in box.calls] == ["read_note"]
+
+
+async def test_write_note_waits_for_confirmation():
+    """写笔记必须先 interrupt；确认后才落库。"""
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, payload = await _run_until_pause(
+        g, ctx, _ai("write_note", {"title": "A", "content": "正文"}), "n-3"
+    )
+
+    assert payload is not None, "写笔记必须先停等人确认"
+    assert payload["action"] == "write_note"
+    assert payload["draft"]["title"] == "A"
+    assert box.calls == [], "没确认就不该写"
+
+    state = await _resume(g, cfg, ctx, {"decision": "approve"})
+    assert _last_tool_payload(state)["status"] == "ok"
+    assert box.calls == [("write_note", "A")]
+
+
+async def test_write_note_rejected_writes_nothing():
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(
+        g, ctx, _ai("write_note", {"title": "A", "content": "正文"}), "n-4"
+    )
+
+    state = await _resume(g, cfg, ctx, {"decision": "reject", "message": "先别写"})
+    body = _last_tool_payload(state)
+
+    assert body["status"] == "denied"
+    assert body["error"]["code"] == "USER_CANCELLED"
+    assert box.calls == []
+
+
+async def test_delete_note_waits_for_confirmation():
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, payload = await _run_until_pause(g, ctx, _ai("delete_note", {"title": "A"}), "n-5")
+
+    assert payload is not None
+    assert payload["action"] == "delete_note"
+    assert box.calls == []
+
+    state = await _resume(g, cfg, ctx, {"decision": "approve"})
+    assert _last_tool_payload(state)["status"] == "ok"
+    assert box.calls == [("delete_note", "A")]
+
+
+async def test_delete_note_rejected_keeps_file():
+    box = FakeToolBox()
+    g = _graph()
+    ctx = AgentContext(user_id=1, toolbox=box)
+    cfg, _ = await _run_until_pause(g, ctx, _ai("delete_note", {"title": "A"}), "n-6")
+
+    state = await _resume(g, cfg, ctx, {"decision": "reject"})
+    assert _last_tool_payload(state)["status"] == "denied"
+    assert box.calls == []
 
 
 async def test_save_plan_records_thread_id_from_config():
@@ -171,7 +369,7 @@ async def test_save_plan_records_thread_id_from_config():
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
     cfg, _ = await _run_until_pause(
-        g, ctx, _ai("save_plan", {"week_start": WEEK_START, "days": DAYS}), "conv-42"
+        g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": DAYS}), "conv-42"
     )
 
     await _resume(g, cfg, ctx, True)

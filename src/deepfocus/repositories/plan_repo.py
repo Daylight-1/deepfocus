@@ -34,29 +34,48 @@ async def get_active(db: AsyncSession, user_id: int, week_start) -> StudyPlan | 
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def get_latest_active(
-    db: AsyncSession, user_id: int, space_id: int | None = None
-) -> StudyPlan | None:
-    """最近一周的生效计划（`GET /plans/current` 用）。
-
-    注意不是"本周"：用户可能提前排了下周的计划，那时 current 应该是下周那份。
+async def list_active(
+    db: AsyncSession, user_id: int, space_id: int | None = None, subject_id: int | None = None
+) -> Sequence[StudyPlan]:
+    """取所有生效计划（按起始日倒序）。**选哪一个**由 service 决定 —— 按天算之后，
+    "当前计划"要看区间是否覆盖今天，光靠 SQL 排序定不了（end 存在 jsonb 里）。
     """
     stmt = select(StudyPlan).where(
         StudyPlan.user_id == user_id, StudyPlan.status == "approved"
     )
     if space_id is not None:
         stmt = stmt.where(StudyPlan.space_id == space_id)
-    stmt = stmt.order_by(StudyPlan.week_start.desc(), StudyPlan.id.desc()).limit(1)
-    return (await db.execute(stmt)).scalar_one_or_none()
+    if subject_id is not None:
+        stmt = stmt.where(StudyPlan.subject_id == subject_id)
+    stmt = stmt.order_by(StudyPlan.week_start.desc(), StudyPlan.id.desc()).limit(20)
+    return (await db.execute(stmt)).scalars().all()
+
+
+async def get_latest_active(
+    db: AsyncSession, user_id: int, space_id: int | None = None
+) -> StudyPlan | None:
+    """最近一份生效计划（按起始日倒序）。
+
+    ⚠️ 只作兜底：按天算之后"当前计划"应该是**覆盖今天**的那份，
+    用 `plan_service.get_current()` 的选取逻辑，别直接用它。
+    """
+    plans = await list_active(db, user_id, space_id=space_id)
+    return plans[0] if plans else None
 
 
 async def list_by_user(
-    db: AsyncSession, user_id: int, limit: int = 20, space_id: int | None = None
+    db: AsyncSession,
+    user_id: int,
+    limit: int = 20,
+    space_id: int | None = None,
+    subject_id: int | None = None,
 ) -> Sequence[StudyPlan]:
     """按周倒序取最近若干份计划（含历史 superseded）；space_id 给了就只取该空间。"""
     stmt = select(StudyPlan).where(StudyPlan.user_id == user_id)
     if space_id is not None:
         stmt = stmt.where(StudyPlan.space_id == space_id)
+    if subject_id is not None:
+        stmt = stmt.where(StudyPlan.subject_id == subject_id)
     stmt = (
         stmt
         .order_by(StudyPlan.week_start.desc(), StudyPlan.id.desc())
@@ -73,6 +92,7 @@ async def create(
     days: list,
     note: str = "",
     thread_id: str | None = None,
+    subject_id: int | None = None,
 ) -> StudyPlan:
     plan = StudyPlan(
         user_id=user_id,
@@ -81,6 +101,7 @@ async def create(
         days=days,
         note=note,
         thread_id=thread_id,
+        subject_id=subject_id,
     )
     db.add(plan)
     await db.flush()

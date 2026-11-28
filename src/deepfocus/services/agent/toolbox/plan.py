@@ -35,23 +35,20 @@ from deepfocus.services.agent.toolbox.base import (
 logger = logging.getLogger(__name__)
 
 
-def _parse_week_start(raw: str) -> dt.date:
-    """校验 week_start：ISO 日期 + 必须是周一。"""
+def _parse_start_date(raw: str) -> dt.date:
+    """校验起始日：ISO 日期即可（2026-11-28 起**不再要求周一** —— 计划按天算）。"""
     try:
-        day = dt.date.fromisoformat(str(raw))
+        return dt.date.fromisoformat(str(raw))
     except ValueError as exc:
-        raise ToolArgsInvalid(f"week_start 必须是 YYYY-MM-DD：{raw!r}") from exc
-    if day.weekday() != 0:
-        raise ToolArgsInvalid(f"week_start 必须是周一，{raw} 是 {day.strftime('%A')}")
-    return day
+        raise ToolArgsInvalid(f"start_date 必须是 YYYY-MM-DD：{raw!r}") from exc
 
 
 def _validate_days(days: list) -> list[dict]:
     """只校验形状与上限，**不校验科目名是否已存在**（用户可能要开始学新科目）。"""
     if not days or not isinstance(days, list):
         raise ToolArgsInvalid("days 必须是非空数组")
-    if len(days) > 7:
-        raise ToolArgsInvalid("days 最多 7 项")
+    if len(days) > 31:
+        raise ToolArgsInvalid("days 最多 31 天")
 
     cleaned: list[dict] = []
     for index, day in enumerate(days):
@@ -74,21 +71,21 @@ class PlanTools(BaseTools):
 
     async def save_plan(
         self,
-        week_start: str,
+        start_date: str,
         days: list,
         note: str = "",
         thread_id: str | None = None,
     ) -> dict:
-        """保存某一周的计划：同周已有生效计划 → 旧的转 superseded，再插新的一份。
+        """保存一份计划：起始日相同已有生效计划 → 旧的转 superseded，再插新的一份。
 
         `thread_id` 由**调用层**给（工具从 `runtime.config["configurable"]["thread_id"]` 取）：
         计划记录要能回指是哪个会话生成的，工具自己猜不出来。前端直接调 CRUD 时这里是 `None`。
         """
         started = time.perf_counter()
-        args = {"week_start": week_start, "days": days, "note": note}
+        args = {"start_date": start_date, "days": days, "note": note}
 
         try:
-            week = _parse_week_start(week_start)
+            week = _parse_start_date(start_date)
             cleaned = _validate_days(days)
         except ToolArgsInvalid as exc:
             result = _denied(exc)

@@ -1,58 +1,101 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+MAX_PLAN_DAYS = 31          # 一个计划最多跨 31 天（"一个月"就是 30 天）
+MAX_ITEMS_PER_DAY = 6
+MAX_DAY_MINUTES = 480       # 单日 8 小时上限（防"今天学 12 小时"这种没法执行的安排）
 
 
 class PlanItem(BaseModel):
-    subject: str = Field(..., min_length=1, max_length=50, description="科目名（建议取自用户的科目清单）")
+    """计划里的一项：学什么、多久、怎么做、看哪篇笔记。"""
+
+    subject: str = Field(..., min_length=1, max_length=50, description="科目名（取自用户的科目清单）")
     minutes: int = Field(..., ge=15, le=240, description="单项时长（分钟），15~240")
-    reason: str = Field(default="", max_length=120, description="为什么排这一项")
     detail: str = Field(
         default="",
-        max_length=160,
+        max_length=300,
         description="这一项具体学什么：章节 / 知识点，例如「B+ 树索引结构、回表与覆盖索引」",
     )
+    steps: list[str] = Field(
+        default_factory=list,
+        max_length=4,
+        description="具体动作 2~4 条，每条一句话，例如「读第 4 章 4.2」「做 3 道状态机题」",
+    )
+    refs: list[str] = Field(
+        default_factory=list,
+        max_length=3,
+        description="对应的笔记文件名（原样照抄 search_notes 返回的 source_name），前端可点开",
+    )
+    reason: str = Field(default="", max_length=160, description="为什么排这一项")
+
+    @field_validator("steps", "refs")
+    @classmethod
+    def _each_line_short(cls, v: list[str]) -> list[str]:
+        for line in v:
+            if len(line) > 120:
+                raise ValueError("steps / refs 的每条不超过 120 字")
+        return v
 
 
 class PlanDay(BaseModel):
     date: date
     dow: str = Field(default="", max_length=8, description="星期几，如「周一」；只用于展示")
-    items: list[PlanItem] = Field(default_factory=list)
+    items: list[PlanItem] = Field(default_factory=list, max_length=MAX_ITEMS_PER_DAY)
 
     @field_validator("items")
     @classmethod
     def _daily_total(cls, items: list[PlanItem]) -> list[PlanItem]:
         total = sum(i.minutes for i in items)
-        if total > 480:
+        if total > MAX_DAY_MINUTES:
             raise ValueError(f"单日合计 {total} 分钟超过 8 小时上限，用户不会照着做")
         return items
 
 
-class PlanCreate(BaseModel):
-    week_start: date = Field(..., description="计划起始周，必须是周一")
-    days: list[PlanDay] = Field(..., min_length=1, max_length=7)
-    note: str = Field(default="", max_length=120, description="汇总说明，如「总计 8.2 小时」")
+class PlanRange(BaseModel):
+    """计划的日期区间校验（按天，不按周）。
 
-    @field_validator("week_start")
-    @classmethod
-    def _must_be_monday(cls, v: date) -> date:
-        if v.weekday() != 0:
-            raise ValueError("week_start 必须是周一（weekday()==0）")
-        return v
+    规则：
+      - 天数 1~31；
+      - `days` 里的日期必须**严格递增**且落在 [start_date, start_date + 30] 内；
+      - 允许中间空几天（休息日不排），但不允许乱序/超界。
+    """
+
+    start_date: date
+    days: list[PlanDay] = Field(..., min_length=1, max_length=MAX_PLAN_DAYS)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "PlanRange":
+        dates = [d.date for d in self.days]
+        if dates != sorted(dates):
+            raise ValueError("days 必须按日期升序")
+        if len(set(dates)) != len(dates):
+            raise ValueError("days 里有重复日期")
+        span = (dates[-1] - self.start_date).days
+        if span < 0 or span >= MAX_PLAN_DAYS:
+            raise ValueError(f"日期超出一个计划的范围：start={self.start_date}，最后一天 {dates[-1]}")
+        return self
+
+
+class PlanCreate(PlanRange):
+    """用户直接建计划（HTTP CRUD）。`start_date` 不必是周一 —— 计划按天算。"""
+
+    note: str = Field(default="", max_length=120, description="汇总说明，如「总计 8.2 小时」")
 
 
 class PlanUpdate(BaseModel):
-    days: list[PlanDay] | None = Field(default=None, min_length=1, max_length=7)
+    days: list[PlanDay] | None = Field(default=None, min_length=1, max_length=MAX_PLAN_DAYS)
     note: str | None = Field(default=None, max_length=120)
 
 
 class PlanOut(BaseModel):
     plan_id: int
-    week_start: date
+    week_start: date          # 列名历史原因：这里承载"计划起始日"（不一定是周一）
     days: list[PlanDay]
     note: str
     status: str
     created_at: datetime
+    subject_id: int | None = None
 
     @classmethod
     def from_model(cls, plan) -> "PlanOut":
@@ -63,6 +106,7 @@ class PlanOut(BaseModel):
             note=plan.note or "",
             status=plan.status,
             created_at=plan.created_at,
+            subject_id=plan.subject_id,
         )
 
 
@@ -74,3 +118,4 @@ class PlanCurrentOut(BaseModel):
     days: list[PlanDay] | None = None
     note: str | None = None
     created_at: datetime | None = None
+    subject_id: int | None = None

@@ -14,7 +14,14 @@
 """
 
 from deepfocus.agent.tools.memory import recall_memory, remember_global, remember_space
-from deepfocus.agent.tools.notes import fetch_chunk_context, search_notes
+from deepfocus.agent.tools.notes import (
+    delete_note,
+    fetch_chunk_context,
+    list_notes,
+    read_note,
+    search_notes,
+    write_note,
+)
 from deepfocus.agent.tools.plan import delete_plan, list_plans, save_plan
 from deepfocus.agent.tools.study import get_study_stats, list_spaces
 
@@ -22,6 +29,10 @@ from deepfocus.agent.tools.study import get_study_stats, list_spaces
 ALL_TOOLS = [
     search_notes,
     fetch_chunk_context,
+    list_notes,
+    read_note,
+    write_note,
+    delete_note,
     get_study_stats,
     list_spaces,
     save_plan,
@@ -44,4 +55,8 @@ __all__ = [
     "remember_global",
     "remember_space",
     "search_notes",
+    "list_notes",
+    "read_note",
+    "write_note",
+    "delete_note",
 ]

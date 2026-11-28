@@ -11,7 +11,8 @@ import logging
 import time
 
 from deepfocus.core.exceptions import DbUnavailable, RetrievalDegraded, ToolArgsInvalid
-from deepfocus.repositories import document_chunk_repo
+from deepfocus.repositories import document_chunk_repo, document_repo
+from deepfocus.services import document_service
 from deepfocus.services.agent.toolbox.base import (
     FETCH_MAX_CHUNKS,
     BaseTools,
@@ -181,4 +182,162 @@ class NotesTools(BaseTools):
             )
 
         await self._trace("fetch_chunk_context", args, result, started)
+        return result
+
+
+    # ---------------- 笔记 CRUD（2026-11-28） ----------------
+    # 和检索共用同一份语料：写入走 document_service.create_note（切分 + 向量化），
+    # 所以写完立刻就能被 search_notes 搜到；删除同样是两表同事务。
+
+    @staticmethod
+    def _source_of(title: str) -> str:
+        name = (title or "").strip()
+        if not name:
+            raise ToolArgsInvalid("标题不能为空")
+        return name if name.lower().endswith(".md") else f"{name[:200]}.md"
+
+    async def list_notes(self, limit: int = 20) -> dict:
+        """列当前空间的笔记（标题 / 块数 / 更新时间）。只读，不等价于检索。"""
+        started = time.perf_counter()
+        limit = max(1, min(int(limit), 50))
+        args = {"limit": limit}
+        try:
+            async with self._session() as db:
+                docs = await document_repo.list_by_user(db, self._user_id, space_id=self._space_id)
+        except Exception as exc:  # noqa: BLE001
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("list_notes", args, result, started)
+            return result
+
+        notes = [
+            {
+                "title": d.source_name[:-3] if d.source_name.endswith(".md") else d.source_name,
+                "chunks": d.chunk_count,
+                "tokens": d.token_count,
+                "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+            }
+            for d in docs[:limit]
+        ]
+        result = _ok(
+            count=len(notes),
+            total=len(docs),
+            notes=notes,
+            hint="这是笔记清单（按标题排序）。要看全文用 read_note；找内容用 search_notes。",
+        )
+        await self._trace("list_notes", args, result, started)
+        return result
+
+    async def read_note(self, title: str, max_chars: int = 6000) -> dict:
+        """按标题读一篇笔记的全文（截断到 max_chars）。"""
+        started = time.perf_counter()
+        max_chars = max(500, min(int(max_chars), 12000))
+        args = {"title": title, "max_chars": max_chars}
+        try:
+            source = self._source_of(title)
+        except ToolArgsInvalid as exc:
+            result = _denied(exc)
+            await self._trace("read_note", args, result, started)
+            return result
+
+        try:
+            async with self._session() as db:
+                doc = await document_repo.get_with_text(db, self._user_id, self._space_id, source)
+        except Exception as exc:  # noqa: BLE001
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("read_note", args, result, started)
+            return result
+
+        if doc is None:
+            result = _empty(
+                count=0,
+                hint=f"没有《{source}》这篇。先用 list_notes 看现有标题，或者用 search_notes 找内容。",
+            )
+            await self._trace("read_note", args, result, started)
+            return result
+
+        text = doc.raw_text or ""
+        clipped, truncated = _clip(text, max_chars)
+        result = _ok(
+            title=source[:-3] if source.endswith(".md") else source,
+            chars=len(text),
+            chunks=doc.chunk_count,
+            content=clipped,
+            truncated=truncated,
+            hint="这是笔记原文。引用时说明是用户的笔记内容。",
+        )
+        await self._trace("read_note", args, result, started)
+        return result
+
+    async def note_meta(self, title: str) -> dict:
+        """写/删之前的现状：存不存在、多少块、多少字。给确认卡用。"""
+        try:
+            source = self._source_of(title)
+        except ToolArgsInvalid:
+            return {"exists": False, "chunks": 0, "chars": 0, "source_name": ""}
+        async with self._session() as db:
+            doc = await document_repo.get_with_text(db, self._user_id, self._space_id, source)
+        if doc is None:
+            return {"exists": False, "chunks": 0, "chars": 0, "source_name": source}
+        return {
+            "exists": True,
+            "chunks": doc.chunk_count,
+            "chars": len(doc.raw_text or ""),
+            "source_name": source,
+        }
+
+    async def write_note(self, title: str, content: str) -> dict:
+        """新建或覆盖一篇笔记（按标题幂等），走同一条切分/向量化链路。"""
+        started = time.perf_counter()
+        args = {"title": title, "chars": len(content or "")}
+        try:
+            source = self._source_of(title)
+            async with self._session() as db:
+                doc = await document_service.create_note(
+                    db, self._user_id, self._space_id, source[:-3], content
+                )
+        except ToolArgsInvalid as exc:
+            result = _denied(exc)
+            await self._trace("write_note", args, result, started)
+            return result
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("write_note 落库失败", exc_info=True)
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("write_note", args, result, started)
+            return result
+
+        result = _ok(
+            title=source[:-3] if source.endswith(".md") else source,
+            chunks=doc.chunk_count,
+            chars=len(content or ""),
+            hint="已写入并重建索引，下次检索就能搜到这篇。",
+        )
+        await self._trace("write_note", args, result, started)
+        return result
+
+    async def delete_note(self, title: str) -> dict:
+        """删除一篇笔记（文档 + 分块同事务）。"""
+        started = time.perf_counter()
+        args = {"title": title}
+        try:
+            source = self._source_of(title)
+            async with self._session() as db:
+                doc = await document_repo.get_by_source(db, self._user_id, self._space_id, source)
+                if doc is None:
+                    result = _empty(count=0, hint=f"没有《{source}》这篇，先 list_notes 确认标题。")
+                    await self._trace("delete_note", args, result, started)
+                    return result
+                await document_service.delete_document(db, self._user_id, doc.id)
+        except ToolArgsInvalid as exc:
+            result = _denied(exc)
+            await self._trace("delete_note", args, result, started)
+            return result
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("delete_note 失败", exc_info=True)
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("delete_note", args, result, started)
+            return result
+
+        result = _ok(title=source[:-3] if source.endswith(".md") else source, deleted=True,
+                     hint="已删除（文档和分块一起删）。")
+        await self._trace("delete_note", args, result, started)
         return result

@@ -14,29 +14,33 @@ from typing import Annotated
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import interrupt
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from deepfocus.agent.context import AgentContext
 from datetime import date, timedelta
 
 from deepfocus.core.exceptions import ToolArgsInvalid, UserCancelled
-from deepfocus.schemas.plan import PlanDay
+from deepfocus.agent.tools.confirm import parse_decision
+from deepfocus.schemas.plan import PlanDay, PlanRange
 
 
-def _decision_of(raw) -> tuple[bool, str]:
-    """把 `interrupt()` 的 resume 值统一成 (是否同意, 拒绝理由)。
+def _too_long(cleaned: list[dict]) -> dict | None:
+    """单日合计超过 480 分钟就返回 denied 载荷；否则 None。
 
-    为什么要兼容三种形态：
-      True / False                        ← 老调用、已有的工具测试
-      {"decision": "approve"}             ← 新协议（聊天确认卡）
-      {"decision": "reject", "message": "周三别排我最累"}
-    拒绝理由要回灌给模型 —— 只是"不存"的话，模型不知道该怎么改，只会原样再来一遍。
+    抽出来是因为 `approve` 和 `edit` 两条路都要判 —— 用户改完也可能改超。
     """
-    if isinstance(raw, dict):
-        decision = str(raw.get("decision") or "").strip().lower()
-        message = str(raw.get("message") or "").strip()
-        return decision in {"approve", "ok", "yes", "true"}, message
-    return bool(raw), ""
+    for d in cleaned:
+        total = sum(int(item.get("minutes") or 0) for item in d.get("items") or [])
+        if total > 480:
+            return {
+                "status": "denied",
+                "error": {
+                    "code": ToolArgsInvalid.code,
+                    "message": f"{d.get('date')} 单日合计 {total} 分钟，超过 480 分钟上限",
+                },
+                "hint": "把单日压到 8 小时以内；如果要学很久，拆到多天或提醒用户强度偏高。",
+            }
+    return None
 
 
 def _thread_id_from(runtime) -> str | None:
@@ -53,77 +57,107 @@ def _thread_id_from(runtime) -> str | None:
 
 @tool
 async def save_plan(
-    week_start: Annotated[str, Field(description="计划起始周，必须是周一，格式 YYYY-MM-DD")],
+    start_date: Annotated[str, Field(description="计划起始日，格式 YYYY-MM-DD（不要求是周一）")],
     days: Annotated[
         list[PlanDay],
         Field(
-            description="每天的安排，1~7 项；每一项都要带 detail（具体学什么章节/知识点）"
+            description=(
+                "每天的安排，1~31 天（按天算：用户说一个月就排 30 天）。"
+                "每天 1~6 项；每项都要 detail（具体章节）+ steps（2~4 条动作）+ refs（笔记文件名）"
+            )
         ),
     ],
     note: Annotated[str, Field(max_length=120, description="汇总说明，如「总计 8.2 小时」")] = "",
     *,
     runtime: ToolRuntime[AgentContext],
 ) -> dict:
-    """保存用户某一周的学习计划（**保存前系统会弹确认卡**）。
+    """保存一份学习计划（**保存前系统会弹确认卡**）。
 
-    什么时候用：**只要排出了一版具体安排（哪几天、每天什么科目多久），就直接调用它提交**。
-    用户点确认卡上的「确认保存」才真正落库；点了「不要这版」会把理由回给你，你据此重排。
-    ⚠️ 不要只在回复里列完草案、然后问"要保存吗"——那等于多问一轮，确认这件事由系统负责。
-    什么时候别用：用户只是在问"该学什么"、还没形成具体安排的时候——先排方案。
-    ⚠️ 同一周重复保存会**覆盖**旧计划（旧的标记为已替换），回复时要告诉用户。
+    什么时候用：**只要排出了一版具体安排（哪几天、每天什么科目多久、具体做什么），就直接调用它提交**。
+    用户点确认卡上的「确认保存」才真正落库；点了「改一下」会按他改的条目存；点了「不要这版」会把理由回给你，你据此重排。
+    ⚠️ 不要只在回复里列完草案、然后问"要保存吗" —— 确认这件事由系统负责。
+    什么时候别用：用户只是在问"该学什么"、还没形成具体安排的时候 —— 先排方案。
+    ⚠️ 起始日相同会**覆盖**旧计划（旧的标记为已替换），回复时要告诉用户。
     用户拒绝确认时返回 `status=denied` + `USER_CANCELLED`，`error.message` 里是理由，
     按理由重排一版再提交；**不要**把同一版原样再交一次。
     """
     cleaned = [d.model_dump(mode="json") for d in days]
 
-    # ⭐ 落库前先在工具层挡住三类错误（模型最容易犯的）：日期不是周一、日期在过去、单日超 8 小时。
-    # 这些不抛异常，而是返回 denied + 明确 hint —— 模型能看懂并自己改，比整轮失败好。
+    # ⭐ 落库前先在工具层挡住几类错误（模型最容易犯的）：日期不合法/在过去、跨度超 31 天、
+    # 单日超 8 小时、空计划。这些不抛异常，而是返回 denied + 明确 hint —— 模型能看懂并自己改。
     today = date.today()
-    next_monday = today + timedelta(days=((7 - today.weekday()) % 7 or 7))
     try:
-        start = date.fromisoformat(str(week_start))
+        start = date.fromisoformat(str(start_date))
     except ValueError:
         return {
             "status": "denied",
-            "error": {"code": ToolArgsInvalid.code, "message": f"week_start 不是合法日期：{week_start}"},
-            "hint": f"今天 {today}，最近的下周一是 {next_monday}（格式 YYYY-MM-DD）。",
+            "error": {"code": ToolArgsInvalid.code, "message": f"start_date 不是合法日期：{start_date}"},
+            "hint": f"今天 {today}，用 YYYY-MM-DD 格式，例如 {today}。",
         }
-    if start.weekday() != 0:
+    if start < today - timedelta(days=1):
         return {
             "status": "denied",
-            "error": {"code": ToolArgsInvalid.code, "message": f"week_start {start} 不是周一"},
-            "hint": f"必须用周一。今天 {today}，最近的下周一是 {next_monday}。",
+            "error": {"code": ToolArgsInvalid.code, "message": f"start_date {start} 在过去"},
+            "hint": f"今天 {today}，请用今天或之后的日期。",
         }
-    if start < today - timedelta(days=7):
+
+    # 区间/顺序/去重/跨度：复用 schema 的 PlanRange（和 HTTP 建计划同一条规则）
+    try:
+        PlanRange(start_date=start, days=days)
+    except ValidationError as exc:
+        detail = str((exc.errors() or [{}])[0].get("msg") or "").removeprefix("Value error, ")
         return {
             "status": "denied",
-            "error": {"code": ToolArgsInvalid.code, "message": f"week_start {start} 在过去"},
-            "hint": f"今天 {today}，请用 {next_monday} 或之后的那一周。",
+            "error": {"code": ToolArgsInvalid.code, "message": f"计划区间不合法：{detail or '格式错误'}"},
+            "hint": "days 要按日期升序、不重复，且都落在起始日之后的 31 天内。",
         }
-    for d in cleaned:
-        total = sum(int(item.get("minutes") or 0) for item in d.get("items") or [])
-        if total > 480:
-            return {
-                "status": "denied",
-                "error": {
-                    "code": ToolArgsInvalid.code,
-                    "message": f"{d.get('date')} 单日合计 {total} 分钟，超过 480 分钟上限",
-                },
-                "hint": "把单日压到 8 小时以内；如果要学很久，拆到多天或提醒用户强度偏高。",
-            }
+
+    bad = _too_long(cleaned)
+    if bad:
+        return bad
+
+    # ⭐ 空计划必须拦住（2026-11-28 真机踩到）：模型可能把内容都写在正文里，
+    # 工具参数给一堆 `items: []` 的空壳。存下去会**覆盖同周旧计划**，用户看到"计划页是空的"。
+    empty_days = [str(d.get("date")) for d in cleaned if not (d.get("items") or [])]
+    if not cleaned or len(empty_days) == len(cleaned):
+        return {
+            "status": "denied",
+            "error": {
+                "code": ToolArgsInvalid.code,
+                "message": "计划是空的：没有任何一天排了条目",
+            },
+            "hint": (
+                "days 里每天都要有 items；每条至少写 subject + minutes + detail（具体第几章/哪个知识点）。"
+                "先把安排排出来再调用这个工具，不要把计划只写在回复正文里。"
+            ),
+        }
+    if empty_days:
+        return {
+            "status": "denied",
+            "error": {
+                "code": ToolArgsInvalid.code,
+                "message": f"这些天没有任何条目：{', '.join(empty_days)}",
+            },
+            "hint": "要么给这几天排上内容，要么直接从 days 里删掉空着的那天 —— 空的 day 不该提交。",
+        }
 
     # ⭐ 改数据必须先让人点头（2026-11-25）：interrupt 是硬停，图会停在等人回话。
     # 载荷对齐 `API.md` §2.1 的 pending_approval：question + draft，前端拿 draft 就能直接渲染这一版计划。
     raw = interrupt(
         {
             "action": "save_plan",
-            "week_start": week_start,
-            "question": f"确认保存「{week_start}」这一周的计划吗？同一周会覆盖旧版。",
-            "draft": {"week_start": week_start, "days": cleaned, "note": note},
+            "start_date": str(start),
+            "question": (
+                f"确认保存「{start} 起 · {len(cleaned)} 天」的计划吗？"
+                "起始日相同会覆盖旧版。"
+            ),
+            # draft 里的 `week_start` 是 DB 列名（历史原因），语义是「计划起始日」
+            "draft": {"week_start": str(start), "days": cleaned, "note": note},
         }
     )
-    approved, reason = _decision_of(raw)
-    if not approved:
+    kind, reason, edited_days = parse_decision(raw)
+
+    if kind == "reject":
         return {
             "status": "denied",
             "error": {"code": UserCancelled.code, "message": reason or "用户取消了保存"},
@@ -135,10 +169,39 @@ async def save_plan(
             ),
         }
 
+    if kind == "edit":
+        # 用户就地改了条目：用他给的那份，**不再调模型重排**
+        if not edited_days:
+            return {
+                "status": "denied",
+                "error": {
+                    "code": ToolArgsInvalid.code,
+                    "message": "用户点了「改一下」但没带改后的条目",
+                },
+                "hint": "让用户重试一次；或者按当前草案重新排一版再提交。",
+            }
+        try:
+            cleaned = [PlanDay.model_validate(d).model_dump(mode="json") for d in edited_days]
+        except ValidationError as exc:
+            # 把 pydantic 的具体原因透出来（例如"单日合计 600 分钟超过 8 小时"），
+            # 别只说"格式不对" —— 用户是改了分钟数，不是写错了格式。
+            detail = str((exc.errors() or [{}])[0].get("msg") or "").removeprefix("Value error, ")
+            return {
+                "status": "denied",
+                "error": {
+                    "code": ToolArgsInvalid.code,
+                    "message": f"改后的计划不合法：{detail or '格式错误'}",
+                },
+                "hint": "让用户按提示改一版再提交；或者按当前草案重新排一版。",
+            }
+        bad = _too_long(cleaned)
+        if bad:
+            return bad
+
     # `thread_id`（= 会话 id）**绝不进 schema**——取法见 `_thread_id_from`。
     # 计划记录靠它回指"是哪个会话生成的"，和 checkpoint 的 thread 严格对齐。
     return await runtime.context.toolbox.save_plan(
-        week_start, cleaned, note, thread_id=_thread_id_from(runtime)
+        str(start), cleaned, note, thread_id=_thread_id_from(runtime)
     )
 
 
@@ -178,8 +241,9 @@ async def delete_plan(
             "question": f"确认删除计划 #{plan_id} 吗？删除后无法恢复。",
         }
     )
-    approved, reason = _decision_of(raw)
-    if not approved:
+    kind, reason, _ = parse_decision(raw)
+    # 删除没有"改"这个选项：edit 等同于没同意（少删总比误删好）
+    if kind != "approve":
         return {
             "status": "denied",
             "error": {"code": UserCancelled.code, "message": reason or "用户取消了删除"},

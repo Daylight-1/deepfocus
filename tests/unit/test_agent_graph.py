@@ -162,7 +162,7 @@ async def test_catalog_lists_all_tools():
 
     for t in ALL_TOOLS:
         assert f"- {t.name}(" in catalog, f"工具 {t.name} 没进清单：\n{catalog}"
-    assert len(ALL_TOOLS) == 10, f"工具数量变了？现在 {len(ALL_TOOLS)} 个"
+    assert len(ALL_TOOLS) == 14, f"工具数量变了？现在 {len(ALL_TOOLS)} 个"
 # ---------------------------------------------------------------- session：每次调用各开一个
 async def test_each_tool_call_opens_its_own_session():
     """工具箱改成"每次调用一个 session"：并发两次 → 两个不同对象、工厂被调两次。

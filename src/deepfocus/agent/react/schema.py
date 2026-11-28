@@ -14,15 +14,12 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, Field
 
-# 10 个工具名 —— 单一来源是 agent/tools/__init__.py::ALL_TOOLS，
-# 这里手写一份是为了让 schema 独立可测（不 import 工具模块，避免把 DB 依赖带进来）。
-# ⚠️ 加/删工具时**两处都要改**（或下一步改成从 ALL_TOOLS 生成）。
-ToolName = Literal[
-    "search_notes", "fetch_chunk_context",
-    "get_study_stats", "list_spaces",
-    "save_plan", "list_plans", "delete_plan",
-    "remember_space", "remember_global", "recall_memory",
-]
+from deepfocus.agent.tools import ALL_TOOLS
+
+# 工具名**从 ALL_TOOLS 生成**（2026-11-28 修）：
+# 之前这里是手写的 10 个名字，加 `write_note` 等 4 个工具后忘了同步 ——
+# 模型被 schema 的 Literal 卡住，只能从旧 10 个里选，表现成"我没有写笔记的工具"（PITFALLS #62）。
+ToolName = Literal[tuple(t.name for t in ALL_TOOLS)]
 
 
 class ActionStep(BaseModel):

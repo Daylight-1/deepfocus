@@ -20,7 +20,7 @@ Agent 侧有自己的一份服务（三态包装、留痕、删除前的 interru
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,9 +56,11 @@ async def save_plan(
         week_start = date.fromisoformat(week_start)
     if space_id is None:
         space_id = (await ensure_default_space(db, user_id)).id
+    subject_id = await _infer_subject(db, user_id, space_id, days)
     await plan_repo.supersede_active(db, user_id, space_id, week_start)
     plan = await plan_repo.create(
-        db, user_id, space_id, week_start, days, note=note, thread_id=thread_id
+        db, user_id, space_id, week_start, days, note=note, thread_id=thread_id,
+        subject_id=subject_id,
     )
     await db.commit()
     await db.refresh(plan)
@@ -99,13 +101,64 @@ async def delete_plan(db: AsyncSession, user_id: int, plan_id: int) -> None:
 
 
 async def list_plans(
-    db: AsyncSession, user_id: int, limit: int = 20, space_id: int | None = None
+    db: AsyncSession,
+    user_id: int,
+    limit: int = 20,
+    space_id: int | None = None,
+    subject_id: int | None = None,
 ) -> Sequence[StudyPlan]:
-    return await plan_repo.list_by_user(db, user_id, limit, space_id=space_id)
+    return await plan_repo.list_by_user(
+        db, user_id, limit, space_id=space_id, subject_id=subject_id
+    )
 
 
 async def get_current(
-    db: AsyncSession, user_id: int, space_id: int | None = None
+    db: AsyncSession, user_id: int, space_id: int | None = None, subject_id: int | None = None
 ) -> StudyPlan | None:
-    """最近一周的生效计划；没有就返回 None（接口层转成 `plan_id: null`，不抛 404）。"""
-    return await plan_repo.get_latest_active(db, user_id, space_id=space_id)
+    """「当前计划」= 覆盖今天的那份；没有就取最近一份未来计划；再没有就取最近一份过去的。
+
+    为什么不能只按起始日倒序：按天算之后，一份计划可能横跨 30 天，
+    起始日更大不代表它"更当前"（实测：11-28 起 10 天的计划，被 11-30 起 7 天的旧计划盖住了）。
+    """
+    plans = await plan_repo.list_active(db, user_id, space_id=space_id, subject_id=subject_id)
+    if not plans:
+        return None
+
+    today = date.today()
+
+    def span(p) -> tuple[date, date]:
+        start = p.week_start
+        days = p.days or []
+        end = start + timedelta(days=max(0, len(days) - 1))
+        return start, end
+
+    covering = [p for p in plans if span(p)[0] <= today <= span(p)[1]]
+    if covering:
+        return max(covering, key=lambda p: p.week_start)
+
+    upcoming = [p for p in plans if span(p)[0] > today]
+    if upcoming:
+        return min(upcoming, key=lambda p: p.week_start)
+
+    return max(plans, key=lambda p: p.week_start)
+
+
+async def _infer_subject(db: AsyncSession, user_id: int, space_id: int, days: list[dict]) -> int | None:
+    """从计划条目推断科目：**所有条目是同一个科目名**才挂靠，混合科目留未分类。
+
+    为什么不要求模型传 subject_id：条目里已经写了科目名（`items[].subject`），
+    再让模型传一遍就是重复信息，还可能和条目对不上。
+    """
+    from deepfocus.repositories import subject_repo
+
+    names = {
+        (item.get("subject") or "").strip()
+        for day in (days or [])
+        for item in (day.get("items") or [])
+        if (item.get("subject") or "").strip()
+    }
+    if len(names) != 1:
+        return None
+    name = next(iter(names))[:30]
+    subject = await subject_repo.get_by_name(db, user_id, space_id, name)
+    return subject.id if subject is not None else None
