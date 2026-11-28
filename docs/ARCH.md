@@ -61,14 +61,15 @@ E:\DeepFocus\
 │   │       ├── checkins.py           打卡 + 热力图
 │   │       ├── spaces.py             空间 CRUD + 科目 + 对话列表 + 空间内资料/笔记
 │   │       ├── conversations.py      消息存取 + 聊天 SSE + ⭐ 确认卡（pending / resume）
-│   │       ├── documents.py          资料详情 + 删除
+│   │       ├── documents.py          资料详情 / 删除 / ⭐ 改正文（PATCH 后重新切分向量化）
 │   │       ├── plans.py              计划 CRUD（用户直接读写，不经过模型）
 │   │       ├── memories.py           记忆页（改 / 删）
+│   │       ├── questions.py          ⭐ 题库：AI 出题 / 作答判分 / 错题本 / 待复习
 │   │       ├── settings.py           账号 / BYOK / 可用模型
 │   │       └── admin.py              运维指标
 │   ├── schemas\                      API 契约模型（Pydantic，⭐ 路由文件里不许再写 class）
 │   │   ├── checkin.py / space.py / conversation.py / document.py
-│   │   ├── plan.py / subject.py / memory.py
+│   │   ├── plan.py / subject.py / memory.py / question.py
 │   │   ├── setting.py                LlmSettingOut / AvailableModelsOut
 │   │   └── user.py
 │   ├── services\                     ⭐ 业务编排 + 事务边界
@@ -78,6 +79,7 @@ E:\DeepFocus\
 │   │   ├── document_service.py       上传：校验 → 临时文件 → 解析 → ingest_text
 │   │   ├── user_service.py / user_setting_service.py    鉴权 / BYOK 与模型配置
 │   │   ├── metrics_service.py        运维指标聚合
+│   │   ├── question_service.py       ⭐ 题库：从科目笔记出题（结构化输出）/ 判分 / 间隔复习 / 错题本
 │   │   ├── agent\                    ⭐ 工具的**实现**（agent/ 只放 schema 合同）
 │   │   │   ├── tool_trace.py         每次工具调用写一条 df_trace(kind='tool')
 │   │   │   └── toolbox\              base（session 工厂 / cite 分配 / 留痕）+ notes / study / plan / memory
@@ -105,12 +107,13 @@ E:\DeepFocus\
 │   │   ├── trace_repo.py             把 kind='rag' 聚合成运维指标（⚠️ 尚无 tool 维度）
 │   │   ├── document_repo.py          ⭐ df_document（含 upsert：ON CONFLICT DO UPDATE）
 │   │   └── document_chunk_repo.py    ⭐ df_document_chunk
-│   ├── models\                       ORM（12 张业务表，全部 df_ 前缀）
+│   ├── models\                       ORM（14 张业务表，全部 df_ 前缀）
 │   │   ├── base.py                   ⭐ DeclarativeBase + 约束命名约定
 │   │   ├── user.py / user_setting.py 账号 / BYOK 与模型设置
-│   │   ├── space.py / subject.py     空间 / 科目（打卡按科目而不是空间名）
+│   │   ├── space.py / subject.py     空间 / 科目（⭐ 科目是主组织维度：对话/资料/计划/打卡都带 subject_id）
 │   │   ├── conversation.py / message.py / study_record.py / plan.py
 │   │   ├── memory.py                 ⭐ df_memory（三层作用域）
+│   │   ├── question.py               ⭐ df_question（AI 出的题）/ df_mistake（掌握度 + 下次复习）
 │   │   ├── trace.py                  df_trace（rag / tool / chat 三类）
 │   │   ├── document.py               ⭐ df_document（文档表，含 raw_text）
 │   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
@@ -128,6 +131,7 @@ E:\DeepFocus\
 │   │   │   ├── chat.py               SYSTEM / RAG / NO_RAG / AGENT_PROMPT
 │   │   │   ├── react.py              REACT_SYSTEM_PROMPT
 │   │   │   ├── final.py              FINAL_SYSTEM
+│   │   │   ├── quiz.py               ⭐ QUIZ_SYSTEM / QUIZ_USER（AI 出题）
 │   │   │   └── retrieval.py          REWRITE / RERANK
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
@@ -829,11 +833,13 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | 图：**6 节点** / 10 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
 | **决策层 = 结构化一步**（`thought` + 动作/收工），动作合成 `tool_calls` 交给原 `ToolNode` | `agent/react/{schema,step}.py`、`nodes.py::_model_step` |
 | **过程可见**：每步推 SSE `thought`；收工由 `write_answer` 节点流式写正文 | `nodes/common.py::emit_thought`、`nodes/write_answer.py`；`API.md` §4.8 |
-| 工具 10 个（检索 2 + 统计 2 + 计划 3 + 记忆 3） | `agent/tools/__init__.py::ALL_TOOLS` |
+| 工具 14 个（检索 2 + 笔记 CRUD 4 + 统计 2 + 计划 3 + 记忆 3） | `agent/tools/__init__.py::ALL_TOOLS` |
+| **题库**：AI 从科目笔记出题 → 作答判分 → 错题本（掌握度 0~3 + 间隔复习 1/3/7/14/30/60 天） | `services/question_service.py`、`api/v1/questions.py`、`models/question.py`；`API.md` §2.6 |
 | 工具留痕 `df_trace(kind='tool')` + 三态降级 | `services/agent/tool_trace.py`、`toolbox/base.py` |
 | 人工确认（工具层 `interrupt`，approve / reject 两态） | `agent/tools/plan.py`；`GET /pending` + `POST /resume` |
 | 引用：工具箱分配 `cite` + 编号写进正文 + 前端按 `cite` 匹配 | `toolbox/base.py::_alloc_cites`、`nodes.py::_merge_cited` |
 | 空间 = 记忆边界（文档/分块/打卡/计划/记忆全带 `space_id`） | ADR-013 |
+| **科目 = 主组织维度**（对话/资料/计划/打卡都带 `subject_id`；`GET /subjects/overview` 供侧栏计数） | 迁移 `f2a3b4c5d6e7`；`docs/API.md` §2.7 |
 | 默认链路 agent 自主调工具（`RAG_PREPASS=0`） | `.env`；旧链路留 `=1` 对照 |
 | 单测 79 条 | `pytest tests -q`（exit 0） |
 
@@ -841,7 +847,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 | # | 缺口 | 证据 / 影响 |
 |---|---|---|
-| 1 | **计划闭环缺 `edit` 分支** | `resume` 只认 approve / reject，`grep '"edit"' src/` 无命中。用户"改两个参数再存"只能 reject 让模型重排 —— 多一轮模型调用，还可能改别的 |
+| 1 | ~~计划闭环缺 `edit` 分支~~ | ✅ **2026-11-28 已补**：`resume` 支持 `decision="edit"` + `days`（用户改后的整份条目），工具层校验后直接落库、**不再调模型**；前端确认卡可就地改分钟数 |
 | 2 | ~~`mode` 硬编码 / `plan_model` / `approval` 不可达~~ | ✅ **2026-11-27 已删干净**（`state.mode`、`revision_round`、两个节点、`conversation_service` 里的 `"mode": "chat"`）。"计划"= 工具 + 校验 + 确认卡，不是模式 |
 | 3 | **两道预算闸零测试** | `remaining_steps` / `fallback` 在 `tests/` 里 **0 处引用**：4 轮上限和 `remaining_steps<=2` 从未被验证 |
 | 4 | **记忆写工具绕过确认** | `remember_space` / `remember_global` 直接写库不 interrupt，与"改数据必须确认"策略冲突（待定） |

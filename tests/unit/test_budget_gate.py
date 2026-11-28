@@ -100,7 +100,7 @@ async def test_budget_gate_stops_after_max_rounds():
       ② `MAX_TOOL_ROUNDS` 被调大 → `rounds == 4` 会红
       ③ fallback 的话术被改 → 文本断言会红
     """
-    out = await _run(22)
+    out = await _run(36)   # 生产配置（见 conversation_service._agent_config）
 
     assert out["tool_rounds"] == MAX_TOOL_ROUNDS, f"应该停在第 {MAX_TOOL_ROUNDS} 轮，实际 {out['tool_rounds']}"
     assert out["messages"][-1].content == FALLBACK_TEXT, "最后一句话必须是固定话术，不能是模型编的"
@@ -108,8 +108,8 @@ async def test_budget_gate_stops_after_max_rounds():
 
 
 async def test_budget_gate_uses_remaining_steps_when_limit_is_tight():
-    """安全闸：把 recursion_limit 收紧到 6，应在更早轮次就 fallback（而不是抛异常）。"""
-    out = await _run(6)
+    """安全闸：把 recursion_limit 收紧到 24，应在更早轮次就 fallback（而不是抛异常）。"""
+    out = await _run(24)
 
     assert out["messages"][-1].content == FALLBACK_TEXT
     assert out["tool_rounds"] <= MAX_TOOL_ROUNDS

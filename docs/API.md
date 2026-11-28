@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.27
+# DeepFocus · 接口契约 v3.33
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -263,11 +263,13 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 ### 2.3 POST /plans/confirm
 
-> ⚠️ **状态：未实现（2026-11-26 改道）**。确认动作已并入对话：`POST /conversations/{id}/resume`（§4.6.1）。
-> 本节的 `thread_id` / 三态（`approve` / `edit` / `reject`）契约**仅作设计留档** —— 后端没有这个路由。
-> ⚠️ **真实实现只有两态**：`decision` 仅支持 `approve` / `reject`，**没有 `edit` 分支**。
-> 也就是说用户**不能**在确认卡上原地改参数再放行，只能 reject（带理由）让模型重排一版 —— 这是当前**已知缺口**，
-> 不是本节 `edit` 设计的落地。补齐要动 `ResumeIn`（`schemas/conversation.py`）+ `_decision_of`（`agent/tools/plan.py`）+ 前端卡片三处。
+> ⚠️ **状态：本路由未实现（2026-11-26 改道）**。确认动作已并入对话：`POST /conversations/{id}/resume`（§4.6.1）。
+> 本节的 `thread_id` / 三态契约**仅作设计留档** —— 后端没有这个路由。
+>
+> ✅ **2026-11-28 补记：三态已在 `resume` 上落地**（不是这个路由）：
+> `decision` 现在支持 `approve` / **`edit`** / `reject`，`edit` 带 `days`（用户改后的整份条目），
+> 工具层校验后**直接落库、不再调模型**。改的是 `ResumeIn`（`schemas/conversation.py`）、
+> `_parse_decision`（`agent/tools/plan.py`）、`resume_stream`（`conversation_service`）与前端确认卡。
 
 > **v3.21**：`action` 对齐 LangChain v1 `HumanInTheLoopMiddleware` 的三态。原来的 `revise` 拆成两条——
 > **想直接改计划** → `edit`；**只是想换一版、让模型重排** → `reject` + 理由（理由会回灌给模型）。
@@ -307,7 +309,10 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 |---|---|---|---|
 | `space_id` | int | ❌ | **v3.25 补充**：只看这个空间；不传 = 跨空间取 |
 
-⭐ 口径是「**最近一周的生效计划**」，不是「本周」：按 `week_start` 倒序取第一条 `approved`。用户提前排了下周的计划时，`current` 会直接是下周那份（这是刻意的，否则"我下周的计划呢"要看两次）。
+⭐ 口径（**2026-11-28 改，按天算之后**）：优先取**覆盖今天**的那份 `approved`；没有就取最近的未来计划；再没有取最近一份过去的。
+（旧口径是「按 `week_start` 倒序取第一条」，会挑到起始日更晚但已经过期的计划 —— 实测踩过。）
+
+> 旧的描述：按 `week_start` 倒序取第一条 `approved`。用户提前排了下周的计划时，`current` 会直接是下周那份（这是刻意的，否则"我下周的计划呢"要看两次）。
 
 **响应 `200 application/json`**
 
@@ -334,6 +339,13 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 ⚠️ **只返回 `approved` 的计划**（v3.20 澄清）：`pending_approval` 阶段的草案**不在这里出现** —— 草案只活在会话 checkpoint 里，不落 `df_study_plan`（理由见 `docs/AGENT.md` §7）。前端要显示"待确认的草案"，只能靠当次 SSE 的 `pending_approval` 事件。
 
 ### 2.5 计划 CRUD（用户直接读写，不经过模型）
+
+> ⭐ **2026-11-28：计划按「天」算，不按周。**
+> - 请求字段 `start_date`（`YYYY-MM-DD`，**不必是周一**）；响应里仍叫 `week_start`（DB 列名历史原因，语义 = 起始日）
+> - `days` 数量 **1~31**：用户说「一个月」就是 30 天
+> - 每项 `PlanItem` 新增 `steps`（2~4 条具体动作）与 `refs`（1~3 个笔记文件名）；`detail` 上限 160 → **300**
+> - 每天 ≤6 项、单日 ≤480 分钟、单项 15~240 分钟（不变）
+> - `days` 必须按日期升序、不重复，且落在起始日之后 31 天内
 
 > **v3.22 新增**。与 §2.2 / §2.3 的区别：那两个是 **AI 生成**（SSE + 中断确认）；这里是前端直接读写。
 > 两条路都落到 `services/plan_service.py`，所以数据永远一致；Agent 的工具也调同一个 service。
@@ -406,6 +418,37 @@ Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给
 #### 2.5.4 DELETE /plans/{plan_id}
 
 **响应 `204`**，无正文。不存在/不属于你 → `404 PLAN_NOT_FOUND`。
+
+---
+
+### 2.6 题库（AI 出题 / 作答 / 错题本，2026-11-28）
+
+> 题是 **AI 从你的笔记出的**：抽该科目 12 段笔记片段 → 结构化输出（题干 / 4 选项 / 答案 / 解析 / 出处）→ 落库。
+> 答错自动进错题本；掌握度 0~3，间隔复习 `1/3/7/14/30/60` 天（答错 → 明天）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/spaces/{space_id}/questions/generate` | 出题。body `{subject_id?, count(1~10)}`；该科目没资料 → `400 TOOL_ARGS_INVALID` |
+| GET | `/questions?space_id&subject_id&limit` | 题库列表（含答案与解析） |
+| POST | `/questions/{id}/answer` | 作答。body `{choice: 0~3}` → `{correct, answer_index, explanation, mastery}` |
+| DELETE | `/questions/{id}` | 删题（`df_mistake` 外键级联，错题记录一起删）→ `204` |
+| GET | `/mistakes?space_id&subject_id&mastery_max&limit` | 错题本（按掌握度升序） |
+| GET | `/mistakes/due?space_id&subject_id` | 今天该复习的（`next_review_at` 为空或已到点） |
+| DELETE | `/mistakes/{id}` | **只移出错题本**（题目仍保留在题库）→ `204` |
+
+⭐ 两种删除语义不同：**删题** = 这题不要了；**移出错题本** = 这题我会了、别再提醒。
+
+### 2.7 科目总览（侧栏两级列表的数据源，2026-11-28）
+
+`GET /spaces/{space_id}/subjects/overview` → 每个科目的条数与未分类：
+
+```json
+[{"id": 7, "name": "LangGraph", "conversations": 1, "documents": 26, "plans": 2, "questions": 8},
+ {"id": null, "name": "未分类", "conversations": 19, "documents": 5, "plans": 2, "questions": 0}]
+```
+
+> 计数**只算本空间**；计划数含历史版本（和计划页列表一致）。
+> 前端三个侧栏（对话 / 资料 / 计划）的计数都从这里取，不能从"已过滤的列表"算。
 
 ---
 
@@ -600,23 +643,28 @@ Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给
 
 ```json
 {"decision": "approve"}
+{"decision": "edit", "days": "[PlanDay]"}
 {"decision": "reject", "message": "周三别排，我那天最累"}
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `decision` | string | ✅ | **只有 `approve` / `reject` 两个值**（`Literal`，其他值 422） |
-| `message` | string | ❌ | ≤200 字；`reject` 时是给模型的理由（会回灌，它据此重排）。`approve` 时忽略 |
+| `decision` | string | ✅ | **`approve` / `edit` / `reject`**（`Literal`，其他值 422） |
+| `message` | string | ❌ | ≤200 字；`reject` 时是给模型的理由（会回灌，它据此重排）。`approve`/`edit` 时忽略 |
+| `days` | array | ❌ | **仅 `edit` 用**：用户改后的整份条目（结构同 `save_plan` 的 `days`，1~7 项） |
 
 | decision | 图里发生什么 |
 |---|---|
 | `approve` | 恢复中断 → 工具真落库 → 模型回一句「已保存」 |
+| **`edit`** | 恢复中断（带 `days`）→ 工具**校验后用用户给的条目落库，不再调模型** → 模型回一句「已保存」 |
 | `reject` | 恢复中断（带理由）→ 工具返回 `denied` + 理由 → 模型按理由重排 → 再弹一次确认卡 |
 
-⚠️ **已知缺口：没有 `edit` 分支**（2026-11-26 记录）。用户**不能**在卡片上改完 `days` 再放行，只能二选一：
-确认，或 reject + 一句话理由让模型重排。`schemas/conversation.py` 的 `ResumeIn.decision` 是 `Literal["approve","reject"]`，
-`agent/tools/plan.py::_decision_of` 也只认同意/不同意两态。想补 `edit` 要同时改「schema + `_decision_of` + 前端卡片」三处，
-别只改后端 —— 单改一处会得到一个静默忽略 `days` 的假功能。
+⭐ **`edit` 是 2026-11-28 补上的**（原缺口）：用户在卡片上直接改每项的分钟数，提交后
+**不会**触发模型重排（省一轮调用、也不会改到别处）。仍过工具层校验：
+单项 ≤240 分钟、单日合计 ≤480 分钟、`week_start` 仍须周一；超限返回 `denied` 并把具体原因写进
+`error.message`（不是含糊的"格式错误"）。
+
+⚠️ `edit` 只允许改**条目**，不允许改 `week_start` 和 `action`（改周一是另一回事，走 reject 重排）。
 
 ⚠️ `resume` 会**继续产出正文**（"已保存"），所以是 SSE 不是普通 JSON；这段正文同样会落库。
 ⚠️ 用户不点确认、直接发下一条消息时，服务端先按 `reject` 把悬挂中断收尾（避免孤立 `tool_calls` 让下次模型调用 400）。
@@ -1640,3 +1688,9 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.25 | 2026-11-26 | **把文档对齐代码（`api/v1/*.py` + `schemas/*.py` 逐条核过）**：① §2.2/§2.3 加「**未实现**」横幅 —— `POST /plans/generate` / `POST /plans/confirm` 在代码里不存在，2026-11-26 已改道对话内确认卡（§4.6.1），并记录真实 `resume` **只有 approve/reject、没有 `edit` 分支**这个缺口；② 补缺失接口：§4.14 记忆（`GET/PATCH/DELETE /memories`，三层作用域）、§4.15 空间科目（`df_subject`，打卡/计划/统计按科目聚合）、§4.16 手写笔记（`POST /spaces/{id}/notes`，同标题覆盖）、§4.17 空间版资料（`/spaces/{id}/documents`，并更正 §4.9 已作废的理由）、§4.6.2 补 `thinking_enabled` / `enabled_models` / `model_group` 与 `GET /settings/models/available`、§4.18 运维指标（`GET /admin/metrics`，此前整节缺失）；③ §4.8 SSE 事件表**增 `reasoning`**（qwen `reasoning_content`）与 `pending_approval`，并校正 `stage` 实际只有一个取值、`ping`/`error` **当前代码不推**、角标必须按 `items[].cite` 匹配而非数组下标（原"`[n]`↔`items[n-1]` 严格同序"作废）；④ §1 打卡补 `space_id`（含"不校验归属"的已知缺口）；⑤ 数据模型补 `space_id`（`df_study_record` / `df_study_plan` / `df_document` / `df_document_chunk`）与三张新表 `df_memory` / `df_subject` / `df_user_setting`；§0 补 `MEMORY_NOT_FOUND` / `SUBJECT_NOT_FOUND` / `SETTING_INVALID`；更正 `role` 的笔误（`auth.py` → `user`）。真实路由共 **39 条**（原口径"28 条"是漏数） |
 | v3.26 | 2026-11-27 | **下线整套「思考/推理」契约**：生成模型换为 `deepseek-v4.1-flash-1017`（不返回 `reasoning_content`），删除 SSE `reasoning` 事件与 `df_user_setting.thinking_*` 两列（迁移 `e1f2a3b4c5d6`）；旧客户端再传 `thinking_level` / `thinking_enabled` 会被 Pydantic 忽略，不报 500 |
 | v3.27 | 2026-11-27 | **决策层改结构化输出 + 新增 `thought` 过程事件**：agent 每步由 `with_structured_output(StepEnvelope)` 返回 `thought + (action \| final)`，动作合成 `AIMessage(tool_calls)` 交给原 `ToolNode`（工具/确认卡/引用/留痕全不改）；SSE 增 `thought`（`step` + `text`）并给出典型顺序 `thought → sources → thought → delta×N → end`；收工时单独一次普通流式调用写正文（方案②，`delta` 因此数量多、单条短）。⚠️ 旧实现的"一条 delta 装整段"已作废 |
+| v3.28 | 2026-11-28 | **`resume` 支持 `edit`**：`decision` 三态（approve / edit / reject），`edit` 带 `days`（用户改后的整份条目），工具层校验后**直接落库、不再调模型**；超限（单项 ≤240 / 单日 ≤480 / 周一）返回 denied 并透出具体原因。补齐 §4.6.1 原「没有 edit 分支」的已知缺口 |
+| v3.29 | 2026-11-28 | **计划改成按「天」算**：`start_date` 不必是周一；`days` 1~31 天；`PlanItem` 新增 `steps`（2~4 条动作）/ `refs`（笔记文件名）、`detail` 上限 300；`GET /plans/current` 改为「覆盖今天的那份优先」，不再按起始日倒序取第一条 |
+| v3.30 | 2026-11-28 | **科目成为主组织维度**：`df_conversation` / `df_document` / `df_study_plan` / `df_study_record` 加 `subject_id`（可空 = 未分类，`ON DELETE SET NULL`）；新增 `GET /spaces/{id}/subjects/overview`（每科对话/资料/计划条数，未分类以 `id: null` 返回）；`POST /spaces/{id}/conversations` 接受 `subject_id`，列表支持 `?subject_id=` 过滤 |
+| v3.31 | 2026-11-28 | 计划接入科目：`PlanOut` 返回 `subject_id`；保存时**从条目科目名自动推断**（所有条目同名才挂，混合科目留未分类）；`GET /plans` 与 `GET /plans/current` 支持 `?subject_id=` |
+| v3.32 | 2026-11-28 | **题库（AI 出题）接口**：`POST /spaces/{id}/questions/generate`（从该科目笔记出 1~10 道单选）、`GET /questions`、`POST /questions/{id}/answer`（答错自动进错题本）、`GET /mistakes`、`GET /mistakes/due`（间隔复习到点）；`df_question` / `df_mistake` 两张新表，错题带掌握度 0~3 与 `next_review_at` |
+| v3.33 | 2026-11-28 | **资料可改 + 题库删除**：`PATCH /documents/{id}`（改正文后重新切分+向量化）；`DELETE /questions/{id}`（删题，级联错题）、`DELETE /mistakes/{id}`（只移出错题本）；新增 §2.6 题库、§2.7 科目总览两节 |
