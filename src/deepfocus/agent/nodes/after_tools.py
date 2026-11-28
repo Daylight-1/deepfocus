@@ -91,10 +91,6 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     # 写讲解时 `write_answer` 还要用它。普通聊天轮由 `chat_stream` 显式传空覆盖。
     update = {"tool_rounds": rounds, "cited_chunks": cited}
 
-    # 讲解轮（有 quiz_feedback）：本题只允许出 1 道新题 —— 出过就直奔写作，
-    # 否则模型会一轮接一轮地出题（实测"无止境连续出题"）。
-    if state.get("quiz_feedback") and state.get("quiz_pushed"):
-        return Command(update=update, goto="write_answer")
     # 预算闸放到"推事件"之后：否则最后一轮出的题已经落库、模型也拿到了结果，
     # 却因为先去 fallback 而永远没有卡片（reviewer #16）
 

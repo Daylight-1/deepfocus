@@ -819,8 +819,38 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### 11.4 Agent 阶段现状与缺口（2026-11-27 更新）
 
-> 📌 **图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染）。
-> 现在是 **6 个节点 / 10 条边 / 2 条静态边**：`dispatch → chat_model`，有动作时 `⇄ tools → after_tools`，收工时去 `write_answer` 写正文，到预算去 `fallback`。
+> 📌 **图**：`docs/agent-graph.png`（2026-11-28 重绘；拓扑由 `scripts/draw_agent_graph.py` 从
+> `build_graph().get_graph()` 读取，不手抄边）。可编辑版本：`docs/agent-graph.mmd`（mermaid）。
+>
+> ```
+>                      START
+>                        │ 静态边
+>                    dispatch
+>                        │ Command
+>                    chat_model ──要调工具──► tools ──静态边──► after_tools
+>                        │                                     │
+>                   收工 / 讲评轮                          继续查 ⤴ / 超预算 ▼
+>                        ▼                                     ▼
+>                  write_answer                             fallback
+>                        ▼                                     ▼
+>                       END                                   END
+> ```
+>
+> 现在是 **6 个节点 / 10 条边 / 2 条静态边**（`START→dispatch`、`tools→after_tools`，其余全 `Command`）。
+>
+> **路由表**（谁在什么条件下把控制权交给谁）：
+>
+> | 从 | 条件 | 到 |
+> |---|---|---|
+> | `dispatch` | 总是 | `chat_model` |
+> | `chat_model` | 本轮带 `quiz_feedback`（讲评轮） | `write_answer`（**不调工具**） |
+> | `chat_model` | 模型选工具 | `tools` |
+> | `chat_model` | 模型收工 | `write_answer` |
+> | `after_tools` | `remaining_steps ≤ 2` 或 `tool_rounds ≥ 8` | `fallback` |
+> | `after_tools` | 其他 | `chat_model`（继续查） |
+> | `write_answer` / `fallback` | 总是 | `END` |
+>
+> ⚠️ `tools` 里挂着 **15 个工具**（含 2026-11-28 新增的 `create_questions`）。
 > **2026-11-27 删掉了 `plan_model` 与 `approval` 两个死节点**（前者因 `mode` 恒为 `"chat"` 从未执行，后者无任何入边）——
 > 图从此等于"真实可能走到的路径"，不再是设计稿。
 
