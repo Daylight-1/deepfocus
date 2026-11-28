@@ -21,6 +21,11 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(10), comment="角色：user（用户）/ assistant（AI）")
     kind: Mapped[str] = mapped_column(String(10), default="chat",comment="类型：chat（聊天）/ tool（工具）")
+
+    # 卡片/讲解等结构化附加信息（2026-11-28）：{{"quiz": [...], "explain": "..."}}
+    meta: Mapped[dict] = mapped_column(
+        JSONB, default=dict, server_default='{}', comment='前端附加数据：出题卡片等'
+    )
     interrupted: Mapped[bool] = mapped_column(default=False, comment="是否中断")
     content: Mapped[str] = mapped_column(Text, comment="消息正文")
     sources: Mapped[list[dict] | None] = mapped_column(
