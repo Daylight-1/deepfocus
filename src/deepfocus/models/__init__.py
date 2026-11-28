@@ -10,6 +10,7 @@ from deepfocus.models.document_chunk import DocumentChunk
 from deepfocus.models.memory import Memory
 from deepfocus.models.message import Message
 from deepfocus.models.plan import StudyPlan
+from deepfocus.models.question import Mistake, Question
 from deepfocus.models.space import Space
 from deepfocus.models.study_record import StudyRecord
 from deepfocus.models.subject import Subject
@@ -24,6 +25,8 @@ __all__ = [
     "Memory",
     "Message",
     "Space",
+    "Mistake",
+    "Question",
     "StudyPlan",
     "StudyRecord",
     "Subject",

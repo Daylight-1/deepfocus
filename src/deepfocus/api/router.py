@@ -8,6 +8,7 @@ from deepfocus.api.v1 import (
     documents,
     memories,
     plans,
+    questions,
     settings,
     spaces,
 )
@@ -20,6 +21,8 @@ router.include_router(conversations.router, prefix="/conversations", tags=["conv
 router.include_router(checkins.router, prefix="/checkins", tags=["checkins"])
 router.include_router(documents.router, prefix="/documents", tags=["documents"])
 router.include_router(plans.router, prefix="/plans", tags=["plans"])
+# 题库：AI 出题 + 作答 + 错题本（2026-11-28）
+router.include_router(questions.router, tags=["questions"])
 # 记忆（三层作用域）：用户自己的记忆资产，可看/改/删
 router.include_router(memories.router, prefix="/memories", tags=["memories"])
 # 用户设置（BYOK）：自己的模型 Key / base_url / model
