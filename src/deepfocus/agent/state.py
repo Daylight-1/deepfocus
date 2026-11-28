@@ -8,6 +8,12 @@ class ChatState(MessagesState):
     # —— 本轮计数：dispatch 清零，after_tools 累加 ——
     tool_rounds: int
     cited_chunks: list[dict]
+    # —— 答题反馈（2026-11-28）：用户答完卡片后由系统注入，**不是用户消息** ——
+    # {stem, options, choice, answer_index, correct, explanation}
+    quiz_feedback: dict
+    # 本轮是否已经推过出题卡片：模型可能连续调 create_questions，
+    # 不拦就会一轮弹好几张卡（实测 8 次）
+    quiz_pushed: bool
     # —— 收工交接：chat_model 写要点，write_answer 读它写正文（2026-11-27）——
     final_outline: str
     # —— 框架托管（只读）：防撞 recursion_limit ——

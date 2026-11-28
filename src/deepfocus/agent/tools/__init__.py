@@ -23,6 +23,7 @@ from deepfocus.agent.tools.notes import (
     write_note,
 )
 from deepfocus.agent.tools.plan import delete_plan, list_plans, save_plan
+from deepfocus.agent.tools.quiz import create_questions
 from deepfocus.agent.tools.study import get_study_stats, list_spaces
 
 # ⭐ 唯一工具清单：图的 ToolNode 和 bind_tools 都用它，别在别处再手抄一遍
@@ -33,6 +34,7 @@ ALL_TOOLS = [
     read_note,
     write_note,
     delete_note,
+    create_questions,
     get_study_stats,
     list_spaces,
     save_plan,
@@ -59,4 +61,6 @@ __all__ = [
     "read_note",
     "write_note",
     "delete_note",
+    "create_questions",
+    "create_questions",
 ]

@@ -28,6 +28,8 @@ class MessageOut(BaseModel):
     interrupted: bool = False
     content:str
     sources: list[dict] | None = None
+    # 前端附加数据：出题卡片 / 讲解（刷新后靠它恢复，2026-11-28）
+    meta: dict = {}
     created_at:datetime
     model_config = ConfigDict(from_attributes=True)
 
@@ -49,3 +51,10 @@ class ResumeIn(BaseModel):
         max_length=7,
         description="仅 decision=edit 时用：用户改后的完整条目（结构同 save_plan 的 days）",
     )
+
+
+class QuizAnswer(BaseModel):
+    """一道题的作答（2026-11-28）。"""
+
+    question_id: int
+    choice: int

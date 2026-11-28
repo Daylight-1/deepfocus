@@ -3,7 +3,7 @@
 import json
 from typing import Literal
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
@@ -23,6 +23,20 @@ def current_turn(messages: list) -> list:
         if isinstance(messages[i], HumanMessage):
             return messages[i + 1:]
     return messages
+
+
+def latest_tool_batch(messages: list) -> list:
+    """只取"最近一批"工具结果。
+
+    `after_tools` 用它判断"这一轮有没有出题"。
+    ⚠️ 不能用 `current_turn()`：讲解轮没有新的 HumanMessage，那样会把**上一轮**的
+    `create_questions` 结果也算进来 → 同一条回复弹两张卡片（实测）。
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            return messages[i + 1:]
+    return messages[-4:]
 
 
 def merge_cited(existing: list[dict], messages: list) -> list[dict]:
@@ -73,12 +87,34 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     rounds = state.get("tool_rounds", 0) + 1
     before = state.get("cited_chunks") or []
     cited = merge_cited(before, current_turn(state["messages"]))
+    # `quiz_feedback` **不在这里清**：讲解轮"先出题→再写讲解"，
+    # 写讲解时 `write_answer` 还要用它。普通聊天轮由 `chat_stream` 显式传空覆盖。
     update = {"tool_rounds": rounds, "cited_chunks": cited}
 
+    # 讲解轮（有 quiz_feedback）：本题只允许出 1 道新题 —— 出过就直奔写作，
+    # 否则模型会一轮接一轮地出题（实测"无止境连续出题"）。
+    if state.get("quiz_feedback") and state.get("quiz_pushed"):
+        return Command(update=update, goto="write_answer")
     if state["remaining_steps"] <= 2:
         return Command(update=update, goto="fallback")
     if rounds >= MAX_TOOL_ROUNDS:
         return Command(update=update, goto="fallback")
     if len(cited) > len(before):
         runtime.stream_writer({"type": "sources", "items": cited})   # 引用先于正文到达
+
+    # 出题工具 → 推 quiz 事件，让前端在聊天里直接渲染作答卡片。
+    # ⚠️ 只推 id/stem/options：**答案不能跟着事件走**（否则 DevTools 一开就看到了）
+    for msg in latest_tool_batch(state["messages"]):
+        if not isinstance(msg, ToolMessage) or msg.name != "create_questions":
+            continue
+        if not isinstance(msg.content, str):
+            continue
+        try:
+            body = json.loads(msg.content)
+        except json.JSONDecodeError:
+            continue
+        items = body.get("items") or []
+        if body.get("status") == "ok" and items and not state.get("quiz_pushed"):
+            runtime.stream_writer({"type": "quiz", "items": items})
+            update["quiz_pushed"] = True
     return Command(update=update, goto="chat_model")

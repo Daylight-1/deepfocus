@@ -10,14 +10,14 @@
 
 from typing import Literal
 
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from deepfocus.agent import llm as llm_module
 from deepfocus.agent.context import AgentContext
-from deepfocus.agent.prompts import FINAL_SYSTEM
+from deepfocus.agent.prompts import FINAL_SYSTEM, QUIZ_EXPLAIN_SYSTEM
 from deepfocus.agent.state import ChatState
 
 
@@ -29,10 +29,21 @@ async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Comm
     model = runtime.context.llm or llm_module.get_chat_model()
     outline = (state.get("final_outline") or "").strip()
 
+    # 讲评轮（用户刚答完卡片）：用专门的提示词 + 一条"任务消息"，
+    # 把「怎么讲」和「讲什么」分开 —— 混在一起时模型会把指令当内容复述，
+    # 实测正文开头变成 "thinking 用户要求…"（草稿）。
+    if state.get("quiz_feedback"):
+        # ⚠️ 讲评轮**不带历史**：历史里是"出了题、去卡片作答"的话头，
+        # 模型会顺着它继续讲"出了 1 道题…"，而不是讲这道题的答案（实测两轮）。
+        msgs = [
+            SystemMessage(content=QUIZ_EXPLAIN_SYSTEM),
+            HumanMessage(content=f"【这道题】\n{outline}".strip()),
+        ]
+    else:
+        msgs = [SystemMessage(content=FINAL_SYSTEM.format(outline=outline)), *state["messages"]]
+
     parts: list[str] = []
-    async for ch in model.astream(
-        [SystemMessage(content=FINAL_SYSTEM.format(outline=outline)), *state["messages"]]
-    ):
+    async for ch in model.astream(msgs):
         if isinstance(ch.content, str) and ch.content:
             parts.append(ch.content)
 

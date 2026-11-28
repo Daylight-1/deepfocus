@@ -16,6 +16,9 @@ class AgentContext:
     tool_mode: bool = True
     # 空间是记忆边界：检索/计划/统计都只在这个空间内（None = 还没空间化完的旧调用）
     space_id: int | None = None
+    # 2026-11-28：科目是主组织维度。对话建的时候就带科目，出题/检索按它收窄；
+    # None = 未分类（工具会回落到整个空间）
+    subject_id: int | None = None
     # 三层记忆编译好的 prompt 片段（service 层调 services/memory 编好，agent/ 只负责拼进去）
     memory_block: str = ""
     # 本请求用的模型实例（BYOK：用户自己的 Key）；None = 用服务端默认

@@ -50,21 +50,45 @@ def _excerpt(chunks: list[DocumentChunk]) -> str:
 
 
 async def _sample_chunks(
-    db: AsyncSession, user_id: int, space_id: int, subject_id: int | None, limit: int = 12
+    db: AsyncSession,
+    user_id: int,
+    space_id: int,
+    subject_id: int | None,
+    topic: str = "",
+    limit: int = 12,
 ) -> list[DocumentChunk]:
-    """随机取该科目（或整个空间）的若干 chunk 当出题材料。"""
-    stmt = select(DocumentChunk).where(
+    """取该科目（或整个空间）的若干 chunk 当出题材料。
+
+    `topic` 非空时按关键词过滤（题干/小节标题里含它），**过滤后为空就回退随机** ——
+    宁可出"没聚焦到"的题，也别让用户看到"出题失败"。
+    """
+    base = select(DocumentChunk).where(
         DocumentChunk.user_id == user_id, DocumentChunk.space_id == space_id
     )
     if subject_id is not None:
         # chunk 没有 document_id：它靠 (user_id, space_id, source_name) 关联文档
-        stmt = stmt.join(
+        base = base.join(
             Document,
             (Document.user_id == DocumentChunk.user_id)
             & (Document.space_id == DocumentChunk.space_id)
             & (Document.source_name == DocumentChunk.source_name),
         ).where(Document.subject_id == subject_id)
-    stmt = stmt.order_by(func.random()).limit(limit)
+
+    if topic.strip():
+        like = f"%{topic.strip()[:40]}%"
+        filtered = await db.execute(
+            base.where(
+                (DocumentChunk.content.ilike(like)) | (DocumentChunk.heading.ilike(like))
+            )
+            .order_by(func.random())
+            .limit(limit)
+        )
+        rows = list(filtered.scalars().all())
+        if rows:
+            return rows
+        logger.info("出题 topic 没匹配到素材，回退随机：%s", topic)
+
+    stmt = base.order_by(func.random()).limit(limit)
     return list((await db.execute(stmt)).scalars().all())
 
 
@@ -74,11 +98,12 @@ async def generate_questions(
     space_id: int,
     subject_id: int | None = None,
     count: int = 5,
+    topic: str = "",
     llm=None,
 ) -> list[Question]:
     """生成并落库 N 道题。材料不足时抛 `ValueError`（路由转 400）。"""
     count = max(1, min(int(count), MAX_QUESTIONS))
-    chunks = await _sample_chunks(db, user_id, space_id, subject_id)
+    chunks = await _sample_chunks(db, user_id, space_id, subject_id, topic=topic)
     if not chunks:
         raise ValueError("这个科目还没有资料，先上传/写点笔记再出题")
 
@@ -289,3 +314,10 @@ async def delete_mistake(db: AsyncSession, user_id: int, mistake_id: int) -> Non
         raise ValueError("错题记录不存在")
     await db.delete(m)
     await db.commit()
+
+
+async def get_question(db: AsyncSession, user_id: int, question_id: int) -> Question | None:
+    """取一道题（含答案），给"答完卡片的讲解"这条链路用。"""
+    return await db.scalar(
+        select(Question).where(Question.id == question_id, Question.user_id == user_id)
+    )

@@ -32,6 +32,7 @@ from deepfocus.services.agent.toolbox.base import (
 from deepfocus.services.agent.toolbox.memory import MemoryTools
 from deepfocus.services.agent.toolbox.notes import NotesTools
 from deepfocus.services.agent.toolbox.plan import PlanTools
+from deepfocus.services.agent.toolbox.quiz import QuizTools
 from deepfocus.services.agent.toolbox.study import StudyTools
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "BaseTools",
     "MemoryTools",
     "NotesTools",
+    "QuizTools",
     "PlanTools",
     "StudyTools",
     "TelemetryWriter",
@@ -49,7 +51,7 @@ __all__ = [
 ]
 
 
-class ToolBox(NotesTools, StudyTools, PlanTools, MemoryTools):
+class ToolBox(NotesTools, StudyTools, PlanTools, MemoryTools, QuizTools):
     """每请求构造一次，经 `AgentContext` 注入到工具里。
 
     7 个方法按类别分别定义在三个文件里，这里只做"合成"——

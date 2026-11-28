@@ -26,4 +26,11 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
     reset_cites = getattr(ctx.toolbox, "reset_cites", None)
     if callable(reset_cites):
         reset_cites()
-    return Command(update={"tool_rounds": 0, "cited_chunks": []}, goto="chat_model")
+    # ⚠️ 一轮级标记必须每轮清零：
+    #   quiz_pushed —— 否则同一对话里第二轮的出题卡片永远不推（实测：AI 说"出了 1 道题"但没有卡片）
+    #   quiz_feedback **不在这里清**：讲解轮就是靠它进图的（清掉的话讲解会退化成"又出题"）。
+    #   普通聊天轮由 `chat_stream` 显式传空字典覆盖。
+    return Command(
+        update={"tool_rounds": 0, "cited_chunks": [], "quiz_pushed": False},
+        goto="chat_model",
+    )

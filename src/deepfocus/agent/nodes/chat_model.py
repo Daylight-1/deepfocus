@@ -55,10 +55,45 @@ async def _legacy(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
     return Command(update={"messages": [ai]}, goto="tools" if ai.tool_calls else END)
 
 
+def _quiz_outline(fb: dict) -> str:
+    """把"刚作答的一轮卡片"整理成写作提纲（2026-11-28）。
+
+    一轮可能有多道题 —— 全部答完才进来，所以按题列清楚，让模型逐个讲评。
+    """
+    items = fb.get("items") or []
+    letters = "ABCD"
+    lines: list[str] = []
+
+    for i, it in enumerate(items, 1):
+        options = it.get("options") or []
+
+        def label(idx) -> str:
+            try:
+                n = int(idx)
+            except (TypeError, ValueError):
+                return "?"
+            return f"{letters[n]}. {options[n]}" if 0 <= n < len(options) else "?"
+
+        verdict = "答对" if it.get("correct") else "答错"
+        lines.append(
+            f"第 {i} 题：{it.get('stem', '')}\n"
+            f"学生选：{label(it.get('choice'))}\n"
+            f"正确答案：{label(it.get('answer_index'))}（{verdict}）\n"
+            f"参考解析：{it.get('explanation') or '（无）'}"
+        )
+
+    return "\n\n".join(lines) + "\n\n请逐题讲评：为什么正确答案是它；答错的题指出学生错在哪；最后用一两句话总结易错点。"
+
+
 async def chat_model(
     state: ChatState, runtime: Runtime[AgentContext]
 ) -> Command[Literal["tools", "write_answer", "__end__"]]:
     """决策入口：工具模式走结构化一步；旧路径保持原样。"""
     if runtime.context.tool_mode:
+        # 讲解轮（2026-11-28）：直接写讲评正文，**不再出新题**
+        # （之前"先出题再讲解"会让用户觉得题目没完没了）
+        fb = state.get("quiz_feedback") or {}
+        if fb:
+            return Command(update={"final_outline": _quiz_outline(fb)}, goto="write_answer")
         return await _decide(state, runtime)
     return await _legacy(state, runtime)

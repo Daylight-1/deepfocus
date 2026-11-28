@@ -3,6 +3,7 @@ import contextlib
 from typing import AsyncIterable
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from fastapi.sse import EventSourceResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,7 @@ from deepfocus.schemas.conversation import (
     ConversationUpdate,
     MessageCreate,
     MessageOut,
+    QuizAnswer,
     ResumeIn,
 )
 from deepfocus.core.exceptions import SubjectNotFound
@@ -60,6 +62,7 @@ async def chat(
     if new_title:
         yield {"type": "title", "conversation_id": conversation_id, "title": new_title}
     full=""
+    quiz_items: list = []
     interrupted = False
     # 必须在 try 之外先定义：没有召回时不会进 sources 分支，
     # 而 finally 里要用它 —— 定义在 try 内会 UnboundLocalError，把正常的流一起带崩
@@ -79,6 +82,11 @@ async def chat(
                     "step": data.get("step"),
                 }
                 continue
+            elif kind == "quiz":
+                # AI 出题卡片：data 是题目列表，**不是正文**（拼进 full 会 TypeError）
+                quiz_items.extend(data or [])
+                yield {"type": "quiz", "conversation_id": conversation_id, "items": data}
+                continue
             elif kind == "stage":
                 yield {"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}
                 continue
@@ -89,7 +97,13 @@ async def chat(
                 # 2026-11-27 下线：生成模型不再产出 reasoning_content（见 agent/llm.py 注释）。
                 # 保留这个分支只为兼容旧客户端 —— 正常不会再触发。
                 continue
-            full+=data
+            if not isinstance(data, str):
+                # 非正文事件（例如 quiz 的题目列表）不能拼进 full
+                yield {"type": data.get("type") if isinstance(data, dict) else "quiz", "conversation_id": conversation_id}
+                continue
+            if not isinstance(data, str):
+                continue
+            full += data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
         yield {"type": "end"}
     except asyncio.CancelledError:
@@ -100,7 +114,11 @@ async def chat(
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(
                     conversation_service.save_assistant_message(
-                        conversation_id, full, interrupted, sources_payload
+                        conversation_id,
+                        full,
+                        interrupted,
+                        sources_payload,
+                        meta={"quiz": quiz_items} if quiz_items else {},
                     )
                 )
 
@@ -112,6 +130,73 @@ async def get_pending(
 ):
     """这个会话有没有等着人点头的中断（刷新页面后靠它把确认卡捞回来）。"""
     return {"pending": await conversation_service.pending_approval(conversation_id)}
+
+
+class QuizFollowupIn(BaseModel):
+    """答完卡片后的讲解请求（2026-11-28）。
+
+    一轮卡片可能有 N 道题 —— 用户**全部答完**才讲解一次，
+    所以这里是 answers 列表，而不是单题。
+    """
+
+    answers: list[QuizAnswer] = Field(min_length=1, max_length=20)
+
+
+@router.post("/{conversation_id}/quiz-followup", response_class=EventSourceResponse)
+async def quiz_followup(
+    conversation_id: int,
+    payload: QuizFollowupIn,
+    conversation=Depends(ensure_conversation_owner),
+    user_id: int = Depends(get_current_user_id),
+) -> AsyncIterable[dict]:
+    """用户答完卡片 → 让模型讲解（**不产生用户消息**）。
+
+    和 `/messages` 的区别只有一点：不写 `df_message` 的 user 行 ——
+    "作答"这个动作已经由 `POST /questions/{id}/answer` 记录过了（含错题本）。
+    讲解所需的"题目/选择/正确答案"由后端作为**系统上下文**注入本轮，不经过 messages。
+    """
+    full = ""
+    sources_payload = None
+    quiz_items: list = []
+    answered_meta = await conversation_service.answer_meta(
+        user_id, [(a.question_id, a.choice) for a in payload.answers]
+    )
+    async for kind, data in conversation_service.quiz_followup_stream(
+        conversation_id, user_id, [(a.question_id, a.choice) for a in payload.answers]
+    ):
+        if kind == "sources":
+            sources_payload = _map_sources(data)
+            yield {"type": "sources", "items": sources_payload}
+            continue
+        if kind == "thought":
+            yield {
+                "type": "thought",
+                "conversation_id": conversation_id,
+                "text": data.get("text"),
+                "step": data.get("step"),
+            }
+            continue
+        if kind == "quiz":
+            quiz_items.extend(data or [])
+            yield {"type": "quiz", "conversation_id": conversation_id, "items": data}
+            continue
+        if kind == "approval":
+            yield {"type": "pending_approval", **data}
+            continue
+        if not isinstance(data, str):
+            continue
+        full += data
+        yield {"type": "delta", "conversation_id": conversation_id, "text": data}
+
+    yield {"type": "end"}
+    if full:
+        # 追加到上一条 assistant，而不是新开一条（前端也是追到同一条消息里）
+        await conversation_service.append_assistant_message(
+            conversation_id,
+            full,
+            quiz_items=quiz_items,
+            answered=answered_meta,
+        )
 
 
 @router.post("/{conversation_id}/resume", response_class=EventSourceResponse)
@@ -151,6 +236,8 @@ async def resume(
                 continue
             elif kind == "reasoning":
                 # 同上（resume 通道）：已下线，不再向前端推。
+                continue
+            if not isinstance(data, str):
                 continue
             full += data
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}

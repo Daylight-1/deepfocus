@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
@@ -25,7 +26,11 @@ logger = logging.getLogger(__name__)
 
 
 def _agent_ctx(
-    user_id: int, tool_mode: bool = True, space_id: int | None = None, llm=None
+    user_id: int,
+    tool_mode: bool = True,
+    space_id: int | None = None,
+    subject_id: int | None = None,
+    llm=None,
 ) -> AgentContext:
     """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。
 
@@ -44,6 +49,19 @@ def _agent_ctx(
         space_id=space_id,
         llm=llm,
     )
+
+
+async def _conversation_subject_id(conversation_id: int) -> int | None:
+    """对话所属科目（2026-11-28）：出题/检索按它收窄；None = 未分类。"""
+    async with SessionLocal() as db:
+        # 和 `_conversation_space_id` 用同一种取法（execute + scalar_one_or_none），
+        # 这样测试里的 FakeSession 只要实现 execute 就能覆盖
+        row = (
+            await db.execute(
+                select(Conversation.subject_id).where(Conversation.id == conversation_id)
+            )
+        ).scalar_one_or_none()
+    return int(row) if row is not None else None
 
 
 async def _conversation_space_id(conversation_id: int) -> int | None:
@@ -93,21 +111,69 @@ async def _settle_pending(config: dict, ctx: AgentContext) -> None:
     )
 
 
+_THINK_RE = re.compile(r"^\s*<(think|thinking)>.*?</\1>\s*", re.S | re.I)
+_THINK_WORD_RE = re.compile(r"^\s*(thinking|think)\s*[:：]?\s*", re.I)
+
+
+def _strip_think(text: str) -> str:
+    """去掉开头的思考块（`<think>…</think>` / `thinking`）。
+
+    deepseek-v4.1-flash 在"讲评"这类短指令下会先吐一段草稿，
+    提示词压了两轮都压不住，只好在流式这一层兜底（只处理**开头**）。
+    """
+    if not text:
+        return text
+    out = _THINK_RE.sub("", text, count=1)
+    out = _THINK_WORD_RE.sub("", out, count=1)
+    return out
+
+
 async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id: int):
     """把图的事件翻成 (kind, data) —— chat 和 resume 共用同一套输出契约。"""
     pushed, interrupted, streamed = False, None, False
+    # 流式开头缓冲：攒够 200 字（或流结束）后清洗一次 think 前缀，再逐块推
+    pending, flushed = "", False
     async for mode, payload in runtime.graph.astream(
         inputs, config, context=ctx, stream_mode=["messages", "custom", "updates"]
     ):
         if mode == "messages":
             chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
-            if isinstance(chunk, AIMessageChunk) and chunk.content:
-                streamed = True  # 旧路径（RAG_PREPASS=1）已经在逐字推了
+            node = (_meta or {}).get("langgraph_node")
+            want = "write_answer" if ctx.tool_mode else "chat_model"
+            if (
+                isinstance(chunk, AIMessageChunk)
+                and chunk.content
+                and node == want
+                and not getattr(chunk, "tool_call_chunks", None)
+            ):
+                streamed = True
+                if not flushed:
+                    pending += chunk.content
+                    head = pending.lstrip().lower()
+                    suspicious = head.startswith(("<think", "thinking", "思考"))
+                    if not suspicious:
+                        flushed = True
+                        out, pending = pending, ""
+                        if out:
+                            yield "delta", out
+                        continue
+                    if len(pending) < 400 and "" not in head:
+                        continue
+                    cleaned = _strip_think(pending)
+                    flushed = True
+                    pending = ""
+                    if cleaned:
+                        yield "delta", cleaned
+                    continue
                 yield "delta", chunk.content
         elif mode == "custom":
             kind_ = payload.get("type")
             if kind_ == "sources":
                 yield "sources", payload["items"]
+                pushed = True
+            elif kind_ == "quiz":
+                # AI 出题卡片（只含题干+选项，不含答案）
+                yield "quiz", payload["items"]
                 pushed = True
             elif kind_ == "thought":
                 # 决策层每步的"为什么"（2026-11-27）：和正文分开，前端放过程区
@@ -127,6 +193,11 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
                         if isinstance(msg, AIMessage) and msg.content and not msg.tool_calls:
                             streamed = True
                             yield "delta", msg.content
+
+    if pending and not flushed:
+        cleaned = _strip_think(pending)
+        if cleaned:
+            yield "delta", cleaned
 
     if interrupted is not None:
         yield "approval", {**interrupted, "thread_id": str(conversation_id)}
@@ -178,8 +249,9 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
     # 不能像以前那样把请求级 session 塞进去 —— ToolNode 会 gather 并发调多个工具，
     # 共用一个 AsyncSession 会报 concurrent operations are not permitted（实测过）。
     space_id = await _conversation_space_id(conversation_id)
+    subject_id = await _conversation_subject_id(conversation_id)
     user_llm = await _user_llm(user_id)
-    ctx = _agent_ctx(user_id, tool_mode, space_id=space_id, llm=user_llm)
+    ctx = _agent_ctx(user_id, tool_mode, space_id=space_id, subject_id=subject_id, llm=user_llm)
     # 三层记忆（global / space / session）→ 一段文本；读不到就空串，不影响对话
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
@@ -244,6 +316,7 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
 
     state = {
         "messages": [HumanMessage(content=content)],
+        "quiz_feedback": {},
         "retrieved": chunks if not tool_mode else [],
         "tool_rounds": 0,
         "cited_chunks": [],
@@ -289,8 +362,9 @@ async def resume_stream(
     拒绝理由会回灌给模型，它据此重排 —— 只传 False 的话它只会原样再排一遍。
     """
     space_id = await _conversation_space_id(conversation_id)
+    subject_id = await _conversation_subject_id(conversation_id)
     user_llm = await _user_llm(user_id)
-    ctx = _agent_ctx(user_id, space_id=space_id, llm=user_llm)
+    ctx = _agent_ctx(user_id, space_id=space_id, subject_id=subject_id, llm=user_llm)
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
             _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
@@ -312,11 +386,23 @@ async def save_user_message(db, conversation_id, content) -> None:
     await db.commit()
 
 
-async def save_assistant_message(conversation_id, content, interrupted, sources=None) -> None:
-    """流结束后调用，必须自己开 session。sources 是这轮 RAG 召回的明细，落库才能扛住刷新"""
+async def save_assistant_message(
+    conversation_id, content, interrupted, sources=None, meta=None
+) -> None:
+    """流结束后调用，必须自己开 session。
+
+    `sources` = 本轮引用；`meta` = 出题卡片/讲解（`{"quiz": [...], "explain": "..."}`）。
+    两者都必须落库 —— 否则刷新后卡片和引用都消失（实测）。
+    """
     async with SessionLocal() as db:      # ← 新 session
         await message_repo.create(
-            db, conversation_id, "assistant", content, interrupted=interrupted, sources=sources
+            db,
+            conversation_id,
+            "assistant",
+            content,
+            interrupted=interrupted,
+            sources=sources,
+            meta=meta or {},
         )
         await db.commit()
 
@@ -352,8 +438,97 @@ async def delete_conversation(db, conversation) -> None:
     return None
 
 
+async def quiz_followup_stream(conversation_id: int, user_id: int, answers: list[tuple[int, int]]):
+    """用户把一轮卡片**全部答完** → 一次性讲评。
+
+    ⭐ 不写用户消息、不拼 HumanMessage：作答上下文作为 `state["quiz_feedback"]` 注入。
+    ⭐ 也不再自动出新题（之前一轮能连出好几道，用户明确不要）。
+    """
+    from deepfocus.services import question_service
+
+    items: list[dict] = []
+    async with SessionLocal() as db:
+        for qid, choice in answers:
+            q = await question_service.get_question(db, user_id, qid)
+            if q is None:
+                continue
+            items.append(
+                {
+                    "stem": q.stem,
+                    "options": list(q.options or []),
+                    "choice": int(choice),
+                    "answer_index": int(q.answer_index),
+                    "correct": int(choice) == int(q.answer_index),
+                    "explanation": q.explanation or "",
+                }
+            )
+    if not items:
+        raise ConversationNotFound("这些题目都不存在")
+
+    tool_mode = not get_rag_settings().prepass
+    space_id = await _conversation_space_id(conversation_id)
+    subject_id = await _conversation_subject_id(conversation_id)
+    ctx = _agent_ctx(
+        user_id, tool_mode, space_id=space_id, subject_id=subject_id,
+        llm=await _user_llm(user_id),
+    )
+    async with SessionLocal() as _mdb:
+        ctx.memory_block = await build_memory_context(
+            _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
+        )
+
+    inputs = {"messages": [], "quiz_feedback": {"items": items}}
+    async for kind, data in _stream_graph(inputs, _agent_config(conversation_id), ctx, conversation_id):
+        yield kind, data
 
 
+async def answer_meta(user_id: int, answers: list[tuple[int, int]]) -> list[dict]:
+    """批量作答结果（给消息 meta 用）：每题的正确选项 / 是否答对 / 解析。"""
+    from deepfocus.services import question_service
+
+    out: list[dict] = []
+    async with SessionLocal() as db:
+        for qid, choice in answers:
+            q = await question_service.get_question(db, user_id, qid)
+            if q is None:
+                continue
+            out.append(
+                {
+                    "question_id": qid,
+                    "choice": int(choice),
+                    "correct": int(choice) == int(q.answer_index),
+                    "answer_index": int(q.answer_index),
+                    "explanation": q.explanation or "",
+                }
+            )
+    return out
 
 
+async def append_assistant_message(
+    conversation_id: int,
+    text: str,
+    quiz_items: list | None = None,
+    answered: list | None = None,
+) -> None:
+    """把讲评**追加到上一条 assistant 消息**（2026-11-28）。
 
+    用户要"提问 + 答题 + 讲评"在一条回复里；新存一条会让刷新后变成两个气泡。
+    同时把 `quiz`（新题卡片）和 `answers`（作答记录）合并进消息 meta，
+    刷新/重进对话后卡片和"你答了哪个、对错"都能恢复。
+    """
+    async with SessionLocal() as db:
+        last = await message_repo.get_last_assistant(db, conversation_id)
+        if last is None:
+            await save_assistant_message(conversation_id, text, False, None)
+            return
+        last.content = (last.content or "") + "\n\n" + text
+        meta = dict(last.meta or {})
+        if quiz_items:
+            meta["quiz"] = [*(meta.get("quiz") or []), *quiz_items]
+        if answered:
+            meta["answers"] = [*(meta.get("answers") or []), *answered]
+        meta["explain"] = (meta.get("explain") or "") + (
+            "\n\n" if meta.get("explain") else ""
+        ) + text
+        last.meta = meta
+        await db.commit()

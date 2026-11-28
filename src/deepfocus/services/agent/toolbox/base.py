@@ -105,12 +105,15 @@ class BaseTools:
         user_id: int,
         telemetry: TelemetryWriter | None = None,
         space_id: int | None = None,
+        subject_id: int | None = None,
         llm: Any = None,
     ) -> None:
         self._session_factory = session_factory
         self._user_id = user_id
         # 空间是记忆边界：检索、计划、统计都只在这个空间内
         self._space_id = space_id
+        # 科目是主组织维度（2026-11-28）：出题按它收窄；None = 未分类（回落到整空间）
+        self._subject_id = subject_id
         # BYOK：检索链（改写/精排）也要走用户自己的模型
         self._llm = llm
         self._telemetry = telemetry
