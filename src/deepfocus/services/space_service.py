@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepfocus.core.exceptions import SpaceExists, SpaceNotFound
+from deepfocus.core.exceptions import InvalidInput, SpaceExists, SpaceNotFound
 from deepfocus.models import Space
 from deepfocus.repositories import space_repo
 
@@ -32,9 +32,12 @@ async def create_space(db:AsyncSession,user_id:int,name:str) ->Space:
     return space
 
 async def delete_space(db:AsyncSession,user_id:int,space_id:int) -> None:
-    space=await space_repo.get_by_id(db, user_id, space_id)
+    space = await space_repo.get_by_id(db, user_id, space_id)
     if not space:
-        raise SpaceNotFound(f"空间 「{space_id}」 不存在")
+        raise SpaceNotFound(f"空间「{space_id}」不存在")
+    # 默认空间是"未分类内容"的落点：删了会一次性清空所有没归空间的数据（2026-11-29）
+    if space.name == DEFAULT_SPACE_NAME:
+        raise InvalidInput(f"「{DEFAULT_SPACE_NAME}」是默认空间，不能删除")
     await space_repo.delete(db, space)
     await db.commit()
     return None

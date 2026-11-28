@@ -5,6 +5,7 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     String,
@@ -47,7 +48,9 @@ class Memory(Base):
         String(10), comment="global / space / session（作用域）"
     )
     space_id: Mapped[int | None] = mapped_column(
-        BigInteger, comment="scope=space 时必填；global/session 为空"
+        BigInteger,
+        ForeignKey("df_space.id", ondelete="CASCADE"),
+        comment="scope=space 时必填；global/session 为空"
     )
     conversation_id: Mapped[int | None] = mapped_column(
         BigInteger, comment="scope=session 时必填"

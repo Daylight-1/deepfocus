@@ -35,7 +35,9 @@ class StudyPlan(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
     user_id: Mapped[int] = mapped_column(BigInteger, comment="所属用户（租户隔离键，来自 JWT 的 sub）")
     space_id: Mapped[int] = mapped_column(
-        BigInteger, comment="所属学习空间（记忆边界：计划按空间隔离）"
+        BigInteger,
+        ForeignKey("df_space.id", ondelete="CASCADE"),
+        comment="所属学习空间（记忆边界：计划按空间隔离）"
     )
     # 2026-11-28：科目成为主组织维度（侧栏按科目分文件夹）。NULL = 未分类。
     subject_id: Mapped[int | None] = mapped_column(
