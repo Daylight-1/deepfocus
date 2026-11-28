@@ -416,6 +416,7 @@ function applyEvent(ev, m) {
   } else if (ev.type === 'quiz') {
     // AI 出题：聊天里直接渲染作答卡片（事件里没有答案）
     m.quiz = ev.items;
+    m.convId = app.activeConvId;   // #6：记住这条卡片属于哪个会话，防切走串台
     scheduleRender();
   } else if (ev.type === 'stage') {
     m.notice = ev.message;
@@ -440,7 +441,16 @@ function applyEvent(ev, m) {
 async function onQuizCompleted(mi, ev) {
   const conv = activeConv.value;
   const m = app.messages[mi];
-  if (!conv || !m || app.sending || !ev?.answers?.length) return;
+  if (!conv || !m || !ev?.answers?.length) return;
+
+  // #6：卡片属于 A 会话、用户已经切到 B → 不能把讲评写到 B 上
+  if (m.convId && m.convId !== conv.id) return;
+
+  // #7：正在生成别的回答时不能直接丢事件 —— 排队等这轮结束再补发
+  if (app.sending) {
+    m.pendingExplain = ev;
+    return;
+  }
 
   app.sending = true;
   abortCtl = new AbortController();
@@ -463,6 +473,12 @@ async function onQuizCompleted(mi, ev) {
     m.explaining = false;
     app.sending = false;
     abortCtl = null;
+    // #7：排队中的讲评补发
+    const queued = m.pendingExplain;
+    if (queued) {
+      m.pendingExplain = null;
+      onQuizCompleted(mi, queued);
+    }
   }
 }
 

@@ -64,6 +64,8 @@ class Mistake(Base):
     __tablename__ = "df_mistake"
     __table_args__ = (
         Index("ix_df_mistake_user_space_subject", "user_id", "space_id", "subject_id"),
+        # 一人一题只有一条错题记录：判分用 ON CONFLICT 靠它（reviewer #5）
+        Index("uq_df_mistake_user_question", "user_id", "question_id", unique=True),
         Index("ix_df_mistake_mastery", "user_id", "mastery"),
         {"comment": "错题：question_id + 用户答错的记录 + 掌握度"},
     )

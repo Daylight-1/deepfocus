@@ -477,8 +477,14 @@ async def quiz_followup_stream(conversation_id: int, user_id: int, answers: list
             _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
         )
 
+    config = _agent_config(conversation_id)
+    # #4：会话里可能挂着待确认的中断（比如排计划），直接跑讲评会丢弃挂起 task，
+    # 留下 "有 tool_calls、没有 ToolMessage" 的历史，下一次模型调用直接 400。
+    if tool_mode:
+        await _settle_pending(config, ctx)
+
     inputs = {"messages": [], "quiz_feedback": {"items": items}}
-    async for kind, data in _stream_graph(inputs, _agent_config(conversation_id), ctx, conversation_id):
+    async for kind, data in _stream_graph(inputs, config, ctx, conversation_id):
         yield kind, data
 
 
@@ -509,20 +515,29 @@ async def append_assistant_message(
     text: str,
     quiz_items: list | None = None,
     answered: list | None = None,
+    question_ids: list | None = None,
 ) -> None:
-    """把讲评**追加到上一条 assistant 消息**（2026-11-28）。
+    """把讲评写进**卡片所在的那条 assistant 消息**（2026-11-28）。
 
-    用户要"提问 + 答题 + 讲评"在一条回复里；新存一条会让刷新后变成两个气泡。
-    同时把 `quiz`（新题卡片）和 `answers`（作答记录）合并进消息 meta，
-    刷新/重进对话后卡片和"你答了哪个、对错"都能恢复。
+    两个关键点（reviewer #1 / #2）：
+    - 讲评**只写 `meta["explain"]`，不再拼进 `content`**：否则刷新后前端会同时渲染
+      `content` 和 `explain`，同一段讲评显示两遍，且位置从"卡片下方"跳到"卡片上方"。
+    - 目标消息按**题目 id** 找（`meta.quiz` 里含这些题的那条），不是"最后一条"：
+      否则用户出完题先聊别的、再回来答题，讲评会写到另一条消息上，卡片那条丢失 answers。
     """
     async with SessionLocal() as db:
-        last = await message_repo.get_last_assistant(db, conversation_id)
-        if last is None:
+        target = None
+        if question_ids:
+            target = await message_repo.find_assistant_with_questions(
+                db, conversation_id, question_ids
+            )
+        if target is None:
+            target = await message_repo.get_last_assistant(db, conversation_id)
+        if target is None:
             await save_assistant_message(conversation_id, text, False, None)
             return
-        last.content = (last.content or "") + "\n\n" + text
-        meta = dict(last.meta or {})
+
+        meta = dict(target.meta or {})
         if quiz_items:
             meta["quiz"] = [*(meta.get("quiz") or []), *quiz_items]
         if answered:
@@ -530,5 +545,5 @@ async def append_assistant_message(
         meta["explain"] = (meta.get("explain") or "") + (
             "\n\n" if meta.get("explain") else ""
         ) + text
-        last.meta = meta
+        target.meta = meta
         await db.commit()

@@ -110,7 +110,8 @@ async def chat(
         interrupted = True
         raise
     finally:
-        if full:
+        # 只有卡片、没有正文时也要落库（否则卡片只在浏览器里，刷新即丢，reviewer #11）
+        if full or quiz_items:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(
                     conversation_service.save_assistant_message(
@@ -149,54 +150,62 @@ async def quiz_followup(
     conversation=Depends(ensure_conversation_owner),
     user_id: int = Depends(get_current_user_id),
 ) -> AsyncIterable[dict]:
-    """用户答完卡片 → 让模型讲解（**不产生用户消息**）。
+    """用户答完一轮卡片 → 讲评（**不产生用户消息**）。
 
-    和 `/messages` 的区别只有一点：不写 `df_message` 的 user 行 ——
-    "作答"这个动作已经由 `POST /questions/{id}/answer` 记录过了（含错题本）。
-    讲解所需的"题目/选择/正确答案"由后端作为**系统上下文**注入本轮，不经过 messages。
+    和 `/messages` 一样用 `try/finally` 兜住：讲评比普通回答长，用户中途切走是常态，
+    不兜就会"界面上看到讲了、库里一个字都没有"（reviewer #3）。
     """
     full = ""
     sources_payload = None
     quiz_items: list = []
-    answered_meta = await conversation_service.answer_meta(
-        user_id, [(a.question_id, a.choice) for a in payload.answers]
-    )
-    async for kind, data in conversation_service.quiz_followup_stream(
-        conversation_id, user_id, [(a.question_id, a.choice) for a in payload.answers]
-    ):
-        if kind == "sources":
-            sources_payload = _map_sources(data)
-            yield {"type": "sources", "items": sources_payload}
-            continue
-        if kind == "thought":
-            yield {
-                "type": "thought",
-                "conversation_id": conversation_id,
-                "text": data.get("text"),
-                "step": data.get("step"),
-            }
-            continue
-        if kind == "quiz":
-            quiz_items.extend(data or [])
-            yield {"type": "quiz", "conversation_id": conversation_id, "items": data}
-            continue
-        if kind == "approval":
-            yield {"type": "pending_approval", **data}
-            continue
-        if not isinstance(data, str):
-            continue
-        full += data
-        yield {"type": "delta", "conversation_id": conversation_id, "text": data}
+    answered_meta: list = []
+    question_ids = [a.question_id for a in payload.answers]
+
+    try:
+        answered_meta = await conversation_service.answer_meta(
+            user_id, [(a.question_id, a.choice) for a in payload.answers]
+        )
+        async for kind, data in conversation_service.quiz_followup_stream(
+            conversation_id, user_id, [(a.question_id, a.choice) for a in payload.answers]
+        ):
+            if kind == "sources":
+                sources_payload = _map_sources(data)
+                yield {"type": "sources", "items": sources_payload}
+                continue
+            if kind == "thought":
+                yield {
+                    "type": "thought",
+                    "conversation_id": conversation_id,
+                    "text": data.get("text"),
+                    "step": data.get("step"),
+                }
+                continue
+            if kind == "quiz":
+                quiz_items.extend(data or [])
+                yield {"type": "quiz", "conversation_id": conversation_id, "items": data}
+                continue
+            if kind == "approval":
+                yield {"type": "pending_approval", **data}
+                continue
+            if not isinstance(data, str):
+                continue
+            full += data
+            yield {"type": "delta", "conversation_id": conversation_id, "text": data}
+    finally:
+        # 先落库再 end：否则"end 已发、库还没写"的窗口里刷新就丢（reviewer #3）
+        if full:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(
+                    conversation_service.append_assistant_message(
+                        conversation_id,
+                        full,
+                        quiz_items=quiz_items,
+                        answered=answered_meta,
+                        question_ids=question_ids,
+                    )
+                )
 
     yield {"type": "end"}
-    if full:
-        # 追加到上一条 assistant，而不是新开一条（前端也是追到同一条消息里）
-        await conversation_service.append_assistant_message(
-            conversation_id,
-            full,
-            quiz_items=quiz_items,
-            answered=answered_meta,
-        )
 
 
 @router.post("/{conversation_id}/resume", response_class=EventSourceResponse)
@@ -243,7 +252,8 @@ async def resume(
             yield {"type": "delta", "conversation_id": conversation_id, "text": data}
         yield {"type": "end"}
     finally:
-        if full:
+        # 只有卡片、没有正文时也要落库（否则卡片只在浏览器里，刷新即丢，reviewer #11）
+        if full or quiz_items:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(
                     conversation_service.save_assistant_message(

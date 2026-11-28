@@ -44,7 +44,12 @@ async function pick(q, index) {
     s.result = await questionsApi.answer(q.id, index);
 
     // 全部题目都答完了 → 通知父组件做**一次**讲评（而不是每题讲一次）
-    const all = props.items.every((it) => st(it.id).result);
+    // 判分失败（result.error）不算答完：否则选项被锁死、还会把无效 choice 送进讲评
+    const done = (id) => {
+      const r = st(id).result;
+      return !!r && !r.error;
+    };
+    const all = props.items.every((it) => done(it.id));
     if (all) {
       emit('completed', {
         answers: props.items.map((it) => ({
@@ -81,7 +86,7 @@ async function pick(q, index) {
             right: st(q.id).result && st(q.id).result.answer_index === oi,
             wrong: st(q.id).result && st(q.id).picked === oi && !st(q.id).result.correct,
           }"
-          :disabled="!!st(q.id).result"
+          :disabled="!!st(q.id).result && !st(q.id).result.error"
           @click="pick(q, oi)"
         >
           <b>{{ 'ABCD'[oi] }}</b>{{ opt }}

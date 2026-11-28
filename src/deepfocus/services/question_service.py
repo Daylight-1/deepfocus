@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import text, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.models.document import Document
@@ -75,10 +75,18 @@ async def _sample_chunks(
         ).where(Document.subject_id == subject_id)
 
     if topic.strip():
-        like = f"%{topic.strip()[:40]}%"
+        # 转义 LIKE 通配符：用户说"关于 50% 的题"时，% 不能当通配符（reviewer #12）
+        kw = (
+            topic.strip()[:60]
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        like = f"%{kw}%"
         filtered = await db.execute(
             base.where(
-                (DocumentChunk.content.ilike(like)) | (DocumentChunk.heading.ilike(like))
+                (DocumentChunk.content.ilike(like, escape="\\"))
+                | (DocumentChunk.heading.ilike(like, escape="\\"))
             )
             .order_by(func.random())
             .limit(limit)
@@ -151,6 +159,98 @@ async def generate_questions(
     for q in saved:
         await db.refresh(q)
     return saved
+
+
+async def list_questions(
+    db: AsyncSession, user_id: int, space_id: int | None = None, subject_id: int | None = None,
+    limit: int = 50,
+) -> list[Question]:
+    stmt = select(Question).where(Question.user_id == user_id)
+    if space_id is not None:
+        stmt = stmt.where(Question.space_id == space_id)
+    if subject_id is not None:
+        stmt = stmt.where(Question.subject_id == subject_id)
+    stmt = stmt.order_by(Question.id.desc()).limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def answer_question(
+    db: AsyncSession, user_id: int, question_id: int, choice: int
+) -> dict:
+    """判分：答错 → 进错题本（掌握度归 0）；答对且之前错过 → 掌握度 +1（封顶 3）。
+
+    ⭐ 2026-11-28 改成**原子写**（reviewer #5）：旧实现是"先 select 再 insert/update"，
+    两个并发作答会插两条错题行（错题本重复、wrong_count/mastery 分裂）。
+    现在：
+      - 答错 → `INSERT ... ON CONFLICT (user_id, question_id) DO UPDATE`
+      - 答对 → 一条 `UPDATE`（没记录就影响 0 行，本来也不需要插）
+    天数在 SQL 里用 `REVIEW_INTERVALS` 算，避免读-改-写。
+    """
+    q = await db.scalar(
+        select(Question).where(Question.id == question_id, Question.user_id == user_id)
+    )
+    if q is None:
+        raise ValueError("题目不存在")
+
+    correct = int(choice) == int(q.answer_index)
+    now = datetime.now(timezone.utc)
+    intervals_sql = "ARRAY[" + ",".join(str(d) for d in REVIEW_INTERVALS) + "]"
+
+    if correct:
+        # 掌握度 +1（封顶 3）；间隔按"新的掌握度 + 错误次数"查表（Postgres 数组 1-based）
+        await db.execute(
+            text(
+                f"""
+                UPDATE df_mistake
+                   SET mastery = LEAST(3, mastery + 1),
+                       last_reviewed_at = :now,
+                       next_review_at = :now + make_interval(days => (
+                           {intervals_sql}[
+                               LEAST(LEAST(3, mastery + 1) + wrong_count, :max_idx) + 1
+                           ]
+                       ))
+                 WHERE user_id = :uid AND question_id = :qid
+                """
+            ),
+            {"now": now, "uid": user_id, "qid": question_id,
+             "max_idx": len(REVIEW_INTERVALS) - 1},
+        )
+    else:
+        # 答错：没有记录就建一条；已有就计数 +1、掌握度归 0、明天复习
+        await db.execute(
+            text(
+                """
+                INSERT INTO df_mistake
+                    (user_id, space_id, subject_id, question_id, wrong_answer,
+                     wrong_count, mastery, last_reviewed_at, next_review_at, created_at)
+                VALUES
+                    (:uid, :sid, :subj, :qid, :choice, 1, 0, :now, :now + interval '1 day', :now)
+                ON CONFLICT (user_id, question_id) DO UPDATE
+                   SET wrong_count = df_mistake.wrong_count + 1,
+                       mastery = 0,
+                       wrong_answer = EXCLUDED.wrong_answer,
+                       last_reviewed_at = EXCLUDED.last_reviewed_at,
+                       next_review_at = EXCLUDED.next_review_at
+                """
+            ),
+            {"uid": user_id, "sid": q.space_id, "subj": q.subject_id, "qid": question_id,
+             "choice": str(choice), "now": now},
+        )
+
+    await db.commit()
+
+    # 读回当前状态（返回值只用于前端展示"掌握度"，读一次没关系）
+    m = await db.scalar(
+        select(Mistake).where(Mistake.user_id == user_id, Mistake.question_id == question_id)
+    )
+    return {
+        "correct": correct,
+        "answer_index": int(q.answer_index),
+        "explanation": q.explanation or "",
+        "mastery": int(m.mastery) if m else (0 if not correct else None),
+        "wrong_count": int(m.wrong_count) if m else 0,
+        "next_review_at": m.next_review_at.isoformat() if m and m.next_review_at else None,
+    }
 
 
 async def list_questions(

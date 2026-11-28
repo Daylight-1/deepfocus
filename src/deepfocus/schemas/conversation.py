@@ -56,5 +56,5 @@ class ResumeIn(BaseModel):
 class QuizAnswer(BaseModel):
     """一道题的作答（2026-11-28）。"""
 
-    question_id: int
-    choice: int
+    question_id: int = Field(gt=0)
+    choice: int = Field(ge=0, le=3)   # 和 AnswerIn 保持一致，别让越界下标进判分
