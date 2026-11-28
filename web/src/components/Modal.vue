@@ -17,11 +17,15 @@ const props = defineProps({
   inputMax: { type: Number, default: 30 },
   // 打开时预填的内容（编辑已有文本时用；不传就是空）
   inputValue: { type: String, default: '' },
+  // 危险操作再加一层：勾选这句之前，确认按钮是禁用的（2026-11-29）
+  withCheckbox: { type: Boolean, default: false },
+  checkboxLabel: { type: String, default: '我已了解风险，并愿意继续' },
 });
 
 const emit = defineEmits(['confirm', 'cancel']);
 
 const value = ref('');
+const checked = ref(false);
 const inputEl = ref(null);
 const confirmEl = ref(null);
 
@@ -30,6 +34,7 @@ watch(
   async (v) => {
     if (!v) return;
     value.value = props.inputValue || '';
+    checked.value = false;   // 每次打开都从头确认，不继承上次的勾选
     await nextTick();
     if (props.withInput) inputEl.value?.focus();
     else confirmEl.value?.focus();
@@ -37,6 +42,7 @@ watch(
 );
 
 function submit() {
+  if (props.withCheckbox && !checked.value) return;
   if (props.withInput) {
     const v = value.value.trim();
     if (!v) return;
@@ -88,13 +94,18 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
           @keydown.esc.prevent="emit('cancel')"
         />
 
+        <label v-if="withCheckbox" class="df-modal-check">
+          <input v-model="checked" type="checkbox" />
+          <span>{{ checkboxLabel }}</span>
+        </label>
+
         <div class="df-modal-ft">
           <button class="df-btn-ghost" @click="emit('cancel')">{{ cancelText }}</button>
           <button
             ref="confirmEl"
             class="df-btn-primary"
             :class="{ danger }"
-            :disabled="withInput && !value.trim()"
+            :disabled="(withInput && !value.trim()) || (withCheckbox && !checked)"
             @click="submit"
             @keydown.esc.prevent="emit('cancel')"
           >
