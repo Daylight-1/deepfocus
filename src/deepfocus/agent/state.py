@@ -16,6 +16,8 @@ class ChatState(MessagesState):
     quiz_pushed: bool
     # —— 收工交接：chat_model 写要点，write_answer 读它写正文（2026-11-27）——
     final_outline: str
+    # —— 跨轮历史压缩（2026-11-30）：旧轮被摘掉后留下的滚动摘要，由系统提示注入 ——
+    history_summary: str
     # —— 框架托管（只读）：防撞 recursion_limit ——
     remaining_steps: RemainingSteps
 

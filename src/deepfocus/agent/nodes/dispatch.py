@@ -1,4 +1,4 @@
-"""入口节点：校验上下文 + 清零本轮计数。不做任何业务判断。"""
+"""入口节点：校验上下文 + 清零本轮计数 + 超预算时压缩历史。不做业务判断。"""
 
 from typing import Literal
 
@@ -6,11 +6,12 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from deepfocus.agent.context import AgentContext
+from deepfocus.agent.history import compact_if_needed
 from deepfocus.agent.state import ChatState
 
 
-def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model"]]:
-    """校验 context 注入、清零本轮计数，然后去调模型。
+async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model"]]:
+    """校验 context 注入、清本轮计数、超预算压缩历史，然后去调模型。
 
     为什么清零必须放在一个地方：`state["messages"]` 跨轮累积（checkpoint 一直活着），
     但 `tool_rounds` / `cited_chunks` 是"本轮"的语义 —— 上一轮的 `[3]` 不能和这一轮的 `[3]`
@@ -19,6 +20,9 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
     2026-11-27 简化：原来按 `state.mode` 分流到 chat_model / plan_model，
     但 mode 在全仓只有一处写死 "chat"，plan 分支从未执行过 → 分支和节点一起删掉
     （"计划"是模型调 save_plan 工具 + 确认卡，不是一种模式）。
+
+    2026-11-30 加历史压缩：阈值和切法见 `agent/history.py`。放在这里而不是新增节点，
+    是为了保持图的形状（6 节点 / 2 条静态边，`AGENT.md` §5.1）。
     """
     ctx = runtime.context
     if ctx is None or ctx.toolbox is None:
@@ -30,7 +34,6 @@ def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
     #   quiz_pushed —— 否则同一对话里第二轮的出题卡片永远不推（实测：AI 说"出了 1 道题"但没有卡片）
     #   quiz_feedback **不在这里清**：讲解轮就是靠它进图的（清掉的话讲解会退化成"又出题"）。
     #   普通聊天轮由 `chat_stream` 显式传空字典覆盖。
-    return Command(
-        update={"tool_rounds": 0, "cited_chunks": [], "quiz_pushed": False},
-        goto="chat_model",
-    )
+    update = {"tool_rounds": 0, "cited_chunks": [], "quiz_pushed": False}
+    update.update(await compact_if_needed(state, ctx))
+    return Command(update=update, goto="chat_model")

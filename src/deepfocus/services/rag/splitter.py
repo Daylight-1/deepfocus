@@ -1,39 +1,19 @@
 import re
-from functools import lru_cache
 from pathlib import Path
-
-import tiktoken
 
 from deepfocus.core.config import RagSettings, get_rag_settings
 from deepfocus.core.contracts import (
     DOCUMENT_CHUNK_HEADING_MAX_LENGTH as HEADING_MAX_LEN,
 )
+from deepfocus.core.tokens import count_tokens
 from deepfocus.services.rag.formats import SLIDE_SUFFIXES
+
+# ⚠️ `count_tokens` 已迁到 `core/tokens.py`（2026-11-30）：
+# Agent 的历史预算也要数 token，但 agent/ 不该反向依赖 RAG 服务。
+# 这里保留 import，老调用方（store / precheck / 校准脚本）继续从本模块取。
 
 # 实测同样 800 字符：纯中文 628 token，表格密集的只有 238，差 2.6 倍。
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
-
-
-@lru_cache
-def _get_encoder():
-    return tiktoken.get_encoding("cl100k_base")
-
-
-def count_tokens(text: str) -> int:
-    """数 token，cl100k_base 近似。
-
-    实测偏差（scripts/calibrate_tokenizer.py，2026-11-16 对 text-embedding-v3 测得；
-    换 v4 后没重测，但同是 Qwen 系分词，量级应该相近）：
-        中文散文 +21% / 代码块 -17% / 表格 -8% / 混合全文 +4%
-        整批真实 chunk 抽样 25 条合计 +8.8%
-    也就是纯中文会被高估、纯代码会被低估，混在一起的块最准——而绝大多数
-    块本来就是混合内容，所以这个近似够用。
-
-    DashScope 没有官方 Python tokenizer，硬塞 transformers 加载 Qwen 分词器
-    要多下几百 MB，为这点精度不值得。后果记一下：纯代码块按默认 400 切时
-    真实可能到 480 token，模型上限 8192，炸不了。
-    """
-    return len(_get_encoder().encode(text))
 
 
 def _split_markdown(

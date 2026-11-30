@@ -17,7 +17,7 @@ from langgraph.types import Command
 
 from deepfocus.agent import llm as llm_module
 from deepfocus.agent.context import AgentContext
-from deepfocus.agent.prompts import FINAL_SYSTEM, QUIZ_EXPLAIN_SYSTEM
+from deepfocus.agent.prompts import FINAL_SYSTEM, HISTORY_CONTEXT, QUIZ_EXPLAIN_SYSTEM
 from deepfocus.agent.state import ChatState
 
 
@@ -40,7 +40,12 @@ async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Comm
             HumanMessage(content=f"【这道题】\n{outline}".strip()),
         ]
     else:
-        msgs = [SystemMessage(content=FINAL_SYSTEM.format(outline=outline)), *state["messages"]]
+        system_text = FINAL_SYSTEM.format(outline=outline)
+        summary = (state.get("history_summary") or "").strip()
+        if summary:
+            # 压缩后旧轮原文不在了：摘要必须进写作提示，否则收工那一步会"忘掉前情"
+            system_text = f"{HISTORY_CONTEXT.format(summary=summary).strip()}\n\n{system_text}"
+        msgs = [SystemMessage(content=system_text), *state["messages"]]
 
     parts: list[str] = []
     async for ch in model.astream(msgs):

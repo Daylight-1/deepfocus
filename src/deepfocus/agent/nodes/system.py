@@ -8,6 +8,7 @@ from deepfocus.agent.context import AgentContext
 from deepfocus.agent.nodes.common import today_line
 from deepfocus.agent.prompts import (
     AGENT_PROMPT,
+    HISTORY_CONTEXT,
     NO_RAG_PROMPT,
     RAG_PROMPT,
     REACT_SYSTEM_PROMPT,
@@ -39,11 +40,16 @@ def tool_catalog() -> str:
     return "\n".join(lines)
 
 
-def _prefix(ctx: AgentContext) -> str:
-    """今天 + 记忆块（记忆由 service 层编好，agent 不碰 DB）。"""
+def _prefix(ctx: AgentContext, state: ChatState) -> str:
+    """今天 + 历史摘要 + 记忆块（记忆由 service 层编好，agent 不碰 DB）。"""
+    parts = [today_line()]
+    summary = (state.get("history_summary") or "").strip()
+    if summary:
+        parts.append(HISTORY_CONTEXT.format(summary=summary).strip())
     memo = (ctx.memory_block or "").strip()
-    today = today_line()
-    return f"{today}\n\n{memo}\n\n" if memo else f"{today}\n\n"
+    if memo:
+        parts.append(memo)
+    return "\n\n".join(parts) + "\n\n"
 
 
 def react_system(state: ChatState, ctx: AgentContext) -> str:
@@ -53,7 +59,7 @@ def react_system(state: ChatState, ctx: AgentContext) -> str:
     丢了 —— 那两段里有"通识可以用但必须标明不是笔记内容""空间与科目的用法"等硬规矩。
     """
     return (
-        f"{_prefix(ctx)}"
+        f"{_prefix(ctx, state)}"
         f"{SYSTEM_PROMPT}\n\n"
         f"{AGENT_PROMPT}\n\n"
         f"{REACT_SYSTEM_PROMPT}\n\n"
@@ -63,11 +69,14 @@ def react_system(state: ChatState, ctx: AgentContext) -> str:
 
 def chat_system(state: ChatState, ctx: AgentContext) -> str:
     """旧 RAG 路径（RAG_PREPASS=1，A/B 对照组）的系统提示：检索结果由代码塞进 prompt。"""
+    # 压缩只发生在 dispatch，旧路径也要能接住摘要（否则切掉的旧轮就真丢了）
+    summary = (state.get("history_summary") or "").strip()
+    prefix = f"{HISTORY_CONTEXT.format(summary=summary).strip()}\n\n" if summary else ""
     chunks = state.get("retrieved") or []
     if not chunks:
-        return f"{SYSTEM_PROMPT}\n\n{NO_RAG_PROMPT}"
+        return f"{prefix}{SYSTEM_PROMPT}\n\n{NO_RAG_PROMPT}"
     context = "\n\n".join(
         f"[{i}] 《{c['source_name'].split('/')[-1]}》{c['heading']}\n{c['content']}"
         for i, c in enumerate(chunks, 1)
     )
-    return f"{SYSTEM_PROMPT}\n\n{RAG_PROMPT.format(context=context)}"
+    return f"{prefix}{SYSTEM_PROMPT}\n\n{RAG_PROMPT.format(context=context)}"

@@ -19,6 +19,11 @@ from deepfocus.agent.prompts.chat import (
     SYSTEM_PROMPT,
 )
 from deepfocus.agent.prompts.final import FINAL_SYSTEM
+from deepfocus.agent.prompts.history import (
+    HISTORY_CONTEXT,
+    HISTORY_SUMMARY_SYSTEM,
+    HISTORY_SUMMARY_USER,
+)
 from deepfocus.agent.prompts.react import REACT_SYSTEM_PROMPT
 from deepfocus.agent.prompts.quiz import QUIZ_EXPLAIN_SYSTEM, QUIZ_SYSTEM, QUIZ_USER
 from deepfocus.agent.prompts.retrieval import RERANK_PROMPT, REWRITE_PROMPT
@@ -26,6 +31,9 @@ from deepfocus.agent.prompts.retrieval import RERANK_PROMPT, REWRITE_PROMPT
 __all__ = [
     "AGENT_PROMPT",
     "FINAL_SYSTEM",
+    "HISTORY_CONTEXT",
+    "HISTORY_SUMMARY_SYSTEM",
+    "HISTORY_SUMMARY_USER",
     "NO_RAG_PROMPT",
     "RAG_PROMPT",
     "QUIZ_EXPLAIN_SYSTEM",

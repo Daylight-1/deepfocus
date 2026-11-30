@@ -91,6 +91,30 @@ class RagSettings(BaseSettings):
         return self
 
 
+class AgentSettings(BaseSettings):
+    """多轮上下文的压缩预算（AGENT_ 前缀）。
+
+    ⚠️ 2026-11-30：**不按窗口比例触发**。
+    `deepseek-v4.1-flash-1017` 是 1M 窗口，按 80% 触发意味着摘要调用一次读 800K，
+    又慢又贵；而 TPM 只有 1.2M token/分钟，一轮又可能调 4~8 次模型。
+    所以预算按"每轮要发几次、每次多大"来定，默认 200K（约 1/5 窗口）。
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=BASE_DIR / ".env",
+        env_prefix="AGENT_",
+        extra="ignore",
+    )
+
+    # 历史 token 超过它就压。按 cl100k 近似数，留了余量。
+    history_max_tokens: int = Field(default=200_000, ge=4_000)
+    # 压缩时保留最近几轮原文（一轮 = 一条 HumanMessage 到下一个 HumanMessage 之前）。
+    # 一轮带工具可能是 4~6 条消息，所以按"轮"比按"条"可控。
+    history_keep_turns: int = Field(default=4, ge=1)
+    # 摘要本身的上限：摘要会跨轮滚动，不封顶会越滚越长，等于换个地方膨胀。
+    history_summary_max_chars: int = Field(default=1200, ge=200)
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
@@ -99,3 +123,8 @@ def get_settings() -> Settings:
 @lru_cache
 def get_rag_settings() -> RagSettings:
     return RagSettings()
+
+
+@lru_cache
+def get_agent_settings() -> AgentSettings:
+    return AgentSettings()
