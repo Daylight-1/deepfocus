@@ -73,6 +73,7 @@ async def save_plan(
     plan = await plan_service.save_plan(
         db,
         user_id,
+        space_id=payload.space_id,
         week_start=payload.start_date,   # 列名历史原因：这里承载「计划起始日」
         days=_to_days(payload),
         note=payload.note,

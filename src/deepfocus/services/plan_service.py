@@ -24,9 +24,10 @@ from datetime import date, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepfocus.core.exceptions import PlanConflict, PlanNotFound
+from deepfocus.core.exceptions import PlanConflict, PlanNotFound, SpaceNotFound, ToolArgsInvalid
 from deepfocus.models.plan import StudyPlan
-from deepfocus.repositories import plan_repo
+from deepfocus.repositories import plan_repo, space_repo
+from deepfocus.schemas.plan import MAX_PLAN_DAYS
 from deepfocus.services.space_service import ensure_default_space
 
 
@@ -56,6 +57,11 @@ async def save_plan(
         week_start = date.fromisoformat(week_start)
     if space_id is None:
         space_id = (await ensure_default_space(db, user_id)).id
+    else:
+        # 2026-11-30：前端现在可以显式指定空间，必须校验归属，否则能把计划写进别人的空间
+        space = await space_repo.get_by_id(db, user_id, space_id)
+        if space is None:
+            raise SpaceNotFound(f"空间「{space_id}」不存在")
     subject_id = await _infer_subject(db, user_id, space_id, days)
     await plan_repo.supersede_active(db, user_id, space_id, week_start)
     plan = await plan_repo.create(
@@ -85,6 +91,13 @@ async def update_plan(
         raise PlanNotFound(f"计划「{plan_id}」不存在")
     if plan.status != "approved":
         raise PlanConflict(f"计划「{plan_id}」已被替换（{plan.status}），不能修改")
+
+    # 2026-11-30：PATCH 只带 days 时，pydantic 只能校验单日/单项；
+    # 日期升序、不重复、落在起始日后 31 天内，需要拿 plan.week_start 才验得了。
+    if days is not None:
+        _check_days(plan.week_start, days)
+        # 科目是从条目推断的：改了条目里的 subject，归属也要跟着变
+        plan.subject_id = await _infer_subject(db, user_id, plan.space_id, days)
 
     await plan_repo.update_fields(db, plan, days=days, note=note)
     await db.commit()
@@ -141,6 +154,29 @@ async def get_current(
         return min(upcoming, key=lambda p: p.week_start)
 
     return max(plans, key=lambda p: p.week_start)
+
+
+def _check_days(start: date, days: list[dict]) -> None:
+    """PATCH 的日期校验：升序、不重复、落在 [start, start+30]。
+
+    `PlanRange` 只覆盖 POST；PATCH 的 `PlanUpdate` 不带 start_date，
+    所以要在拿到库里那份 plan 之后补这一道（否则能 PATCH 出 3 月 1 日之后 2028 年的条目）。
+    """
+    if not days:
+        raise ToolArgsInvalid("计划至少要有一天")
+    dates: list[date] = []
+    for day in days:
+        raw = day.get("date")
+        try:
+            dates.append(date.fromisoformat(str(raw)))
+        except (TypeError, ValueError) as exc:
+            raise ToolArgsInvalid(f"日期不合法：{raw}") from exc
+    if dates != sorted(dates):
+        raise ToolArgsInvalid("days 必须按日期升序")
+    if len(set(dates)) != len(dates):
+        raise ToolArgsInvalid("days 里有重复日期")
+    if (dates[0] - start).days < 0 or (dates[-1] - start).days >= MAX_PLAN_DAYS:
+        raise ToolArgsInvalid(f"日期超出一个计划的范围：start={start}，最后一天 {dates[-1]}")
 
 
 async def _infer_subject(db: AsyncSession, user_id: int, space_id: int, days: list[dict]) -> int | None:

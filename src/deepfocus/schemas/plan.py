@@ -81,6 +81,8 @@ class PlanCreate(PlanRange):
     """用户直接建计划（HTTP CRUD）。`start_date` 不必是周一 —— 计划按天算。"""
 
     note: str = Field(default="", max_length=120, description="汇总说明，如「总计 8.2 小时」")
+    # 2026-11-30：补 space_id。不传 = 默认空间（旧行为）；传了必须属于当前用户。
+    space_id: int | None = Field(default=None, description="计划所属空间；不传=默认空间")
 
 
 class PlanUpdate(BaseModel):
@@ -96,6 +98,8 @@ class PlanOut(BaseModel):
     status: str
     created_at: datetime
     subject_id: int | None = None
+    # 2026-11-30：补空间归属，前端不用再靠"请求时带了哪个 space_id"猜
+    space_id: int | None = None
 
     @classmethod
     def from_model(cls, plan) -> "PlanOut":
@@ -107,6 +111,7 @@ class PlanOut(BaseModel):
             status=plan.status,
             created_at=plan.created_at,
             subject_id=plan.subject_id,
+            space_id=plan.space_id,
         )
 
 
@@ -119,3 +124,4 @@ class PlanCurrentOut(BaseModel):
     note: str | None = None
     created_at: datetime | None = None
     subject_id: int | None = None
+    space_id: int | None = None

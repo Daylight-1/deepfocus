@@ -361,13 +361,15 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
              "items": [{ "subject": "LangGraph", "minutes": 90, "reason": "补中断章" }] }],
   "note": "总计 1.5h",
   "status": "approved",
-  "created_at": "2026-11-25T21:15:10+08:00"
+  "created_at": "2026-11-25T21:15:10+08:00",
+  "space_id": 3
 }
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `status` | string | `approved`（生效）/ `superseded`（被替换的历史版本） |
+| `space_id` | int | **v3.36 补充**：计划所属空间；前端不用再靠"请求时带了哪个 space_id"猜 |
 
 #### 2.5.1 GET /plans
 
@@ -376,7 +378,8 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 | `limit` | int | — | 默认 20，范围 1~100 |
 | `space_id` | int | — | **v3.25 补充**：只看某个空间的计划；不传 = 全部（会把各空间的计划混在一张列表里） |
 
-⚠️ 计划是**按空间隔离**的（`df_study_plan.space_id`，部分唯一索引是 `(user_id, space_id, week_start)`），但 `PlanOut` **不返回 `space_id`** —— 前端如果把多个空间的计划混在一次请求里，拿到的是几条无法区分归属的行。要么始终带 `space_id`，要么等契约补字段。
+⚠️ 计划是**按空间隔离**的（`df_study_plan.space_id`，部分唯一索引是 `(user_id, space_id, week_start)`）。
+**v3.36 起 `PlanOut` 返回 `space_id`**，前端可以据此区分归属；仍然建议列表请求始终带 `space_id`。
 
 **响应 `200 application/json`**：`PlanOut` 数组，按 `week_start` 倒序，**含历史 `superseded`**。
 
@@ -385,34 +388,41 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 **请求**
 
 ```json
-{ "week_start": "2026-12-07",
+{ "start_date": "2026-12-07",
+  "space_id": 3,
   "days": [{ "date": "2026-12-07", "dow": "周一",
-             "items": [{ "subject": "LangGraph", "minutes": 90, "reason": "补中断章" }] }],
+             "items": [{ "subject": "LangGraph", "minutes": 90, "reason": "补中断章",
+                         "steps": ["读第 4 章", "做 3 道中断题"], "refs": ["04_中断.md"] }] }],
   "note": "总计 1.5h" }
 ```
 
 | 字段 | 类型 | 必填 | 约束 |
 |---|---|---|---|
-| `week_start` | string | ✅ | `YYYY-MM-DD`，**必须是周一**（否则 422） |
-| `days` | array | ✅ | 1~7 项；每项 `items[].minutes` 15~240；**单日合计 ≤ 480** |
+| `start_date` | string | ✅ | `YYYY-MM-DD`，**不必是周一**（按天算） |
+| `space_id` | int | — | **v3.36 补充**：计划所属空间；不传=默认空间。传了必须属于当前用户，否则 `404 SPACE_NOT_FOUND` |
+| `days` | array | ✅ | 1~31 项；每项 `items[].minutes` 15~240；**单日合计 ≤ 480**；日期严格递增、落在起始日后 31 天内 |
 | `note` | string | — | ≤120 字 |
 
-⚠️ **幂等**：同一 `week_start` 已有生效计划时，旧计划转 `superseded`，再插入新的一份（**不会堆出多份**）。所以前端"新建"和"编辑后保存"可以用同一个接口。
+⚠️ **幂等**：同一 `(space_id, start_date)` 已有生效计划时，旧计划转 `superseded`，再插入新的一份（**不会堆出多份**）。
 
-⚠️ **当前缺口（v3.25 记录）**：`PlanCreate` 没有 `space_id` 字段，`plan_service.save_plan` 不传时落到默认空间「未分类」。
-所以**通过 HTTP 建的计划永远进默认空间**，而 `GET /plans?space_id=` 能按空间筛 —— 这两头口径对不上。
-Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给 `PlanCreate` 加 `space_id`（并做归属校验）后透传给 service，属于一处小改动。
+⚠️ **v3.36 修复**：`PlanCreate` 已补 `space_id`，`plan_service.save_plan` 会做归属校验并透传；
+此前"通过 HTTP 建的计划永远进默认空间"的缺口关闭。前端建计划的字段也从误用的 `week_start`
+改回契约里的 `start_date`（否则直接 422）。
 
 **响应 `201`**：新的 `PlanOut`。
 
 #### 2.5.3 PATCH /plans/{plan_id}
 
-请求体字段与 POST 相同，但**都可选**（只传要改的）。
+请求体只接受 `days` / `note`，都可选（只传要改的）。**`start_date` / `space_id` 不可改** ——
+要换起始日或空间就新建一份（同 `(space_id, start_date)` 会覆盖旧版）。
 
 | 情况 | 结果 |
 |---|---|
 | 计划不存在 / 不属于你 | `404 PLAN_NOT_FOUND` |
 | 计划已被替换（`superseded`） | `409 PLAN_CONFLICT`——改历史版本没有意义，要回到旧版就再 POST 一次 |
+| `days` 日期倒序 / 重复 / 超出起始日后 31 天 | `422 TOOL_ARGS_INVALID` |
+
+⚠️ **v3.36**：PATCH 改 `days` 后会按条目里的 `subject` **重新推断科目归属**（和 POST 一致）。
 
 **响应 `200`**：更新后的 `PlanOut`。
 
@@ -652,7 +662,7 @@ Agent 工具那条路带着会话的 `space_id`，不受影响。要修就是给
 |---|---|---|---|
 | `decision` | string | ✅ | **`approve` / `edit` / `reject`**（`Literal`，其他值 422） |
 | `message` | string | ❌ | ≤200 字；`reject` 时是给模型的理由（会回灌，它据此重排）。`approve`/`edit` 时忽略 |
-| `days` | array | ❌ | **仅 `edit` 用**：用户改后的整份条目（结构同 `save_plan` 的 `days`，1~7 项） |
+| `days` | array | ❌ | **仅 `edit` 用**：用户改后的整份条目（结构同 `save_plan` 的 `days`，1~31 项） |
 
 | decision | 图里发生什么 |
 |---|---|
@@ -1729,3 +1739,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.33 | 2026-11-28 | **资料可改 + 题库删除**：`PATCH /documents/{id}`（改正文后重新切分+向量化）；`DELETE /questions/{id}`（删题，级联错题）、`DELETE /mistakes/{id}`（只移出错题本）；新增 §2.6 题库、§2.7 科目总览两节 |
 | v3.34 | 2026-11-28 | **聊天里出题**：新增工具 `create_questions(count, topic)`（工具 14→15）+ SSE `quiz` 事件；`delta` 收紧为**只推 `write_answer` 节点的正文**（此前结构化决策时模型吐的工具参数 JSON 会被当成正文，已修） |
 | v3.35 | 2026-11-28 | **答题讲解**：新增 `POST /conversations/{id}/quiz-followup`（SSE，不产生用户消息）；`quiz_feedback` 作为系统上下文注入、讲解轮跳过决策层直接写作；`delta` 增加开头 `thinking` 清洗 |
+| v3.36 | 2026-11-30 | **计划 CRUD 修正 + 编辑入口**：`PlanCreate` 补 `space_id`（归属校验，非法空间 404）、`PlanOut`/`PlanCurrentOut` 补 `space_id`；`POST /plans` 契约字段明确为 `start_date`（不必周一，1~31 天）——此前前端误发 `week_start` 导致手动新建 422；PATCH 的 `days` 补日期升序/不重复/31 天范围校验（422），改条目后按 `subject` 重推科目归属 |

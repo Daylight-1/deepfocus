@@ -28,10 +28,12 @@ function setView(v) {
 }
 const deleting = ref(false);
 
-/* ── 新建计划 ── */
+/* ── 新建 / 编辑计划 ── */
 const creating = ref(false);
 const saving = ref(false);
 const formError = ref('');
+const formMode = ref('create');       // create | edit
+const editingPlanId = ref(null);      // 非空 = 正在编辑这份
 const DOW = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const form = reactive({ weekStart: '', note: '', days: [] });
 
@@ -89,25 +91,40 @@ function fmtRange(weekStart, dayCount = 7) {
   return `${pad(start.getMonth() + 1)}-${pad(start.getDate())} ~ ${pad(end.getMonth() + 1)}-${pad(end.getDate())}`;
 }
 
-const weekIsMonday = computed(() => true);   // 按天算：起始日不必是周一（保留变量名避免大改）
+function dowOf(iso) {
+  if (!iso) return '';
+  const d = new Date(`${iso}T00:00:00`);
+  return DOW[(d.getDay() + 6) % 7];
+}
+
+function createDaysFor(startStr) {
+  const start = new Date(`${startStr}T00:00:00`);
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(d.getDate() + i);
+    return { date: ymd(d), dow: DOW[i], items: [] };
+  });
+}
 
 watch(
   () => form.weekStart,
   (v) => {
-    if (!v) {
-      form.days = [];
-      return;
-    }
-    const start = new Date(`${v}T00:00:00`);
-    form.days = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(start);
-      d.setDate(d.getDate() + i);
-      return { date: ymd(d), dow: DOW[i], items: [] };
-    });
+    // 编辑模式不能重铺：会把已加载的 days 冲掉（2026-11-30 的坑）
+    if (formMode.value === 'edit') return;
+    form.days = v ? createDaysFor(v) : [];
   }
 );
 
+function closeForm() {
+  creating.value = false;
+  editingPlanId.value = null;
+  formMode.value = 'create';
+  formError.value = '';
+}
+
 function openCreate() {
+  formMode.value = 'create';
+  editingPlanId.value = null;
   creating.value = true;
   formError.value = '';
   const now = new Date();
@@ -115,27 +132,123 @@ function openCreate() {
   const next = new Date(now);
   next.setDate(next.getDate() + daysToMon);
   form.weekStart = ymd(next);
+  form.days = createDaysFor(form.weekStart);   // 起始日没变时 watch 不触发，这里兜底
   form.note = '';
+}
+
+/* 把库里那份计划灌进表单。⚠️ steps/refs 是数组，表单里用多行文本编辑，
+ * 提交时再拆回数组（见 submitPlan）——直接 v-model 数组会得到字符串。 */
+function openEdit() {
+  if (!plan.value) return;
+  formMode.value = 'edit';
+  editingPlanId.value = plan.value.plan_id;
+  creating.value = true;
+  formError.value = '';
+  form.weekStart = plan.value.week_start;
+  form.note = plan.value.note || '';
+  form.days = (plan.value.days || []).map((d) => ({
+    date: d.date,
+    dow: d.dow || dowOf(d.date),
+    items: (d.items || []).map((it) => ({
+      subject: it.subject || '',
+      minutes: it.minutes || 60,
+      detail: it.detail || '',
+      reason: it.reason || '',
+      stepsText: (it.steps || []).join('\n'),
+      refsText: (it.refs || []).join('\n'),
+    })),
+  }));
+}
+
+/* 编辑时补一天：接在最后一天后面；超过 31 天就提示 */
+function addDay() {
+  formError.value = '';
+  if (!form.weekStart) return (formError.value = '先选起始日');
+  if (form.days.length >= 31) return (formError.value = '一个计划最多 31 天');
+  const last = form.days.length ? new Date(`${form.days[form.days.length - 1].date}T00:00:00`) : new Date(`${form.weekStart}T00:00:00`);
+  const next = new Date(last);
+  next.setDate(next.getDate() + 1);
+  const span = Math.round((next - new Date(`${form.weekStart}T00:00:00`)) / 86400000);
+  if (span < 0 || span >= 31) return (formError.value = '日期要落在起始日之后 31 天内');
+  form.days.push({ date: ymd(next), dow: dowOf(ymd(next)), items: [] });
 }
 
 function dayMinutes(day) {
   return (day.items || []).reduce((n, i) => n + (Number(i.minutes) || 0), 0);
 }
 
+function splitLines(text) {
+  return String(text || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 async function submitPlan() {
   formError.value = '';
-  if (!form.weekStart) return (formError.value = '先选起始周');
-  if (!weekIsMonday.value) return (formError.value = '起始周必须是周一');
-  const picked = form.days
-    .map((d) => ({ ...d, items: d.items.filter((i) => (i.subject || '').trim() && Number(i.minutes) > 0) }))
-    .filter((d) => d.items.length);
-  if (!picked.length) return (formError.value = '至少排一天');
-  if (picked.some((d) => dayMinutes(d) > 480)) return (formError.value = '单日合计不能超过 8 小时');
+  if (!form.weekStart) return (formError.value = '先选起始日');
+
+  const start = new Date(`${form.weekStart}T00:00:00`);
+  const picked = [];
+  let prev = '';
+
+  for (const d of form.days) {
+    if (!d.date) continue;
+    const items = [];
+    for (const it of d.items || []) {
+      const subject = (it.subject || '').trim();
+      if (!subject) continue;   // 空行直接忽略（用户加了一项没填科目）
+
+      const minutes = Number(it.minutes);
+      if (!Number.isFinite(minutes) || minutes < 15 || minutes > 240) {
+        return (formError.value = `「${subject}」的时长要 15~240 分钟`);
+      }
+      if (subject.length > 50) return (formError.value = '科目名不能超过 50 字');
+      if ((it.detail || '').length > 300) return (formError.value = '具体内容不能超过 300 字');
+
+      const steps = splitLines(it.stepsText);
+      const refs = splitLines(it.refsText);
+      if (steps.length > 4) return (formError.value = '每项最多 4 条具体动作');
+      if (refs.length > 3) return (formError.value = '每项最多 3 个笔记文件名');
+      if ([...steps, ...refs].some((s) => s.length > 120)) {
+        return (formError.value = '动作 / 笔记名每条不能超过 120 字');
+      }
+
+      items.push({
+        subject,
+        minutes,
+        detail: (it.detail || '').trim(),
+        steps,
+        refs,
+        reason: (it.reason || '').trim(),
+      });
+    }
+    if (!items.length) continue;   // 这一天没排东西 = 不提交这天
+
+    if (prev && d.date <= prev) return (formError.value = '日期必须严格递增，不能重复');
+    const span = Math.round((new Date(`${d.date}T00:00:00`) - start) / 86400000);
+    if (span < 0 || span >= 31) return (formError.value = '日期要落在起始日之后 31 天内');
+    if (items.reduce((n, i) => n + i.minutes, 0) > 480) {
+      return (formError.value = '单日合计不能超过 8 小时');
+    }
+
+    prev = d.date;
+    picked.push({ date: d.date, dow: dowOf(d.date), items });
+  }
+
+  if (!picked.length) return (formError.value = '至少排一天、至少一项');
+  if ((form.note || '').length > 120) return (formError.value = '备注不能超过 120 字');
 
   saving.value = true;
   try {
-    await plansApi.create({ week_start: form.weekStart, days: picked, note: form.note || '' });
-    creating.value = false;
+    const payload = { days: picked, note: form.note || '' };
+    if (editingPlanId.value) {
+      // PATCH 不支持改起始日：要换起始日就新建一份（同起始日会覆盖旧版）
+      await plansApi.update(editingPlanId.value, payload);
+    } else {
+      await plansApi.create({ start_date: form.weekStart, space_id: app.openSpaceId, ...payload });
+    }
+    closeForm();
     await load();
   } catch (e) {
     formError.value = e.message || '保存失败';
@@ -284,12 +397,13 @@ watch(() => app.openSpaceId, async () => {
         </p>
       </div>
       <div class="plan-tools">
+        <button v-if="plan" class="btn-ghost" @click="openEdit">编辑</button>
         <button class="btn-ghost" :disabled="loading" @click="load">刷新</button>
         <div class="seg">
           <button class="seg-item" :class="{ on: view === 'week' }" @click="setView('week')">周视图</button>
           <button class="seg-item" :class="{ on: view === 'list' }" @click="setView('list')">列表</button>
         </div>
-        <button class="btn-ghost" @click="creating ? (creating = false) : openCreate()">
+        <button class="btn-ghost" @click="creating ? closeForm() : openCreate()">
           {{ creating ? '收起' : '新建计划' }}
         </button>
       </div>
@@ -297,37 +411,50 @@ watch(() => app.openSpaceId, async () => {
 
     <p v-if="error" class="plan-err">{{ error }}</p>
 
-    <!-- 新建表单 -->
+    <!-- 新建 / 编辑表单 -->
     <section v-if="creating" class="plan-form">
+      <div class="pf-title">
+        <b>{{ editingPlanId ? `编辑计划 #${editingPlanId}` : '新建计划' }}</b>
+        <span v-if="editingPlanId">起始日不可改；要换起始日就新建一份（同起始日会覆盖旧版）</span>
+      </div>
       <div class="pf-row">
-        <label>起始周（周一）
-          <input v-model="form.weekStart" type="date" />
+        <label>起始日（不必是周一）
+          <input v-model="form.weekStart" type="date" :disabled="!!editingPlanId" />
         </label>
         <label class="grow">备注
           <input v-model="form.note" maxlength="120" placeholder="例如：总计 8 小时，周末留给复盘" />
         </label>
       </div>
-      <p v-if="form.weekStart && !weekIsMonday" class="pf-err">起始日不是周一，后端会拒绝（422）</p>
 
-      <div v-for="d in form.days" :key="d.date" class="pf-day">
+      <div v-for="(d, di) in form.days" :key="di" class="pf-day">
         <div class="pf-day-hd">
-          <b>{{ d.dow }}</b><span>{{ fmtDate(d.date) }}</span><i>{{ dayMinutes(d) }} 分钟</i>
+          <b>{{ dowOf(d.date) }}</b>
+          <input v-model="d.date" class="pf-date" type="date" @change="d.dow = dowOf(d.date)" />
+          <i>{{ dayMinutes(d) }} 分钟</i>
         </div>
-        <div v-for="(it, ii) in d.items" :key="ii" class="pf-item">
-          <input v-model="it.subject" class="w-sub" placeholder="科目" maxlength="50" list="subject-options" />
-          <input v-model.number="it.minutes" class="w-min" type="number" min="15" max="240" step="5" />
-          <input v-model="it.detail" class="grow" placeholder="具体学什么（章节/知识点）" maxlength="160" />
-          <input v-model="it.reason" class="grow" placeholder="为什么排这项（可空）" maxlength="120" />
-          <button class="pf-x" title="删掉这项" @click="d.items.splice(ii, 1)">×</button>
+        <div v-for="(it, ii) in d.items" :key="ii" class="pf-item-wrap">
+          <div class="pf-item">
+            <input v-model="it.subject" class="w-sub" placeholder="科目" maxlength="50" list="subject-options" />
+            <input v-model.number="it.minutes" class="w-min" type="number" min="15" max="240" step="5" />
+            <input v-model="it.detail" class="grow" placeholder="具体学什么（章节/知识点）" maxlength="300" />
+            <input v-model="it.reason" class="grow" placeholder="为什么排这项（可空）" maxlength="120" />
+            <button class="pf-x" title="删掉这项" @click="d.items.splice(ii, 1)">×</button>
+          </div>
+          <div class="pf-item-extra">
+            <textarea v-model="it.stepsText" rows="2" placeholder="具体动作，每行一条（最多 4 条）"></textarea>
+            <textarea v-model="it.refsText" rows="2" placeholder="笔记文件名，每行一个（最多 3 个）"></textarea>
+          </div>
         </div>
-        <button class="pf-add" @click="d.items.push({ subject: '', minutes: 60, reason: '', detail: '' })">＋ 加一项</button>
+        <button class="pf-add" @click="d.items.push({ subject: '', minutes: 60, reason: '', detail: '', stepsText: '', refsText: '' })">＋ 加一项</button>
       </div>
+
+      <button class="pf-add pf-add-day" @click="addDay">＋ 加一天</button>
 
       <p v-if="formError" class="pf-err">{{ formError }}</p>
       <div class="pf-actions">
-        <button class="btn-ghost" @click="creating = false">取消</button>
+        <button class="btn-ghost" @click="closeForm">取消</button>
         <button class="btn-ghost" :disabled="saving" @click="submitPlan">
-          {{ saving ? '保存中…' : '保存计划' }}
+          {{ saving ? '保存中…' : (editingPlanId ? '保存修改' : '保存计划') }}
         </button>
       </div>
     </section>
@@ -338,10 +465,10 @@ watch(() => app.openSpaceId, async () => {
 
     <!-- 空态 -->
     <div v-else-if="!plan" class="df-empty">
-      <b>这一周还没有生效的计划</b>
+      <b>这段时间还没有生效的计划</b>
       <span>
         在「对话」里说一句「帮我排下周」，AI 会查你的打卡和科目，排完让你确认；<br />
-        也可以点右上角「新建计划」自己排一份。同一周只保留一份生效计划，再存会覆盖旧版。
+        也可以点右上角「新建计划」自己排一份。起始日不必是周一，同一周只保留一份生效计划，再存会覆盖旧版。
       </span>
     </div>
 
@@ -350,7 +477,7 @@ watch(() => app.openSpaceId, async () => {
       <div class="plan-summary">
         <div class="ps-item"><span class="ps-badge mint"><Icon name="clock" :size="13" /></span><b>{{ totalHours }}<i>h</i></b><span>本周总投入</span></div>
         <div class="ps-item"><span class="ps-badge peach"><Icon name="check" :size="13" /></span><b>{{ itemCount }}<i>项</i></b><span>安排条目</span></div>
-        <div class="ps-item"><span class="ps-badge lilac"><Icon name="insight" :size="13" /></span><b>{{ days.length }}<i>/7</i></b><span>有安排的天数</span></div>
+        <div class="ps-item"><span class="ps-badge lilac"><Icon name="insight" :size="13" /></span><b>{{ days.length }}<i>天</i></b><span>有安排的天数</span></div>
         <div class="ps-note" v-if="plan.note">{{ plan.note }}</div>
       </div>
 
@@ -410,7 +537,7 @@ watch(() => app.openSpaceId, async () => {
           <div class="panel-head"><h2>历史版本</h2><span>{{ histRows.length }} 版</span></div>
           <p v-if="!histRows.length" class="pf-rest">还没有被替换过的版本。</p>
           <div v-for="h in histRows" :key="h.plan_id" class="p-hist" @click="pendingDelete = h" :title="`删除历史版本 #${h.plan_id}`">
-            <span class="pi">{{ fmtRange(h.week_start) }}</span>
+            <span class="pi">{{ fmtRange(h.week_start, (h.days || []).length || 1) }}</span>
             <span class="pt">{{ h.status }}</span>
             <span class="pm">{{ (h.days || []).length }} 天</span>
             <Icon name="trash" :size="12" />
@@ -436,6 +563,14 @@ watch(() => app.openSpaceId, async () => {
     >
       <div class="dt">
         <div class="dt-row"><span>具体内容</span><p>{{ detailItem && detailItem.detail ? detailItem.detail : '（模型/表单没写具体内容）' }}</p></div>
+        <div class="dt-row" v-if="detailItem && (detailItem.steps || []).length">
+          <span>具体动作</span>
+          <ol class="dt-steps"><li v-for="(s, i) in detailItem.steps" :key="i">{{ s }}</li></ol>
+        </div>
+        <div class="dt-row" v-if="detailItem && (detailItem.refs || []).length">
+          <span>相关笔记</span>
+          <p>{{ (detailItem.refs || []).join('、') }}</p>
+        </div>
         <div class="dt-row" v-if="detailItem && detailItem.reason"><span>为什么排</span><p>{{ detailItem.reason }}</p></div>
       </div>
     </Modal>
@@ -539,6 +674,20 @@ html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
 .plan-form input {
   height: 34px; padding: 0 12px; border-radius: 10px; font-size: 12.5px;
 }
+.plan-form input:disabled { opacity: 0.6; cursor: not-allowed; }
+.plan-form textarea {
+  padding: 8px 10px; border-radius: 10px; font-size: 12px; line-height: 1.5;
+  font-family: inherit; resize: vertical;
+}
+.pf-title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.pf-title b { font-size: 13px; }
+.pf-title span { font-size: 11px; color: var(--ink-3); }
+.pf-date { width: 9.5rem; }
+.pf-item-wrap { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--glass-line); }
+.pf-item-wrap:last-child { border-bottom: none; padding-bottom: 0; }
+.pf-item-extra { display: flex; gap: 6px; margin-top: 6px; }
+.pf-item-extra textarea { flex: 1; min-width: 8rem; }
+.pf-add-day { margin-top: 10px; }
 .pf-day { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--glass-line); }
 .pf-day-hd { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
 .pf-day-hd b { font-size: 12px; }
@@ -618,6 +767,7 @@ html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
 .dt-row { display: flex; flex-direction: column; gap: 4px; }
 .dt-row span { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
 .dt-row p { margin: 0; font-size: 12.5px; line-height: 1.8; color: var(--ink); }
+.dt-steps { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.8; color: var(--ink); }
 
 /* 科目侧栏（2026-11-28） */
 .plan-wrap{display:flex;gap:1rem;align-items:flex-start;max-width:1180px;margin:0 auto;padding:0 1rem}
