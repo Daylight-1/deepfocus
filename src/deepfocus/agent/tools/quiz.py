@@ -1,6 +1,6 @@
 """题库工具（给模型看的合同，实现见 `services/agent/toolbox/quiz.py`）。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -26,10 +26,20 @@ async def create_questions(
             ),
         ),
     ] = "",
+    types: Annotated[
+        list[Literal["single", "multiple", "true_false", "fill", "short"]],
+        Field(
+            max_length=5,
+            description=(
+                "题型列表：single 单选 / multiple 多选 / true_false 判断 / fill 填空 / short 简答。"
+                "用户没指定就默认 single"
+            ),
+        ),
+    ] = ["single"],
     *,
     runtime: ToolRuntime[AgentContext],
 ) -> dict:
-    """从用户自己的笔记出单选题，题目会进题库并在聊天里弹出作答卡片。
+    """从用户自己的笔记出题（单选/多选/判断），题目会进题库并在聊天里弹出作答卡片。
 
     什么时候用：用户说"考考我 / 出几道题 / 给我出道题 / 测一下我"。
     什么时候别用：用户只是问概念、要总结、要计划——那些不是出题。
@@ -44,4 +54,6 @@ async def create_questions(
             "error": {"code": "QUIZ_ALREADY_PUSHED", "message": "这一轮已经出过题了，不要重复出题"},
             "hint": "直接告诉用户在看卡片作答即可，不要再调用本工具。",
         }
-    return await runtime.context.toolbox.create_questions(count, topic)
+    return await runtime.context.toolbox.create_questions(
+        count, topic, types=types, memory_block=runtime.context.memory_block
+    )

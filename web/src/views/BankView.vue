@@ -90,6 +90,17 @@ const result = ref(null);          // 当前题的判分结果
 const picked = ref(null);          // 用户点的显示下标
 const count = ref(5);
 const mode = ref('mixed');         // new / review / mixed
+const genType = ref('single');     // 出题题型：single / multiple / true_false
+const GEN_TYPES = [
+  { key: 'single', label: '单选' },
+  { key: 'multiple', label: '多选' },
+  { key: 'true_false', label: '判断' },
+  { key: 'fill', label: '填空' },
+  { key: 'short', label: '简答' },
+];
+const multiPicked = ref([]);       // 多选当前勾选的「显示下标」
+const fillValues = ref([]);        // 填空每个空的输入
+const shortText = ref('');         // 简答输入
 
 const subjectId = computed(() =>
   activeSubject.value === 'all' || activeSubject.value === 'none'
@@ -111,7 +122,16 @@ const accuracy = computed(() => {
 });
 
 const stats = computed(() => {
-  const total = pool.value.length;
+  // 题目总数来自 overview（不受题型/标签筛选影响）；筛选后的数量看「题库」tab 的角标
+  const rows = subjectOverview.value || [];
+  let total = 0;
+  if (activeSubject.value === 'all') {
+    total = rows.reduce((n, s) => n + (s.questions || 0), 0);
+  } else if (activeSubject.value === 'none') {
+    total = rows.find((s) => s.id === null)?.questions || 0;
+  } else {
+    total = rows.find((s) => String(s.id) === activeSubject.value)?.questions || 0;
+  }
   const mastered = mistakes.value.filter((m) => m.mastery >= 2).length;
   return {
     total,
@@ -135,22 +155,39 @@ const subjectRail = computed(() => {
   ];
 });
 
+/* ---------- 题库筛选（2026-11-30：题型 + 知识点标签） ---------- */
+const tags = ref([]);            // [{tag, count}]
+const activeTag = ref('');
+const activeType = ref('');
+const TYPES = [
+  { key: 'single', label: '单选' },
+  { key: 'multiple', label: '多选' },
+  { key: 'true_false', label: '判断' },
+  { key: 'fill', label: '填空' },
+  { key: 'short', label: '简答' },
+];
+
 /* ---------- 数据加载 ---------- */
 async function loadAll() {
   if (!app.openSpaceId) return;
   loading.value = true;
   error.value = '';
   try {
-    const [ov, qs, ms, dq] = await Promise.all([
+    const [ov, qs, ms, dq, tg] = await Promise.all([
       questionsApi.subjects(app.openSpaceId),
-      questionsApi.list(app.openSpaceId, subjectId.value),
+      questionsApi.list(app.openSpaceId, subjectId.value, {
+        type: activeType.value,
+        tag: activeTag.value,
+      }),
       questionsApi.mistakes(app.openSpaceId, subjectId.value),
       questionsApi.due(app.openSpaceId, subjectId.value),
+      questionsApi.tags(app.openSpaceId, subjectId.value),
     ]);
     subjectOverview.value = ov;
     pool.value = qs;
     mistakes.value = ms;
     due.value = dq;
+    tags.value = tg || [];
   } catch (e) {
     error.value = e.message || '加载失败';
   } finally {
@@ -158,12 +195,24 @@ async function loadAll() {
   }
 }
 
+function pickType(key) {
+  activeType.value = key;
+  session.value = null;
+  loadAll();
+}
+
+function pickTag(tag) {
+  activeTag.value = activeTag.value === tag ? '' : tag;
+  session.value = null;
+  loadAll();
+}
+
 async function generate() {
   if (!app.openSpaceId || loading.value) return;
   loading.value = true;
   error.value = '';
   try {
-    await questionsApi.generate(app.openSpaceId, subjectId.value, count.value);
+    await questionsApi.generate(app.openSpaceId, subjectId.value, count.value, '', [genType.value]);
     toast.value = `已生成 ${count.value} 道题`;
     setTimeout(() => (toast.value = ''), 2000);
     await loadAll();
@@ -176,9 +225,14 @@ async function generate() {
 
 function pickSubject(key) {
   activeSubject.value = key;
+  activeType.value = '';
+  activeTag.value = '';
   session.value = null;
   result.value = null;
   picked.value = null;
+  multiPicked.value = [];
+  fillValues.value = [];
+  shortText.value = '';
   loadAll();
 }
 
@@ -186,6 +240,10 @@ function pickSubject(key) {
 /* 打乱选项：参考 cuojian —— 每次作答重排，防止背「选 A」。
    这里在组队时打乱并**记住映射**，判分时换算回原始下标。 */
 function shuffleQuestion(q) {
+  if (q.question_type === 'true_false') {
+    // 判断题固定「正确 / 错误」，不打乱
+    return { ...q, order: [0, 1], shown: [...(q.options || ['正确', '错误'])] };
+  }
   const order = q.options.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -240,33 +298,147 @@ function startSession() {
   };
   result.value = null;
   picked.value = null;
+  multiPicked.value = [];
+  fillValues.value = [];
+  shortText.value = '';
   tab.value = 'practice';
 }
 
+function isMultiple(q) {
+  return q?.question_type === 'multiple';
+}
+function isTrueFalse(q) {
+  return q?.question_type === 'true_false';
+}
+function isFill(q) {
+  return q?.question_type === 'fill';
+}
+function isShort(q) {
+  return q?.question_type === 'short';
+}
+
+/* 判分结果里的答案 → 某个「显示下标」是否是正确的 */
+function isRightOption(q, shownIndex) {
+  if (!result.value) return false;
+  const original = q.order ? q.order[shownIndex] : shownIndex;
+  if (q.question_type === 'multiple') {
+    return (result.value.answer?.indices || []).includes(original);
+  }
+  if (q.question_type === 'true_false') {
+    return result.value.answer?.value === (original === 0);
+  }
+  return result.value.answer_index === original;
+}
+
+/* 题库列表：不管哪题型，判断某个原始下标是不是正确答案 */
+function isCorrectOption(q, oi) {
+  if (q.question_type === 'multiple') return (q.answer?.indices || []).includes(oi);
+  if (q.question_type === 'true_false') return q.answer?.value === (oi === 0);
+  return q.answer_index === oi;
+}
+
+function toggleMulti(shownIndex) {
+  if (result.value || loading.value) return;
+  const i = multiPicked.value.indexOf(shownIndex);
+  if (i >= 0) multiPicked.value.splice(i, 1);
+  else multiPicked.value.push(shownIndex);
+}
+
+async function finishAnswer(q, res) {
+  result.value = res;
+  if (res.correct) {
+    session.value.right += 1;
+    return;
+  }
+  session.value.wrong += 1;
+  // 参考 cuojian：答错排回队尾，隔几道再出现一次；
+  // 但**每道题只回流一次**且总数封顶，保证一轮一定结束。
+  const qid = q.question_id ?? q.id;
+  const s = session.value;
+  if (s.queue.length < s.cap && !s.requeued.includes(qid)) {
+    s.requeued.push(qid);
+    s.queue.push(shuffleQuestion(q));
+    s.total += 1;
+  }
+  await loadAll();
+}
+
 async function choose(shownIndex) {
+  const q = current.value;
+  if (!q || result.value || loading.value || isMultiple(q) || isTrueFalse(q)) return;
+  picked.value = shownIndex;
+  loading.value = true;
+  try {
+    const originalIndex = q.order[shownIndex];
+    const res = await questionsApi.answer(q.question_id ?? q.id, { choice: originalIndex });
+    await finishAnswer(q, res);
+  } catch (e) {
+    error.value = e.message || '判分失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function submitMulti() {
+  const q = current.value;
+  if (!q || result.value || loading.value || !multiPicked.value.length) return;
+  loading.value = true;
+  try {
+    const choices = multiPicked.value.map((i) => q.order[i]);
+    const res = await questionsApi.answer(q.question_id ?? q.id, { choices });
+    await finishAnswer(q, res);
+  } catch (e) {
+    error.value = e.message || '判分失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function submitTrue(shownIndex) {
   const q = current.value;
   if (!q || result.value || loading.value) return;
   picked.value = shownIndex;
   loading.value = true;
   try {
-    const originalIndex = q.order[shownIndex];
-    // due 列表里的 `id` 是错题记录 id，判分必须用 question_id
-    const res = await questionsApi.answer(q.question_id ?? q.id, originalIndex);
-    result.value = res;
-    if (res.correct) session.value.right += 1;
-    else {
-      session.value.wrong += 1;
-      // 参考 cuojian：答错排回队尾，隔几道再出现一次；
-      // 但**每道题只回流一次**且总数封顶，保证一轮一定结束（之前条件写错会无限加）。
-      const qid = q.question_id ?? q.id;
-      const s = session.value;
-      if (s.queue.length < s.cap && !s.requeued.includes(qid)) {
-        s.requeued.push(qid);
-        s.queue.push(shuffleQuestion(q));
-        s.total += 1;
-      }
-      await loadAll();
-    }
+    const res = await questionsApi.answer(q.question_id ?? q.id, { value: shownIndex === 0 });
+    await finishAnswer(q, res);
+  } catch (e) {
+    error.value = e.message || '判分失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+function blankCount(q) {
+  return (q?.answer?.blanks || []).length || q?.blank_count || 1;
+}
+
+async function submitFill() {
+  const q = current.value;
+  if (!q || result.value || loading.value) return;
+  const n = blankCount(q);
+  const vals = Array.from({ length: n }, (_, i) => String(fillValues.value[i] ?? '').trim());
+  if (vals.some((v) => !v)) return;
+  loading.value = true;
+  try {
+    const res = await questionsApi.answer(q.question_id ?? q.id, { blanks: vals });
+    await finishAnswer(q, res);
+  } catch (e) {
+    error.value = e.message || '判分失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function submitShort() {
+  const q = current.value;
+  if (!q || result.value || loading.value) return;
+  const text = shortText.value.trim();
+  if (!text) return;
+  loading.value = true;
+  try {
+    const res = await questionsApi.answer(q.question_id ?? q.id, { text });
+    await finishAnswer(q, res);
   } catch (e) {
     error.value = e.message || '判分失败';
   } finally {
@@ -281,6 +453,9 @@ function endSession() {
   s.idx = s.queue.length;
   result.value = null;
   picked.value = null;
+  multiPicked.value = [];
+  fillValues.value = [];
+  shortText.value = '';
 }
 
 function next() {
@@ -289,6 +464,9 @@ function next() {
   s.idx += 1;
   result.value = null;
   picked.value = null;
+  multiPicked.value = [];
+  fillValues.value = [];
+  shortText.value = '';
   if (s.idx >= s.queue.length) {
     s.idx = s.queue.length;
   }
@@ -334,6 +512,15 @@ watch(() => app.openSpaceId, () => {
             </p>
           </div>
           <div class="qb-tools">
+            <div class="seg">
+              <button
+                v-for="t in GEN_TYPES"
+                :key="t.key"
+                class="seg-item"
+                :class="{ on: genType === t.key }"
+                @click="genType = t.key"
+              >{{ t.label }}</button>
+            </div>
             <div class="seg">
               <button
                 v-for="n in [5, 8, 10]"
@@ -407,16 +594,90 @@ watch(() => app.openSpaceId, () => {
             </div>
 
             <p v-if="current.source_heading" class="qb-src">出处：{{ current.source_heading }}</p>
+            <p v-if="current.knowledge_tags?.length" class="qb-src">知识点：{{ current.knowledge_tags.join(' / ') }}</p>
             <h2 class="qb-stem">{{ current.stem }}</h2>
 
-            <div class="qb-opts">
+            <div v-if="isShort(current)" class="qb-opts qb-short">
+              <textarea
+                v-model="shortText"
+                :disabled="!!result"
+                rows="5"
+                placeholder="写清关键步骤/结论；高数写公式，物理写单位和方向"
+              ></textarea>
+              <button
+                v-if="!result"
+                class="btn-primary qb-submit"
+                :disabled="loading || !shortText.trim()"
+                @click="submitShort"
+              >提交答案</button>
+            </div>
+
+            <div v-else-if="isFill(current)" class="qb-opts qb-fill">
+              <label v-for="bi in blankCount(current)" :key="bi" class="qb-fill-row">
+                <span>第 {{ bi }} 空</span>
+                <input
+                  v-model="fillValues[bi - 1]"
+                  :disabled="!!result"
+                  placeholder="填答案（数学式用 x^2 / 1/2，物理带单位）"
+                />
+              </label>
+              <button
+                v-if="!result"
+                class="btn-primary qb-submit"
+                :disabled="loading"
+                @click="submitFill"
+              >提交答案</button>
+            </div>
+
+            <div v-else-if="isMultiple(current)" class="qb-opts">
+              <button
+                v-for="(opt, oi) in current.shown"
+                :key="oi"
+                class="qb-opt"
+                :class="{
+                  picked: multiPicked.includes(oi),
+                  right: result && isRightOption(current, oi),
+                }"
+                :disabled="!!result"
+                @click="toggleMulti(oi)"
+              >
+                <b>{{ 'ABCDEF'[oi] }}</b>
+                <span>{{ opt }}</span>
+              </button>
+              <button
+                v-if="!result"
+                class="btn-primary qb-submit"
+                :disabled="!multiPicked.length || loading"
+                @click="submitMulti"
+              >提交答案（全对才算对）</button>
+            </div>
+
+            <div v-else-if="isTrueFalse(current)" class="qb-opts qb-tf">
               <button
                 v-for="(opt, oi) in current.shown"
                 :key="oi"
                 class="qb-opt"
                 :class="{
                   picked: picked === oi,
-                  right: result && current.order[oi] === result.answer_index,
+                  right: result && isRightOption(current, oi),
+                  wrong: result && picked === oi && !result.correct,
+                }"
+                :disabled="!!result"
+                @click="submitTrue(oi)"
+              >
+                <b>{{ oi === 0 ? '✓' : '✗' }}</b>
+                <span>{{ opt }}</span>
+              </button>
+            </div>
+
+            <div v-else class="qb-opts">
+              <button
+                v-for="(opt, oi) in current.shown"
+                :key="oi"
+                class="qb-opt"
+                :class="{
+                  picked: picked === oi,
+                  right: result && isRightOption(current, oi),
                   wrong: result && picked === oi && !result.correct,
                 }"
                 :disabled="!!result"
@@ -429,7 +690,21 @@ watch(() => app.openSpaceId, () => {
 
             <div v-if="result" class="qb-result" :class="{ ok: result.correct }">
               <b>{{ result.correct ? '答对了' : '答错了 · 已加入错题本' }}</b>
+              <div v-if="isShort(current)" class="qb-short-res">
+                <p><b>得分：{{ result.score }} / {{ result.max_score }}</b></p>
+                <p v-if="result.feedback">阅卷反馈：{{ result.feedback }}</p>
+                <p v-if="result.answer?.reference">参考答案：{{ result.answer.reference }}</p>
+                <ul v-if="result.points?.length">
+                  <li v-for="(p, pi) in result.points" :key="pi" :class="{ met: p.met }">
+                    {{ p.met ? '✓' : '✗' }} {{ p.point }}
+                    <span v-if="p.evidence">（{{ p.evidence }}）</span>
+                  </li>
+                </ul>
+              </div>
               <p v-if="result.explanation">{{ result.explanation }}</p>
+              <p v-if="isFill(current) && result.answer?.blanks">
+                参考答案：{{ result.answer.blanks.map((g) => g[0]).join(' / ') }}
+              </p>
               <button class="btn-ghost" @click="next">
                 {{ session.idx + 1 >= session.queue.length ? '看结算' : '下一题' }}
               </button>
@@ -458,9 +733,35 @@ watch(() => app.openSpaceId, () => {
 
         <!-- ============ 题库（看所有题和答案） ============ -->
         <section v-else-if="tab === 'bank'" class="qb-card">
+          <div class="qb-filters">
+            <div class="qb-filter-row">
+              <span class="qb-filter-lab">题型</span>
+              <button class="qb-chip" :class="{ on: !activeType }" @click="pickType('')">全部</button>
+              <button
+                v-for="t in TYPES"
+                :key="t.key"
+                class="qb-chip"
+                :class="{ on: activeType === t.key }"
+                @click="pickType(t.key)"
+              >{{ t.label }}</button>
+            </div>
+            <div v-if="tags.length" class="qb-filter-row">
+              <span class="qb-filter-lab">知识点</span>
+              <button class="qb-chip" :class="{ on: !activeTag }" @click="pickTag('')">全部</button>
+              <button
+                v-for="t in tags"
+                :key="t.tag"
+                class="qb-chip"
+                :class="{ on: activeTag === t.tag }"
+                @click="pickTag(t.tag)"
+              >{{ t.tag }}<i>{{ t.count }}</i></button>
+            </div>
+          </div>
+
           <div v-if="!pool.length" class="qb-empty">
-            <b>这个科目还没有题</b>
-            <span>点右上角「AI 出题」，它会从该科目的笔记里出单选题。</span>
+            <b>{{ activeType || activeTag ? '没有匹配的题目' : '这个科目还没有题' }}</b>
+            <span v-if="activeType || activeTag">换个题型/知识点，或点右上角「AI 出题」。</span>
+            <span v-else>点右上角「AI 出题」，它会从该科目的笔记里出题。</span>
           </div>
           <article
             v-for="(q, qi) in pool"
@@ -473,16 +774,30 @@ watch(() => app.openSpaceId, () => {
               <span class="qb-item-stem">{{ q.stem }}</span>
               <span class="qb-item-toggle">{{ openId === q.id ? '收起' : '看答案' }}</span>
             </button>
+            <div v-if="q.knowledge_tags?.length" class="qb-item-tags">
+              <span v-for="t in q.knowledge_tags" :key="t">{{ t }}</span>
+            </div>
             <div v-if="openId === q.id" class="qb-item-body">
-              <div class="qb-item-opts">
+              <div v-if="q.question_type === 'fill'" class="qb-fill-ans">
+                <p v-for="(g, bi) in (q.answer?.blanks || [])" :key="bi">
+                  第 {{ bi + 1 }} 空：{{ g.join(' / ') }}
+                </p>
+              </div>
+              <div v-else-if="q.question_type === 'short'" class="qb-short-ans">
+                <p v-for="(p, pi) in (q.answer?.rubric || [])" :key="pi">
+                  采分点 {{ pi + 1 }}：{{ p.point }}（{{ p.score }} 分）
+                </p>
+                <p>参考答案：{{ q.answer?.reference }}</p>
+              </div>
+              <div v-else class="qb-item-opts">
                 <span
                   v-for="(opt, oi) in q.options"
                   :key="oi"
                   class="qb-item-opt"
-                  :class="{ right: oi === q.answer_index }"
+                  :class="{ right: isCorrectOption(q, oi) }"
                 >
                   <b>{{ 'ABCD'[oi] }}</b>{{ opt }}
-                  <i v-if="oi === q.answer_index" class="qb-pick">正确答案</i>
+                  <i v-if="isCorrectOption(q, oi)" class="qb-pick">正确答案</i>
                 </span>
               </div>
               <p v-if="q.explanation" class="qb-item-exp">解析：{{ q.explanation }}</p>
@@ -512,18 +827,30 @@ watch(() => app.openSpaceId, () => {
               <span class="qb-item-toggle">{{ openMistakeId === m.id ? '收起' : '看答案' }}</span>
             </button>
             <div v-if="openMistakeId === m.id" class="qb-mis-body">
-              <div class="qb-item-opts">
+              <div v-if="m.question_type === 'fill'" class="qb-fill-ans">
+                <p v-for="(g, bi) in (m.answer?.blanks || [])" :key="bi">
+                  第 {{ bi + 1 }} 空：{{ g.join(' / ') }}
+                </p>
+              </div>
+              <div v-else-if="m.question_type === 'short'" class="qb-short-ans">
+                <p v-for="(p, pi) in (m.answer?.rubric || [])" :key="pi">
+                  采分点 {{ pi + 1 }}：{{ p.point }}（{{ p.score }} 分）
+                </p>
+                <p>参考答案：{{ m.answer?.reference }}</p>
+                <p v-if="m.wrong_answer">你的作答：{{ m.wrong_answer }}</p>
+              </div>
+              <div v-else class="qb-item-opts">
                 <span
                   v-for="(opt, oi) in m.options"
                   :key="oi"
                   class="qb-item-opt"
                   :class="{
-                    right: oi === m.answer_index,
+                    right: isCorrectOption(m, oi),
                     wrongpick: String(oi) === String(m.wrong_answer),
                   }"
                 >
                   <b>{{ 'ABCD'[oi] }}</b>{{ opt }}
-                  <i v-if="oi === m.answer_index" class="qb-pick">正确答案</i>
+                  <i v-if="isCorrectOption(m, oi)" class="qb-pick">正确答案</i>
                   <i v-else-if="String(oi) === String(m.wrong_answer)" class="qb-pick-bad">你选的</i>
                 </span>
               </div>
@@ -586,6 +913,24 @@ watch(() => app.openSpaceId, () => {
 .qb-empty{display:flex;flex-direction:column;gap:8px;padding:16px 4px;color:var(--text-heading-muted);font-size:14px}
 .qb-empty b{color:var(--text-heading);font-size:15px}
 
+/* 题库筛选（2026-11-30：题型 + 知识点标签） */
+.qb-filters{display:flex;flex-direction:column;gap:8px;padding:0 0 12px;border-bottom:1px solid var(--surface-card-border);margin-bottom:12px}
+.qb-filter-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.qb-filter-lab{font-size:11px;color:var(--text-heading-muted);margin-right:2px}
+.qb-chip{
+  height:26px;padding:0 10px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--surface-card-border);background:var(--surface-2);
+  color:var(--text-heading-muted);font-size:11.5px;
+}
+.qb-chip.on{background:var(--primary);border-color:transparent;color:#fff}
+.qb-chip i{font-style:normal;opacity:.7;margin-left:4px}
+.qb-item-tags{display:flex;gap:6px;flex-wrap:wrap;padding:0 0 8px 30px}
+.qb-item-tags span{
+  font-size:10.5px;padding:2px 8px;border-radius:999px;
+  background:var(--surface-2);color:var(--text-heading-muted);
+  border:1px solid var(--surface-card-border);
+}
+
 /* 开始卡 */
 .qb-start h2{margin:0 0 6px;font-size:18px;color:var(--text-heading)}
 .qb-start p{margin:0 0 14px;font-size:13px;color:var(--text-heading-muted);line-height:1.7}
@@ -607,6 +952,24 @@ watch(() => app.openSpaceId, () => {
 .qb-opts{display:flex;flex-direction:column;gap:10px}
 .qb-opt{display:flex;gap:12px;align-items:flex-start;padding:13px 15px;border-radius:11px;cursor:pointer;border:1px solid var(--surface-card-border);background:var(--surface-2);color:var(--text-heading);font-size:14.5px;line-height:1.55;text-align:left}
 .qb-opt b{flex:none;width:22px;height:22px;border-radius:6px;background:var(--surface-card);border:1px solid var(--surface-card-border);display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-heading-muted)}
+.qb-submit{align-self:flex-start;margin-top:6px;padding:7px 16px;font-size:13px}
+.qb-fill-row{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-heading-muted)}
+.qb-fill-row span{flex:none;width:64px}
+.qb-fill-row input{
+  flex:1;height:36px;padding:0 12px;border-radius:9px;font-size:13.5px;
+  border:1px solid var(--surface-card-border);background:var(--surface-card);color:var(--text-heading);
+}
+.qb-short textarea{
+  width:100%;padding:10px 12px;border-radius:9px;font-size:13.5px;line-height:1.7;
+  border:1px solid var(--surface-card-border);background:var(--surface-card);color:var(--text-heading);
+  resize:vertical;
+}
+.qb-short-res{margin:6px 0;font-size:12.5px;line-height:1.8;color:var(--text-heading-muted)}
+.qb-short-res p{margin:2px 0}
+.qb-short-res ul{margin:4px 0;padding-left:18px}
+.qb-short-res li.met{color:#16a34a}
+.qb-tf .qb-opt{justify-content:center}
+.qb-tf .qb-opt b{width:auto;background:transparent;border:none;font-size:14px}
 .qb-opt:hover:not(:disabled){border-color:var(--primary)}
 .qb-opt.picked{border-color:var(--primary)}
 .qb-opt.right{border-color:#16a34a;background:rgba(22,163,74,.09)}
@@ -662,6 +1025,8 @@ watch(() => app.openSpaceId, () => {
 .qb-item-opt b{flex:none;width:16px;color:var(--text-heading-muted)}
 .qb-item-opt.right{color:#16a34a}
 .qb-item-opt.right b{color:#16a34a}
+.qb-fill-ans p,.qb-short-ans p{margin:0 0 4px;font-size:12.5px;line-height:1.7;color:var(--text-heading-muted)}
+.qb-fill-ans p b,.qb-short-ans p b{color:var(--text-heading)}
 .qb-item-exp{margin:8px 0 0;font-size:12px;line-height:1.7;color:var(--text-heading-muted)}
 .qb-item-src{margin:4px 0 0;font-size:11px;color:var(--text-heading-muted);opacity:.8}
 

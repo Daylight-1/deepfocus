@@ -11,10 +11,28 @@ import ast
 import pathlib
 
 API_DIR = pathlib.Path(__file__).resolve().parents[2] / "src" / "deepfocus" / "api" / "v1"
+SERVICES_DIR = pathlib.Path(__file__).resolve().parents[2] / "src" / "deepfocus" / "services"
 
 
 def _modules():
     return sorted(API_DIR.glob("*.py"))
+
+
+def test_services_do_not_declare_pydantic_models():
+    """服务层不许定义 Pydantic 模型（2026-11-30：QuizItem/QuizDraft 已挪到 schemas/）。
+
+    规则来源：DECISIONS 2026-11-26 "Pydantic 模型一律放 schemas/"。
+    服务层只 import 契约，不自己造；否则 HTTP 契约和内部 DTO 会各长一套。
+    """
+    offenders = []
+    for f in SERVICES_DIR.rglob("*.py"):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            if any("BaseModel" in ast.unparse(base) for base in node.bases):
+                offenders.append(f"{f.relative_to(SERVICES_DIR)}:{node.lineno} class {node.name}")
+    assert not offenders, "Pydantic 模型必须放 schemas/，services/ 里不许定义：\n" + "\n".join(offenders)
 
 
 def test_api_files_do_not_declare_pydantic_models():

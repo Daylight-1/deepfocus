@@ -56,29 +56,64 @@ async def _legacy(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
 
 
 def _quiz_outline(fb: dict) -> str:
-    """把"刚作答的一轮卡片"整理成写作提纲（2026-11-28）。
+    """把"刚作答的一轮卡片"整理成写作提纲（2026-11-28；2026-11-30 扩题型）。
 
     一轮可能有多道题 —— 全部答完才进来，所以按题列清楚，让模型逐个讲评。
     """
     items = fb.get("items") or []
-    letters = "ABCD"
+    letters = "ABCDEF"
     lines: list[str] = []
+
+    def label(options: list, idx) -> str:
+        try:
+            n = int(idx)
+        except (TypeError, ValueError):
+            return "?"
+        return f"{letters[n]}. {options[n]}" if 0 <= n < len(options) else "?"
+
+    def answer_text(options: list, answer: dict, qtype: str) -> str:
+        if qtype == "multiple":
+            idx = answer.get("indices") or []
+            return "、".join(label(options, i) for i in idx) if idx else "?"
+        if qtype == "true_false":
+            return "正确" if answer.get("value") else "错误"
+        if qtype == "fill":
+            groups = answer.get("blanks") or []
+            return "；".join(" / ".join(str(x) for x in g) for g in groups) or "?"
+        if qtype == "short":
+            return answer.get("reference") or "?"
+        return label(options, answer.get("index"))
+
+    def user_text(options: list, ua: dict, qtype: str) -> str:
+        if qtype == "multiple":
+            idx = ua.get("choices") or []
+            return "、".join(label(options, i) for i in idx) if idx else "（未选）"
+        if qtype == "true_false":
+            return "正确" if ua.get("value") else "错误"
+        if qtype == "fill":
+            vals = ua.get("blanks") or ([ua.get("text")] if ua.get("text") else [])
+            return " / ".join(str(v) for v in vals) or "（未填）"
+        if qtype == "short":
+            return ua.get("text") or "（未答）"
+        return label(options, ua.get("choice"))
 
     for i, it in enumerate(items, 1):
         options = it.get("options") or []
-
-        def label(idx) -> str:
-            try:
-                n = int(idx)
-            except (TypeError, ValueError):
-                return "?"
-            return f"{letters[n]}. {options[n]}" if 0 <= n < len(options) else "?"
-
+        qtype = it.get("question_type") or "single"
+        kind = {"multiple": "多选题", "true_false": "判断题", "fill": "填空题", "short": "简答题"}.get(qtype, "单选题")
         verdict = "答对" if it.get("correct") else "答错"
+        extra = ""
+        if qtype == "short":
+            extra = (
+                f"\n得分：{it.get('score')}/{it.get('max_score')}"
+                f"\n阅卷反馈：{it.get('feedback') or '（无）'}"
+            )
+        user_label = "学生答" if qtype == "short" else "学生选"
         lines.append(
-            f"第 {i} 题：{it.get('stem', '')}\n"
-            f"学生选：{label(it.get('choice'))}\n"
-            f"正确答案：{label(it.get('answer_index'))}（{verdict}）\n"
+            f"第 {i} 题（{kind}）：{it.get('stem', '')}\n"
+            f"{user_label}：{user_text(options, it.get('user_answer') or {}, qtype)}\n"
+            f"正确答案：{answer_text(options, it.get('answer') or {}, qtype)}（{verdict}）"
+            f"{extra}\n"
             f"参考解析：{it.get('explanation') or '（无）'}"
         )
 

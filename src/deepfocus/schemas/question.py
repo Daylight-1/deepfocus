@@ -4,7 +4,9 @@
 所有请求/响应模型都在 `schemas/` 下，路由只 import。
 """
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class GenerateIn(BaseModel):
@@ -13,12 +15,35 @@ class GenerateIn(BaseModel):
     subject_id: int | None = Field(default=None, description="按科目出题；不传=整个空间")
     count: int = Field(default=5, ge=1, le=10, description="出几道（1~10）")
     topic: str = Field(default="", max_length=60, description="出题范围关键词（可空）")
+    # 2026-11-30：多题型；默认仍单选。数量按题型均分。
+    types: list[Literal["single", "multiple", "true_false", "fill", "short"]] = Field(
+        default_factory=lambda: ["single"], max_length=5,
+        description="题型列表；默认 [single]",
+    )
 
 
 class AnswerIn(BaseModel):
-    """作答道。"""
+    """作答：单选 choice / 多选 choices / 判断 value / 填空 text（四选一）。"""
 
-    choice: int = Field(ge=0, le=3, description="你选的选项下标（0~3）")
+    choice: int | None = Field(default=None, ge=0, le=5, description="单选下标（0~5，按选项数裁）")
+    choices: list[int] | None = Field(
+        default=None, min_length=1, max_length=6, description="多选下标列表"
+    )
+    value: bool | None = Field(default=None, description="判断题答案")
+    text: str | None = Field(default=None, max_length=4000, description="填空/简答文本")
+    blanks: list[str] | None = Field(
+        default=None, min_length=1, max_length=4, description="填空每个空的答案（多空）"
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "AnswerIn":
+        n = sum(
+            x is not None
+            for x in (self.choice, self.choices, self.value, self.text, self.blanks)
+        )
+        if n != 1:
+            raise ValueError("choice / choices / value / text / blanks 必须且只能提供一个")
+        return self
 
 
 class QuestionOut(BaseModel):
@@ -28,9 +53,12 @@ class QuestionOut(BaseModel):
 
     id: int
     subject_id: int | None = None
+    question_type: str = "single"
     stem: str
     options: list[str]
-    answer_index: int
+    answer_index: int | None = None
+    answer: dict | None = None
+    knowledge_tags: list[str] = Field(default_factory=list)
     explanation: str = ""
     source_heading: str = ""
 
@@ -38,7 +66,14 @@ class QuestionOut(BaseModel):
 class AnswerOut(BaseModel):
     """判分结果。"""
 
+    attempt_id: int | None = None
     correct: bool
-    answer_index: int
+    answer_index: int | None = None
+    question_type: str = "single"
+    answer: dict | None = None
     explanation: str
+    score: int | None = None
+    max_score: int | None = None
+    feedback: str = ""
+    points: list[dict] = Field(default_factory=list)
     mastery: int | None = None

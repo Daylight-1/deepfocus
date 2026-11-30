@@ -69,7 +69,8 @@ E:\DeepFocus\
 │   │       └── admin.py              运维指标
 │   ├── schemas\                      API 契约模型（Pydantic，⭐ 路由文件里不许再写 class）
 │   │   ├── checkin.py / space.py / conversation.py / document.py
-│   │   ├── plan.py / subject.py / memory.py / question.py（题库契约：GenerateIn / AnswerIn / QuestionOut / AnswerOut）
+│   │   ├── plan.py / subject.py / memory.py / question.py（题库 HTTP 契约）
+│   │   ├── quiz_generation.py        QuizItem / QuizDraft（AI 结构化输出，内部契约）
 │   │   ├── setting.py                LlmSettingOut / AvailableModelsOut
 │   │   └── user.py
 │   ├── services\                     ⭐ 业务编排 + 事务边界
@@ -104,7 +105,10 @@ E:\DeepFocus\
 │   │   ├── conversation_repo.py      含 get_with_owner：JOIN space 校验归属
 │   │   ├── message_repo.py / plan_repo.py / memory_repo.py
 │   │   ├── user_repo.py / user_setting_repo.py
-│   │   ├── trace_repo.py             把 kind='rag' 聚合成运维指标（⚠️ 尚无 tool 维度）
+│   │   ├── trace_repo.py             把 kind='rag' / kind='tool' 聚合成运维指标
+│   │   ├── question_repo.py          ⭐ df_question（列表/标签聚合/批量建题）
+│   │   ├── mistake_repo.py           ⭐ df_mistake（原子 upsert / 间隔复习 / 错题查询）
+│   │   ├── attempt_repo.py           ⭐ df_question_attempt（每次作答的判分结果）
 │   │   ├── document_repo.py          ⭐ df_document（含 upsert：ON CONFLICT DO UPDATE）
 │   │   └── document_chunk_repo.py    ⭐ df_document_chunk
 │   ├── models\                       ORM（14 张业务表，全部 df_ 前缀）
@@ -113,7 +117,7 @@ E:\DeepFocus\
 │   │   ├── space.py / subject.py     空间 / 科目（⭐ 科目是主组织维度：对话/资料/计划/打卡都带 subject_id）
 │   │   ├── conversation.py / message.py / study_record.py / plan.py
 │   │   ├── memory.py                 ⭐ df_memory（三层作用域）
-│   │   ├── question.py               ⭐ df_question（AI 出的题）/ df_mistake（掌握度 + 下次复习）
+│   │   ├── question.py               ⭐ df_question / df_mistake / df_question_attempt
 │   │   ├── trace.py                  df_trace（rag / tool / chat 三类）
 │   │   ├── document.py               ⭐ df_document（文档表，含 raw_text）
 │   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
@@ -133,6 +137,11 @@ E:\DeepFocus\
 │   │   │   ├── final.py              FINAL_SYSTEM
 │   │   │   ├── quiz.py               ⭐ QUIZ_SYSTEM / QUIZ_USER（AI 出题）
 │   │   │   └── retrieval.py          REWRITE / RERANK
+│   │   ├── subgraphs\                ⭐ 独立子图（不注册进 chat graph）
+│   │   │   └── quiz\
+│   │   │       ├── state.py          QuizGenState / QuizContext
+│   │   │       ├── graph.py          START → plan → Send → generate_type → validate → END
+│   │   │       └── nodes\            plan / generate_type / validate
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
 │   │   ├── graph.py                  ⭐ 编译：6 节点、只有 2 条静态边，其余全走 Command

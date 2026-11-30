@@ -53,11 +53,15 @@ class ResumeIn(BaseModel):
     )
 
 
-class QuizAnswer(BaseModel):
-    """一道题的作答（2026-11-28）。"""
+from deepfocus.schemas.question import AnswerIn
+
+
+class QuizAnswer(AnswerIn):
+    """一道题的作答（2026-11-30 起支持单选/多选/判断/填空）。"""
 
     question_id: int = Field(gt=0)
-    choice: int = Field(ge=0, le=3)   # 和 AnswerIn 保持一致，别让越界下标进判分
+    # /questions/{id}/answer 返回的作答记录 id；讲评时按它读判分结果，避免再调一次模型
+    attempt_id: int | None = Field(default=None, gt=0)
 
 
 class QuizFollowupIn(BaseModel):

@@ -434,18 +434,54 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 ### 2.6 题库（AI 出题 / 作答 / 错题本，2026-11-28）
 
-> 题是 **AI 从你的笔记出的**：抽该科目 12 段笔记片段 → 结构化输出（题干 / 4 选项 / 答案 / 解析 / 出处）→ 落库。
+> 题是 **AI 从你的笔记出的**：抽该科目 12 段笔记片段 → 结构化输出（题干 / 4 选项 / 答案 / 解析 / 出处 /
+> 知识点标签）→ 落库。
 > 答错自动进错题本；掌握度 0~3，间隔复习 `1/3/7/14/30/60` 天（答错 → 明天）。
+>
+> **2026-11-30**：题目新增 `question_type`、`knowledge_tags`、结构化 `answer`；已支持
+> `single` / `multiple` / `true_false` / `fill` / `short`（多选、填空全对才算对；
+> 判断答案是 true/false；简答按 rubric 采分点给部分分，得分率 ≥80% 才算答对）。
+> 填空/简答已支持，计算题在后续迭代（数据模型已留好）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/spaces/{space_id}/questions/generate` | 出题。body `{subject_id?, count(1~10)}`；该科目没资料 → `400 TOOL_ARGS_INVALID` |
-| GET | `/questions?space_id&subject_id&limit` | 题库列表（含答案与解析） |
-| POST | `/questions/{id}/answer` | 作答。body `{choice: 0~3}` → `{correct, answer_index, explanation, mastery}` |
+| POST | `/spaces/{space_id}/questions/generate` | 出题。body `{subject_id?, count(1~10), topic?, types?}`；`types` 默认 `["single"]`，可选 `single/multiple/true_false/fill/short`，数量按题型均分 |
+| GET | `/questions?space_id&subject_id&question_type&tag&limit` | 题库列表（含答案与解析）；`tag` 按知识点包含匹配 |
+| GET | `/questions/tags?space_id&subject_id` | 知识点标签 + 题数，给筛选器用 |
+| POST | `/questions/{id}/answer` | 作答。body 五选一：`{choice}` 单选 / `{choices}` 多选 / `{value}` 判断 / `{text}` 填空或简答 / `{blanks}` 多空填空 → `{correct, answer_index, question_type, answer, explanation, mastery, attempt_id, score?, max_score?, feedback?, points?}` |
 | DELETE | `/questions/{id}` | 删题（`df_mistake` 外键级联，错题记录一起删）→ `204` |
 | GET | `/mistakes?space_id&subject_id&mastery_max&limit` | 错题本（按掌握度升序） |
 | GET | `/mistakes/due?space_id&subject_id` | 今天该复习的（`next_review_at` 为空或已到点） |
 | DELETE | `/mistakes/{id}` | **只移出错题本**（题目仍保留在题库）→ `204` |
+
+`answer` 按题型：
+
+```json
+single:      {"index": 2}
+multiple:    {"indices": [0, 2]}
+true_false:  {"value": true}
+fill:        {"blanks": [["B+树", "B+ 树"]]}
+short:       {"reference": "...", "rubric": [{"point": "...", "score": 2}], "max_score": 7}
+```
+
+⚠️ **多选/填空全对才算对**；简答按 rubric 给分，`score/max_score/feedback/points` 随判分结果返回，
+`attempt_id` 用于聊天讲评读取这次判分（避免重复调模型）。
+
+`QuestionOut` 关键字段：
+
+```json
+{
+  "id": 42,
+  "question_type": "single",
+  "stem": "……",
+  "options": ["A…", "B…", "C…", "D…"],
+  "answer_index": 2,
+  "answer": {"index": 2},
+  "knowledge_tags": ["B+树", "索引"],
+  "explanation": "……",
+  "source_heading": "……"
+}
+```
 
 ⭐ 两种删除语义不同：**删题** = 这题不要了；**移出错题本** = 这题我会了、别再提醒。
 
@@ -787,13 +823,19 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 **请求 `application/json`**
 
 ```json
-{"question_id": 42, "choice": 1}
+{"answers": [
+  {"question_id": 42, "choice": 1},
+  {"question_id": 43, "choices": [0, 2]},
+  {"question_id": 44, "value": true}
+]}
 ```
 
 | 字段 | 说明 |
 |---|---|
+| `answers` | 一轮卡片的作答列表（1~20 条） |
 | `question_id` | 题目 id（`quiz` 事件里的 `id`） |
-| `choice` | 用户选的下标 0~3（判分已由 `POST /questions/{id}/answer` 完成） |
+| `attempt_id` | `/questions/{id}/answer` 返回的作答记录 id；有它时简答讲评直接读本次判分，不再调模型 |
+| `choice` / `choices` / `value` / `text` / `blanks` | 五选一：单选 / 多选 / 判断 / 填空或简答 / 多空填空（判分已由 `POST /questions/{id}/answer` 完成） |
 
 **响应**：SSE，事件表同 §4.8（`thought` / `delta` / `quiz` / `end`）。
 
@@ -1780,3 +1822,8 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.35 | 2026-11-28 | **答题讲解**：新增 `POST /conversations/{id}/quiz-followup`（SSE，不产生用户消息）；`quiz_feedback` 作为系统上下文注入、讲解轮跳过决策层直接写作；`delta` 增加开头 `thinking` 清洗 |
 | v3.36 | 2026-11-30 | **计划 CRUD 修正 + 编辑入口**：`PlanCreate` 补 `space_id`（归属校验，非法空间 404）、`PlanOut`/`PlanCurrentOut` 补 `space_id`；`POST /plans` 契约字段明确为 `start_date`（不必周一，1~31 天）——此前前端误发 `week_start` 导致手动新建 422；PATCH 的 `days` 补日期升序/不重复/31 天范围校验（422），改条目后按 `subject` 重推科目归属 |
 | v3.37 | 2026-11-30 | **运维补工具维度**：新增 `GET /admin/metrics/tools`（`df_trace kind='tool'`：四态分布、P50/P95、按工具分组、平均返回字数）；`denied` 是用户取消，不判成故障；前端运维页加"工具调用"面板 |
+| v3.38 | 2026-11-30 | **题库第一阶段（标签 + 题型地基）**：`df_question` 加 `question_type`（默认 single）/ `answer` JSONB（老题由 `answer_index` 回填）/ `knowledge_tags` JSONB + GIN；`QuestionOut` 补三字段；`GET /questions` 支持 `question_type`/`tag`；新增 `GET /questions/tags`；出题结果带 1~3 个知识点标签 |
+| v3.39 | 2026-11-30 | **题库多题型（多选 / 判断）**：出题 `types` 支持 `single/multiple/true_false`；`answer` 结构按题型（`index` / `indices` / `value`）；作答 body 四选一（`choice/choices/value/text`）；多选全对才算对；`answer_index` 改可空（多选为 NULL）；前端题库/练习支持多选与判断 |
+| v3.40 | 2026-11-30 | **聊天多题型**：`create_questions` 新增 `types`（默认 single）；`quiz` 事件带 `question_type`；`QuizCard` 支持多选勾选+提交、判断两按钮；`quiz-followup` 的 `answers` 改为四选一 payload（`choice/choices/value/text`），讲评提纲按题型生成 |
+| v3.41 | 2026-11-30 | **填空题型**：出题 `types` 增加 `fill`；题干用 `___` 标空，`answer.blanks` 存每空可接受写法；作答 body 支持 `{text}`（单空）/`{blanks}`（多空）；判分做全半角/空白归一化，分数与小数（`1/2` ↔ `0.5`）按数值等价；题库/练习/聊天卡片支持填空输入 |
+| v3.42 | 2026-11-30 | **简答题 + rubric 判分**：出题 `types` 增加 `short`；`answer` 存 `reference/rubric/max_score`；`/questions/{id}/answer` 用模型逐采分点评分，返回 `score/max_score/feedback/points/attempt_id`；新增 `df_question_attempt` 存每次作答，`quiz-followup` 按 `attempt_id` 读判分结果，避免重复调用模型 |

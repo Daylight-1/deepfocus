@@ -40,6 +40,7 @@ async def generate(
         subject_id=payload.subject_id,
         count=payload.count,
         topic=payload.topic,
+        types=list(payload.types),
         llm=llm,
     )
 
@@ -48,11 +49,28 @@ async def generate(
 async def list_questions(
     space_id: int | None = Query(None),
     subject_id: int | None = Query(None),
+    question_type: str | None = Query(None, description="题型：single / multiple / true_false / fill / short"),
+    tag: str | None = Query(None, description="按知识点标签筛，如 B+树"),
     limit: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
     return await question_service.list_questions(
+        db, user_id, space_id=space_id, subject_id=subject_id, limit=limit,
+        question_type=question_type, tag=tag,
+    )
+
+
+@router.get("/questions/tags")
+async def list_tags(
+    space_id: int | None = Query(None),
+    subject_id: int | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """题库里的知识点标签 + 题数（给前端筛选器用）。"""
+    return await question_service.list_tags(
         db, user_id, space_id=space_id, subject_id=subject_id, limit=limit
     )
 
@@ -65,7 +83,15 @@ async def answer(
     user_id: int = Depends(get_current_user_id),
 ):
     """作答。答错自动进错题本（掌握度 0），答对且之前在错题本里则掌握度 +1。"""
-    return AnswerOut(**await question_service.answer_question(db, user_id, question_id, payload.choice))
+    # 简答题要调模型按 rubric 判分：和出题一致，优先用用户 BYOK 模型
+    from deepfocus.services import conversation_service
+
+    llm = await conversation_service._user_llm(user_id)
+    return AnswerOut(**await question_service.answer_question(
+        db, user_id, question_id,
+        choice=payload.choice, choices=payload.choices, value=payload.value,
+        text=payload.text, blanks=payload.blanks, llm=llm,
+    ))
 
 
 @router.delete("/questions/{question_id}", status_code=204)

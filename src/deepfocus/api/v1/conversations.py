@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from typing import AsyncIterable
 
 from fastapi import APIRouter, Depends
@@ -14,7 +15,6 @@ from deepfocus.schemas.conversation import (
     ConversationUpdate,
     MessageCreate,
     MessageOut,
-    QuizAnswer,
     QuizFollowupIn,
     ResumeIn,
 )
@@ -151,20 +151,18 @@ async def quiz_followup(
     quiz_items: list = []
     answered_meta: list = []
     question_ids = [a.question_id for a in payload.answers]
-    # 幂等键：同一会话 + 同一批题 + 同一批选择 → 只讲评一次
+    answers = [a.model_dump(exclude_none=True) for a in payload.answers]
+    # 幂等键：同一会话 + 同一批题 + 同一批作答 → 只讲评一次
     import hashlib
 
-    raw_key = f"{conversation_id}|" + ",".join(
-        f"{a.question_id}:{a.choice}" for a in payload.answers
-    )
+    raw_key = f"{conversation_id}|" + json.dumps(answers, sort_keys=True, ensure_ascii=False)
     idem = hashlib.sha1(raw_key.encode()).hexdigest()
 
     try:
-        answered_meta = await conversation_service.answer_meta(
-            user_id, [(a.question_id, a.choice) for a in payload.answers]
-        )
+        llm = await conversation_service._user_llm(user_id)
+        answered_meta = await conversation_service.answer_meta(user_id, answers, llm=llm)
         async for kind, data in conversation_service.quiz_followup_stream(
-            conversation_id, user_id, [(a.question_id, a.choice) for a in payload.answers]
+            conversation_id, user_id, answers, answered=answered_meta
         ):
             if kind == "sources":
                 sources_payload = _map_sources(data)

@@ -56,15 +56,34 @@ export const convApi = {
 };
 
 export const questionsApi = {
-  generate: (spaceId, subjectId, count) =>
+  generate: (spaceId, subjectId, count, topic = '', types = ['single']) =>
     request(`/spaces/${spaceId}/questions/generate`, {
       method: 'POST',
-      body: { subject_id: subjectId ?? null, count },
+      body: { subject_id: subjectId ?? null, count, topic, types },
     }),
-  list: (spaceId, subjectId) =>
-    request(`/questions?space_id=${spaceId}${subjectId ? `&subject_id=${subjectId}` : ''}`),
-  answer: (questionId, choice) =>
-    request(`/questions/${questionId}/answer`, { method: 'POST', body: { choice } }),
+  list: (spaceId, subjectId, { type = '', tag = '' } = {}) => {
+    const q = new URLSearchParams();
+    if (spaceId) q.set('space_id', spaceId);
+    if (subjectId) q.set('subject_id', subjectId);
+    if (type) q.set('question_type', type);
+    if (tag) q.set('tag', tag);
+    const qs = q.toString();
+    return request(`/questions${qs ? `?${qs}` : ''}`);
+  },
+  /* 题库里出现过的知识点标签 + 题数（筛选器用） */
+  tags: (spaceId, subjectId) => {
+    const q = new URLSearchParams();
+    if (spaceId) q.set('space_id', spaceId);
+    if (subjectId) q.set('subject_id', subjectId);
+    const qs = q.toString();
+    return request(`/questions/tags${qs ? `?${qs}` : ''}`);
+  },
+  answer: (questionId, answer) =>
+    request(`/questions/${questionId}/answer`, {
+      method: 'POST',
+      // 兼容旧调用：数字 = 单选 choice
+      body: typeof answer === 'number' ? { choice: answer } : answer,
+    }),
   remove: (questionId) => request(`/questions/${questionId}`, { method: 'DELETE' }),
   mistakes: (spaceId, subjectId) =>
     request(`/mistakes?space_id=${spaceId}${subjectId ? `&subject_id=${subjectId}` : ''}`),

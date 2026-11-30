@@ -14,7 +14,13 @@ from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound, ToolArgsInvalid
 from deepfocus.models import Conversation
-from deepfocus.repositories import conversation_repo, message_repo, space_repo, trace_repo
+from deepfocus.repositories import (
+    attempt_repo,
+    conversation_repo,
+    message_repo,
+    space_repo,
+    trace_repo,
+)
 from deepfocus.services import user_setting_service
 from deepfocus.services.agent import ToolBox, make_tool_trace_writer
 from deepfocus.services.memory import build_context as build_memory_context
@@ -438,30 +444,35 @@ async def delete_conversation(db, conversation) -> None:
     return None
 
 
-async def quiz_followup_stream(conversation_id: int, user_id: int, answers: list[tuple[int, int]]):
+async def quiz_followup_stream(
+    conversation_id: int, user_id: int, answers: list[dict], answered: list[dict] | None = None
+):
     """用户把一轮卡片**全部答完** → 一次性讲评。
 
     ⭐ 不写用户消息、不拼 HumanMessage：作答上下文作为 `state["quiz_feedback"]` 注入。
     ⭐ 也不再自动出新题（之前一轮能连出好几道，用户明确不要）。
+    ⭐ `answered` 可由调用方传入（API 先算 `answer_meta`，简答题只判一次，
+      避免讲评时再调一次 rubric 模型）。
     """
-    from deepfocus.services import question_service
+    if answered is None:
+        answered = await answer_meta(user_id, answers)
 
-    items: list[dict] = []
-    async with SessionLocal() as db:
-        for qid, choice in answers:
-            q = await question_service.get_question(db, user_id, qid)
-            if q is None:
-                continue
-            items.append(
-                {
-                    "stem": q.stem,
-                    "options": list(q.options or []),
-                    "choice": int(choice),
-                    "answer_index": int(q.answer_index),
-                    "correct": int(choice) == int(q.answer_index),
-                    "explanation": q.explanation or "",
-                }
-            )
+    items: list[dict] = [
+        {
+            "stem": a.get("stem") or "",
+            "options": list(a.get("options") or []),
+            "question_type": a.get("question_type") or "single",
+            "answer": a.get("answer") or {},
+            "user_answer": a.get("user_answer") or {},
+            "correct": bool(a.get("correct")),
+            "score": a.get("score"),
+            "max_score": a.get("max_score"),
+            "feedback": a.get("feedback") or "",
+            "points": a.get("points") or [],
+            "explanation": a.get("explanation") or "",
+        }
+        for a in answered
+    ]
     if not items:
         raise ConversationNotFound("这些题目都不存在")
 
@@ -492,22 +503,77 @@ async def quiz_followup_stream(conversation_id: int, user_id: int, answers: list
         yield kind, data
 
 
-async def answer_meta(user_id: int, answers: list[tuple[int, int]]) -> list[dict]:
-    """批量作答结果（给消息 meta 用）：每题的正确选项 / 是否答对 / 解析。"""
+async def answer_meta(user_id: int, answers: list[dict], llm=None) -> list[dict]:
+    """批量作答结果（给消息 meta 用）：正确选项 / 是否答对 / 用户作答 / 解析。
+
+    简答题要按 rubric 调模型判分；调用方传入 `llm` 可复用 BYOK 模型。
+    """
     from deepfocus.services import question_service
 
     out: list[dict] = []
     async with SessionLocal() as db:
-        for qid, choice in answers:
+        for a in answers:
+            qid = int(a["question_id"])
             q = await question_service.get_question(db, user_id, qid)
             if q is None:
                 continue
+            qtype = q.question_type or "single"
+            attempt = None
+            if a.get("attempt_id"):
+                attempt = await attempt_repo.get_by_id(db, user_id, int(a["attempt_id"]))
+                if attempt and attempt.question_id != qid:
+                    attempt = None
+
+            if qtype == "short" and attempt is not None:
+                # /answer 已经判过并把结果存进 attempt；讲评直接读，不再调一次模型
+                verdict = {
+                    "correct": attempt.correct,
+                    "score": attempt.score,
+                    "max_score": attempt.max_score,
+                    "feedback": attempt.feedback,
+                    "points": attempt.points or [],
+                    "answer_index": None,
+                    "question_type": "short",
+                    "answer": q.answer,
+                }
+            elif qtype == "short":
+                try:
+                    verdict = await question_service.judge_short_question(
+                        q, a.get("text") or "", llm=llm
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    verdict = {
+                        "correct": False, "score": 0, "max_score": 0,
+                        "feedback": f"判分失败：{exc}", "points": [],
+                        "answer_index": None, "question_type": "short", "answer": q.answer,
+                    }
+            else:
+                verdict = question_service.judge_answer(
+                    q,
+                    choice=a.get("choice"),
+                    choices=a.get("choices"),
+                    value=a.get("value"),
+                    text=a.get("text"),
+                    blanks=a.get("blanks"),
+                )
             out.append(
                 {
                     "question_id": qid,
-                    "choice": int(choice),
-                    "correct": int(choice) == int(q.answer_index),
-                    "answer_index": int(q.answer_index),
+                    "attempt_id": attempt.id if attempt else a.get("attempt_id"),
+                    "question_type": qtype,
+                    "stem": q.stem,
+                    "options": list(q.options or []),
+                    "answer": verdict["answer"],
+                    "answer_index": verdict["answer_index"],
+                    "user_answer": {
+                        k: v for k, v in a.items()
+                        if k not in ("question_id", "attempt_id")
+                    },
+                    "correct": verdict["correct"],
+                    "score": verdict.get("score"),
+                    "max_score": verdict.get("max_score"),
+                    "feedback": verdict.get("feedback") or "",
+                    "points": verdict.get("points") or [],
                     "explanation": q.explanation or "",
                 }
             )

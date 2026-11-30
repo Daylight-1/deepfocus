@@ -1,9 +1,62 @@
 from collections.abc import Sequence
 
-from sqlalchemy import Row, delete, select
+from sqlalchemy import Row, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deepfocus.models.document import Document
 from deepfocus.models.document_chunk import DocumentChunk
+
+
+async def sample_for_quiz(
+    db: AsyncSession,
+    user_id: int,
+    space_id: int,
+    subject_id: int | None,
+    topic: str = "",
+    limit: int = 12,
+) -> Sequence[DocumentChunk]:
+    """随机抽若干 chunk 当出题材料（按科目/关键词过滤）。
+
+    `topic` 没匹配到时不返回空，回退随机 —— 宁可出"没聚焦"的题，也别让用户看出题失败。
+    """
+    base = select(DocumentChunk).where(
+        DocumentChunk.user_id == user_id, DocumentChunk.space_id == space_id
+    )
+    if subject_id is not None:
+        # chunk 没有 document_id：靠 (user_id, space_id, source_name) 关联文档
+        base = base.join(
+            Document,
+            (Document.user_id == DocumentChunk.user_id)
+            & (Document.space_id == DocumentChunk.space_id)
+            & (Document.source_name == DocumentChunk.source_name),
+        ).where(Document.subject_id == subject_id)
+
+    if topic.strip():
+        # 转义 LIKE 通配符：用户说"关于 50% 的题"时，% 不能当通配符
+        kw = (
+            topic.strip()[:60]
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        like = f"%{kw}%"
+        rows = list(
+            (
+                await db.execute(
+                    base.where(
+                        (DocumentChunk.content.ilike(like, escape="\\"))
+                        | (DocumentChunk.heading.ilike(like, escape="\\"))
+                    )
+                    .order_by(func.random())
+                    .limit(limit)
+                )
+            ).scalars().all()
+        )
+        if rows:
+            return rows
+
+    stmt = base.order_by(func.random()).limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
 
 
 async def delete_by_source(

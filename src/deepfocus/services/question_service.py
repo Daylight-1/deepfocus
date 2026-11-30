@@ -2,103 +2,42 @@
 
 设计要点：
   - **出题基于用户自己的笔记**（该科目下的 chunk），不是凭空编 —— 这样"考的是他学过的"；
-  - 出题用结构化输出（`QuizDraft`），字段固定，前端不用解析自由文本；
+  - 出题编排在 `agent/subgraphs/quiz/` 的独立子图里（2026-11-30），本文件只做
+    采样材料、构造 state、调用子图、落库；
   - 答错才写 `df_mistake`；再答对则掌握度 +1（0→3 封顶），答错归 0。
 """
 
 from __future__ import annotations
 
-import logging
-from datetime import datetime, timedelta, timezone
+import json
+import math
+import re
+import unicodedata
+from datetime import datetime, timezone
+from fractions import Fraction
 
-from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
-from sqlalchemy import text, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepfocus.models.document import Document
-from deepfocus.models.document_chunk import DocumentChunk
-from deepfocus.agent.prompts import QUIZ_SYSTEM, QUIZ_USER
-from deepfocus.core.exceptions import InsufficientMaterial, MistakeNotFound, QuestionNotFound
-from deepfocus.models.question import Mistake, Question
+from deepfocus.agent.subgraphs.quiz import QuizContext, quiz_graph
+from deepfocus.agent.subgraphs.quiz.judge import judge_short
+from deepfocus.core.exceptions import (
+    InsufficientMaterial,
+    MistakeNotFound,
+    QuestionNotFound,
+    ToolArgsInvalid,
+)
+from deepfocus.repositories import (
+    attempt_repo,
+    document_chunk_repo,
+    document_repo,
+    mistake_repo,
+    question_repo,
+)
+from deepfocus.schemas.quiz_generation import MAX_QUESTIONS
 
-logger = logging.getLogger(__name__)
-
-MAX_QUESTIONS = 10
 # 间隔复习：答对后按掌握度延长（参考 408-quiz 的 1/3/7/14/30/60 天）
 REVIEW_INTERVALS = [1, 3, 7, 14, 30, 60]
-EXCERPT_PER_CHUNK = 700     # 每段给模型看多少字（太长会挤爆上下文）
-
-
-class QuizItem(BaseModel):
-    stem: str = Field(max_length=400, description="题干，一句话问清")
-    options: list[str] = Field(min_length=4, max_length=4, description="4 个选项，长度接近")
-    answer_index: int = Field(ge=0, le=3, description="正确选项下标（0~3）")
-    explanation: str = Field(default="", max_length=300, description="为什么选它，一到两句")
-    source: int = Field(default=0, ge=0, description="出自第几段材料（从 0 开始）")
-
-
-class QuizDraft(BaseModel):
-    questions: list[QuizItem] = Field(min_length=1, max_length=MAX_QUESTIONS)
-
-
-def _excerpt(chunks: list[DocumentChunk]) -> str:
-    parts = []
-    for i, c in enumerate(chunks):
-        heading = (c.heading or "").strip() or c.source_name
-        parts.append(f"【材料 {i}｜{heading}】\n{(c.content or '')[:EXCERPT_PER_CHUNK]}")
-    return "\n\n".join(parts)
-
-
-async def _sample_chunks(
-    db: AsyncSession,
-    user_id: int,
-    space_id: int,
-    subject_id: int | None,
-    topic: str = "",
-    limit: int = 12,
-) -> list[DocumentChunk]:
-    """取该科目（或整个空间）的若干 chunk 当出题材料。
-
-    `topic` 非空时按关键词过滤（题干/小节标题里含它），**过滤后为空就回退随机** ——
-    宁可出"没聚焦到"的题，也别让用户看到"出题失败"。
-    """
-    base = select(DocumentChunk).where(
-        DocumentChunk.user_id == user_id, DocumentChunk.space_id == space_id
-    )
-    if subject_id is not None:
-        # chunk 没有 document_id：它靠 (user_id, space_id, source_name) 关联文档
-        base = base.join(
-            Document,
-            (Document.user_id == DocumentChunk.user_id)
-            & (Document.space_id == DocumentChunk.space_id)
-            & (Document.source_name == DocumentChunk.source_name),
-        ).where(Document.subject_id == subject_id)
-
-    if topic.strip():
-        # 转义 LIKE 通配符：用户说"关于 50% 的题"时，% 不能当通配符（reviewer #12）
-        kw = (
-            topic.strip()[:60]
-            .replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-        )
-        like = f"%{kw}%"
-        filtered = await db.execute(
-            base.where(
-                (DocumentChunk.content.ilike(like, escape="\\"))
-                | (DocumentChunk.heading.ilike(like, escape="\\"))
-            )
-            .order_by(func.random())
-            .limit(limit)
-        )
-        rows = list(filtered.scalars().all())
-        if rows:
-            return rows
-        logger.info("出题 topic 没匹配到素材，回退随机：%s", topic)
-
-    stmt = base.order_by(func.random()).limit(limit)
-    return list((await db.execute(stmt)).scalars().all())
+SHORT_PASS_RATIO = 0.8   # 简答得分率 ≥80% 算"答对"（掌握度 +1），否则进错题本
 
 
 async def generate_questions(
@@ -108,54 +47,96 @@ async def generate_questions(
     subject_id: int | None = None,
     count: int = 5,
     topic: str = "",
+    types: list[str] | None = None,
     llm=None,
-) -> list[Question]:
-    """生成并落库 N 道题。材料不足时抛 `ValueError`（路由转 400）。"""
+    memory_block: str = "",
+) -> list:
+    """生成并落库 N 道题。材料不足时抛 `InsufficientMaterial`（路由转 400）。
+
+    编排在 `agent/subgraphs/quiz`：service 只负责采样材料 / 构造 state / 落库，
+    图里不碰 DB。
+    """
     count = max(1, min(int(count), MAX_QUESTIONS))
-    chunks = await _sample_chunks(db, user_id, space_id, subject_id, topic=topic)
+    chunks = await document_chunk_repo.sample_for_quiz(
+        db, user_id, space_id, subject_id, topic=topic
+    )
     if not chunks:
         raise InsufficientMaterial("这个科目还没有资料，先上传/写点笔记再出题")
 
-    if llm is None:
-        from deepfocus.agent.llm import get_chat_model
+    materials = [
+        {
+            "index": i,
+            "source_name": c.source_name,
+            "heading": c.heading or "",
+            "content": c.content or "",
+        }
+        for i, c in enumerate(chunks)
+    ]
+    tag_vocab = [
+        t["tag"]
+        for t in await question_repo.aggregate_tags(
+            db, user_id, space_id=space_id, subject_id=subject_id, limit=30
+        )
+    ]
 
-        llm = get_chat_model()
+    # 按题型均分总数；除不尽的余数给前面的题型（1 道题时默认单选）
+    wanted = [t for t in (types or ["single"]) if t] or ["single"]
+    counts = {
+        t: count // len(wanted) + (1 if i < count % len(wanted) else 0)
+        for i, t in enumerate(wanted)
+    }
+    counts = {t: n for t, n in counts.items() if n > 0}
+    wanted = list(counts)
 
-    system = QUIZ_SYSTEM.format(count=count)
-    user = QUIZ_USER.format(excerpt=_excerpt(chunks), count=count)
-    draft = await llm.with_structured_output(QuizDraft).ainvoke(
-        [SystemMessage(content=system), HumanMessage(content=user)]
+    result = await quiz_graph.ainvoke(
+        {
+            "materials": materials,
+            "types": wanted,
+            "counts": counts,
+            "tag_vocab": tag_vocab,
+            "topic": topic,
+            "tasks": [],
+            "drafts": [],
+            "questions": [],
+            "errors": [],
+        },
+        context=QuizContext(llm=llm, memory_block=memory_block),
     )
 
-    # source_name → 文档 id（chunk 上只有名字，出题要记"出自哪篇"给它 id）
-    names = {c.source_name for c in chunks}
-    doc_rows = (
-        await db.execute(
-            select(Document.id, Document.source_name).where(
-                Document.user_id == user_id,
-                Document.space_id == space_id,
-                Document.source_name.in_(names),
-            )
-        )
-    ).all()
-    doc_id_by_name = {name: did for did, name in doc_rows}
+    items = result.get("questions") or []
+    if not items:
+        reason = "；".join(result.get("errors") or []) or "模型没有产出可用题目"
+        raise InsufficientMaterial(f"出题失败：{reason}"[:300])
 
-    saved: list[Question] = []
-    for item in draft.questions[:count]:
-        src = chunks[item.source] if 0 <= item.source < len(chunks) else chunks[0]
-        q = Question(
-            user_id=user_id,
-            space_id=space_id,
-            subject_id=subject_id,
-            stem=item.stem.strip(),
-            options=[str(o).strip() for o in item.options],
-            answer_index=int(item.answer_index),
-            explanation=item.explanation.strip(),
-            source_doc_id=doc_id_by_name.get(src.source_name),
-            source_heading=(src.heading or src.source_name or "")[:200],
+    # source_name → 文档 id（chunk 上只有名字，出题要记"出自哪篇"给它 id）
+    doc_id_by_name = await document_repo.ids_by_source_names(
+        db, user_id, space_id, {m["source_name"] for m in materials}
+    )
+
+    rows: list[dict] = []
+    for item in items:
+        idx = int(item.get("source") or 0)
+        src = materials[idx] if 0 <= idx < len(materials) else materials[0]
+        raw_index = item.get("answer_index")
+        answer_index = int(raw_index) if raw_index is not None else None
+        rows.append(
+            {
+                "user_id": user_id,
+                "space_id": space_id,
+                "subject_id": subject_id,
+                "question_type": item.get("type") or "single",
+                "stem": (item.get("stem") or "").strip(),
+                "options": [str(o).strip() for o in (item.get("options") or [])],
+                "answer_index": answer_index,
+                "answer": item.get("answer")
+                or ({"index": answer_index} if answer_index is not None else {}),
+                "knowledge_tags": list(item.get("tags") or []),
+                "explanation": (item.get("explanation") or "").strip(),
+                "source_doc_id": doc_id_by_name.get(src["source_name"]),
+                "source_heading": (src["heading"] or src["source_name"] or "")[:200],
+            }
         )
-        db.add(q)
-        saved.append(q)
+    saved = await question_repo.create_many(db, rows)
     await db.commit()
     for q in saved:
         await db.refresh(q)
@@ -164,157 +145,258 @@ async def generate_questions(
 
 async def list_questions(
     db: AsyncSession, user_id: int, space_id: int | None = None, subject_id: int | None = None,
-    limit: int = 50,
-) -> list[Question]:
-    stmt = select(Question).where(Question.user_id == user_id)
-    if space_id is not None:
-        stmt = stmt.where(Question.space_id == space_id)
-    if subject_id is not None:
-        stmt = stmt.where(Question.subject_id == subject_id)
-    stmt = stmt.order_by(Question.id.desc()).limit(limit)
-    return list((await db.execute(stmt)).scalars().all())
+    limit: int = 50, question_type: str | None = None, tag: str | None = None,
+) -> list:
+    return list(
+        await question_repo.list_by_user(
+            db, user_id, space_id=space_id, subject_id=subject_id, limit=limit,
+            question_type=question_type, tag=tag,
+        )
+    )
 
 
-async def answer_question(
-    db: AsyncSession, user_id: int, question_id: int, choice: int
-) -> dict:
-    """判分：答错 → 进错题本（掌握度归 0）；答对且之前错过 → 掌握度 +1（封顶 3）。
+async def list_tags(
+    db: AsyncSession, user_id: int, space_id: int | None = None,
+    subject_id: int | None = None, limit: int = 50,
+) -> list[dict]:
+    """题库里出现过的知识点标签 + 题数（给前端筛选器用）。"""
+    return await question_repo.aggregate_tags(
+        db, user_id, space_id=space_id, subject_id=subject_id, limit=limit
+    )
 
-    ⭐ 2026-11-28 改成**原子写**（reviewer #5）：旧实现是"先 select 再 insert/update"，
-    两个并发作答会插两条错题行（错题本重复、wrong_count/mastery 分裂）。
-    现在：
-      - 答错 → `INSERT ... ON CONFLICT (user_id, question_id) DO UPDATE`
-      - 答对 → 一条 `UPDATE`（没记录就影响 0 行，本来也不需要插）
-    天数在 SQL 里用 `REVIEW_INTERVALS` 算，避免读-改-写。
+
+def _correct_index(q) -> int:
+    """单选的正确下标：优先读结构化 `answer`，老题回落 `answer_index`。"""
+    answer = q.answer or {}
+    idx = answer.get("index", q.answer_index)
+    return int(idx)
+
+
+def _norm_fill(text) -> str:
+    """填空题答案归一化：全半角、大小写、数学符号、空白。
+
+    不是"把公式算出来"，只是让「9.8 m/s^2」和「9.8m/s²」这种写法能对上。
     """
-    q = await db.scalar(
-        select(Question).where(Question.id == question_id, Question.user_id == user_id)
-    )
-    if q is None:
-        raise QuestionNotFound("题目不存在")
+    s = unicodedata.normalize("NFKC", str(text or "")).strip().lower()
+    for a, b in (("−", "-"), ("–", "-"), ("—", "-"), ("×", "*"), ("·", "*"), ("÷", "/")):
+        s = s.replace(a, b)
+    # 物理/高数里 `m/s^2` 和 `m/s²`（NFKC 后 m/s2）应视为同一种写法
+    s = s.replace("^", "")
+    return re.sub(r"\s+", "", s)
 
-    correct = int(choice) == int(q.answer_index)
-    now = datetime.now(timezone.utc)
-    intervals_sql = "ARRAY[" + ",".join(str(d) for d in REVIEW_INTERVALS) + "]"
 
-    if correct:
-        # 掌握度 +1（封顶 3）；间隔按"新的掌握度 + 错误次数"查表（Postgres 数组 1-based）
-        await db.execute(
-            text(
-                f"""
-                UPDATE df_mistake
-                   SET mastery = LEAST(3, mastery + 1),
-                       last_reviewed_at = :now,
-                       next_review_at = :now + make_interval(days => (
-                           {intervals_sql}[
-                               LEAST(LEAST(3, mastery + 1) + wrong_count, :max_idx) + 1
-                           ]
-                       ))
-                 WHERE user_id = :uid AND question_id = :qid
-                """
-            ),
-            {"now": now, "uid": user_id, "qid": question_id,
-             "max_idx": len(REVIEW_INTERVALS) - 1},
-        )
+def _as_number(text: str) -> float | None:
+    """把纯数值或分数（1/2）转成 float；不是纯数值就返回 None。"""
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?(?:/[+-]?\d+(?:\.\d+)?)?", text):
+        try:
+            return float(Fraction(text))
+        except (ValueError, ZeroDivisionError):
+            return None
+    return None
+
+
+def _fill_match(user, variants: list[str]) -> bool:
+    u = _norm_fill(user)
+    if not u:
+        return False
+    for v in variants or []:
+        nv = _norm_fill(v)
+        if u == nv:
+            return True
+        a, b = _as_number(u), _as_number(nv)
+        if a is not None and b is not None and math.isclose(a, b, rel_tol=1e-3, abs_tol=1e-6):
+            return True
+    return False
+
+
+def judge_answer(
+    q,
+    *,
+    choice: int | None = None,
+    choices: list[int] | None = None,
+    value: bool | None = None,
+    text: str | None = None,
+    blanks: list[str] | None = None,
+) -> dict:
+    """纯判分（不写库）：答题接口和"答完讲评"共用同一套口径。"""
+    qtype = q.question_type or "single"
+    if qtype == "short":
+        raise ToolArgsInvalid("简答题需要 rubric 异步判分，不能走同步 judge_answer")
+    if qtype == "single":
+        if choice is None:
+            raise ToolArgsInvalid("单选题需要 choice")
+        correct = int(choice) == _correct_index(q)
+        wrong_answer = str(int(choice))
+        answer_index = _correct_index(q)
+    elif qtype == "multiple":
+        if not choices:
+            raise ToolArgsInvalid("多选题需要 choices")
+        expected = sorted(int(x) for x in (q.answer or {}).get("indices") or [])
+        picked = sorted({int(x) for x in choices})
+        correct = picked == expected
+        wrong_answer = json.dumps(picked, ensure_ascii=False)
+        answer_index = None
+    elif qtype == "true_false":
+        if value is None:
+            raise ToolArgsInvalid("判断题需要 value")
+        expected = bool((q.answer or {}).get("value", q.answer_index == 0))
+        correct = bool(value) == expected
+        wrong_answer = "true" if value else "false"
+        answer_index = 0 if expected else 1
+    elif qtype == "fill":
+        expected = (q.answer or {}).get("blanks") or []
+        user = blanks if blanks is not None else ([text] if text is not None else None)
+        if user is None:
+            raise ToolArgsInvalid("填空题需要 blanks / text")
+        if len(user) != len(expected):
+            raise ToolArgsInvalid(f"这道题有 {len(expected)} 个空，收到 {len(user)} 个答案")
+        correct = all(_fill_match(u, group) for u, group in zip(user, expected))
+        wrong_answer = json.dumps([str(x) for x in user], ensure_ascii=False)
+        answer_index = None
     else:
-        # 答错：没有记录就建一条；已有就计数 +1、掌握度归 0、明天复习
-        await db.execute(
-            text(
-                """
-                INSERT INTO df_mistake
-                    (user_id, space_id, subject_id, question_id, wrong_answer,
-                     wrong_count, mastery, last_reviewed_at, next_review_at, created_at)
-                VALUES
-                    (:uid, :sid, :subj, :qid, :choice, 1, 0, :now, :now + interval '1 day', :now)
-                ON CONFLICT (user_id, question_id) DO UPDATE
-                   SET wrong_count = df_mistake.wrong_count + 1,
-                       mastery = 0,
-                       wrong_answer = EXCLUDED.wrong_answer,
-                       last_reviewed_at = EXCLUDED.last_reviewed_at,
-                       next_review_at = EXCLUDED.next_review_at
-                """
-            ),
-            {"uid": user_id, "sid": q.space_id, "subj": q.subject_id, "qid": question_id,
-             "choice": str(choice), "now": now},
-        )
-
-    await db.commit()
-
-    # 读回当前状态（返回值只用于前端展示"掌握度"，读一次没关系）
-    m = await db.scalar(
-        select(Mistake).where(Mistake.user_id == user_id, Mistake.question_id == question_id)
-    )
+        raise ToolArgsInvalid(f"暂不支持的题型：{qtype}")
     return {
         "correct": correct,
-        "answer_index": int(q.answer_index),
-        "explanation": q.explanation or "",
-        "mastery": int(m.mastery) if m else (0 if not correct else None),
-        "wrong_count": int(m.wrong_count) if m else 0,
-        "next_review_at": m.next_review_at.isoformat() if m and m.next_review_at else None,
+        "answer_index": answer_index,
+        "wrong_answer": wrong_answer,
+        "question_type": qtype,
+        "answer": q.answer or ({"index": answer_index} if answer_index is not None else {}),
     }
 
 
-async def list_questions(
-    db: AsyncSession, user_id: int, space_id: int | None = None, subject_id: int | None = None,
-    limit: int = 50,
-) -> list[Question]:
-    stmt = select(Question).where(Question.user_id == user_id)
-    if space_id is not None:
-        stmt = stmt.where(Question.space_id == space_id)
-    if subject_id is not None:
-        stmt = stmt.where(Question.subject_id == subject_id)
-    stmt = stmt.order_by(Question.id.desc()).limit(limit)
-    return list((await db.execute(stmt)).scalars().all())
+async def judge_short_question(q, text: str, llm=None) -> dict:
+    """简答题：调 agent 的 rubric 阅卷，把结果归一成和客观题一样的 verdict 形状。
+
+    只有得分率 ≥ `SHORT_PASS_RATIO` 才算答对；分数/反馈原样返回给前端。
+    """
+    answer = q.answer or {}
+    rubric = answer.get("rubric") or []
+    max_score = int(answer.get("max_score") or sum(int(p.get("score") or 0) for p in rubric))
+    if not rubric or max_score <= 0:
+        raise ToolArgsInvalid("这道简答题缺少 rubric，无法判分")
+    if not (text or "").strip():
+        raise ToolArgsInvalid("简答题答案不能为空")
+
+    try:
+        verdict = await judge_short(
+            {
+                "stem": q.stem,
+                "reference": answer.get("reference") or "",
+                "rubric": rubric,
+                "max_score": max_score,
+            },
+            text.strip(),
+            llm=llm,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ToolArgsInvalid("简答判分失败，请重试") from exc
+
+    score = max(0, min(int(verdict.score), max_score))
+    ratio = score / max_score
+    return {
+        "correct": ratio >= SHORT_PASS_RATIO,
+        "score": score,
+        "max_score": max_score,
+        "feedback": verdict.feedback or "",
+        "points": [p.model_dump() for p in verdict.points],
+        "answer_index": None,
+        "wrong_answer": json.dumps(
+            {"text": text.strip(), "score": score, "max_score": max_score},
+            ensure_ascii=False,
+        ),
+        "question_type": "short",
+        "answer": answer,
+    }
 
 
 async def answer_question(
-    db: AsyncSession, user_id: int, question_id: int, choice: int
+    db: AsyncSession,
+    user_id: int,
+    question_id: int,
+    *,
+    choice: int | None = None,
+    choices: list[int] | None = None,
+    value: bool | None = None,
+    text: str | None = None,
+    blanks: list[str] | None = None,
+    llm=None,
 ) -> dict:
-    """判分：答错 → 进错题本（掌握度归 0）；答对且之前错过 → 掌握度 +1（封顶 3）。"""
-    q = await db.scalar(
-        select(Question).where(Question.id == question_id, Question.user_id == user_id)
-    )
+    """判分：单选 choice / 多选 choices（全对才算对）/ 判断 value / 填空 blanks / 简答 text。
+
+    答错 → 进错题本（掌握度归 0）；答对且之前错过 → 掌握度 +1（封顶 3）。
+    多选/填空**全对才算对**；简答按 rubric 得分率 ≥80% 算对。
+    """
+    q = await question_repo.get_by_id(db, user_id, question_id)
     if q is None:
         raise QuestionNotFound("题目不存在")
 
-    correct = int(choice) == int(q.answer_index)
+    if (q.question_type or "single") == "short":
+        if not text:
+            raise ToolArgsInvalid("简答题需要 text")
+        verdict = await judge_short_question(q, text, llm=llm)
+    else:
+        verdict = judge_answer(
+            q, choice=choice, choices=choices, value=value, text=text, blanks=blanks
+        )
+    correct = verdict["correct"]
+
     now = datetime.now(timezone.utc)
-    existing = await db.scalar(
-        select(Mistake).where(Mistake.user_id == user_id, Mistake.question_id == question_id)
-    )
 
     if correct:
-        if existing is not None:
-            existing.mastery = min(3, existing.mastery + 1)
-            existing.last_reviewed_at = now
-            # 掌握度越高，下次隔得越久（1/3/7/14/30/60 天）
-            days = REVIEW_INTERVALS[min(existing.mastery + existing.wrong_count, len(REVIEW_INTERVALS) - 1)]
-            existing.next_review_at = now + timedelta(days=days)
+        # 掌握度 +1（封顶 3）；间隔在 repo 的 SQL 里按数组算
+        await mistake_repo.mark_correct(
+            db, user_id, question_id, now, REVIEW_INTERVALS
+        )
     else:
-        if existing is None:
-            db.add(
-                Mistake(
-                    user_id=user_id,
-                    space_id=q.space_id,
-                    subject_id=q.subject_id,
-                    question_id=q.id,
-                    wrong_answer=str(choice),
-                    next_review_at=now + timedelta(days=1),   # 答错：明天再来
-                )
-            )
-        else:
-            existing.wrong_count += 1
-            existing.mastery = 0
-            existing.wrong_answer = str(choice)
-            existing.last_reviewed_at = now
-            existing.next_review_at = now + timedelta(days=1)
+        await mistake_repo.upsert_wrong(
+            db,
+            user_id=user_id,
+            space_id=q.space_id,
+            subject_id=q.subject_id,
+            question_id=question_id,
+            wrong_answer=verdict["wrong_answer"],
+            now=now,
+        )
 
+    answer_payload = {
+        k: v
+        for k, v in {
+            "choice": choice, "choices": choices, "value": value,
+            "text": text, "blanks": blanks,
+        }.items()
+        if v is not None
+    }
+    attempt = await attempt_repo.create(
+        db,
+        user_id=user_id,
+        space_id=q.space_id,
+        subject_id=q.subject_id,
+        question_id=question_id,
+        answer=answer_payload,
+        correct=correct,
+        score=verdict.get("score"),
+        max_score=verdict.get("max_score"),
+        feedback=verdict.get("feedback") or "",
+        points=verdict.get("points") or [],
+    )
     await db.commit()
+
+    # 读回当前状态（返回值只用于前端展示"掌握度"，读一次没关系）
+    m = await mistake_repo.get_by_question(db, user_id, question_id)
     return {
+        "attempt_id": attempt.id,
         "correct": correct,
-        "answer_index": q.answer_index,
-        "explanation": q.explanation,
-        "mastery": min(3, existing.mastery + 1) if (correct and existing) else (0 if not correct else None),
+        "answer_index": verdict["answer_index"],
+        "question_type": verdict["question_type"],
+        "answer": verdict["answer"],
+        "explanation": q.explanation or "",
+        "score": verdict.get("score"),
+        "max_score": verdict.get("max_score"),
+        "feedback": verdict.get("feedback") or "",
+        "points": verdict.get("points") or [],
+        "mastery": int(m.mastery) if m else (0 if not correct else None),
+        "wrong_count": int(m.wrong_count) if m else 0,
+        "next_review_at": m.next_review_at.isoformat() if m and m.next_review_at else None,
     }
 
 
@@ -323,25 +405,18 @@ async def list_mistakes(
     subject_id: int | None = None, mastery_max: int | None = None, limit: int = 50,
 ) -> list[dict]:
     """错题列表（带题面），按掌握度升序、最近答错优先。"""
-    stmt = (
-        select(Mistake, Question)
-        .join(Question, Question.id == Mistake.question_id)
-        .where(Mistake.user_id == user_id)
+    rows = await mistake_repo.list_with_questions(
+        db, user_id, space_id=space_id, subject_id=subject_id,
+        mastery_max=mastery_max, limit=limit,
     )
-    if space_id is not None:
-        stmt = stmt.where(Mistake.space_id == space_id)
-    if subject_id is not None:
-        stmt = stmt.where(Mistake.subject_id == subject_id)
-    if mastery_max is not None:
-        stmt = stmt.where(Mistake.mastery <= mastery_max)
-    stmt = stmt.order_by(Mistake.mastery.asc(), Mistake.created_at.desc()).limit(limit)
-
-    rows = (await db.execute(stmt)).all()
     return [
         {
             "id": m.id,
             "question_id": q.id,
             "subject_id": m.subject_id,
+            "question_type": q.question_type or "single",
+            "answer": q.answer,
+            "knowledge_tags": list(q.knowledge_tags or []),
             "stem": q.stem,
             "options": q.options,
             "answer_index": q.answer_index,
@@ -361,25 +436,17 @@ async def list_due(
 ) -> list[dict]:
     """今天该复习的错题（`next_review_at` 为空或已到点），掌握度低的优先。"""
     now = datetime.now(timezone.utc)
-    stmt = (
-        select(Mistake, Question)
-        .join(Question, Question.id == Mistake.question_id)
-        .where(
-            Mistake.user_id == user_id,
-            (Mistake.next_review_at.is_(None)) | (Mistake.next_review_at <= now),
-        )
+    rows = await mistake_repo.list_due_with_questions(
+        db, user_id, now, space_id=space_id, subject_id=subject_id, limit=limit
     )
-    if space_id is not None:
-        stmt = stmt.where(Mistake.space_id == space_id)
-    if subject_id is not None:
-        stmt = stmt.where(Mistake.subject_id == subject_id)
-    stmt = stmt.order_by(Mistake.mastery.asc(), Mistake.next_review_at.asc()).limit(limit)
-    rows = (await db.execute(stmt)).all()
     return [
         {
             "id": m.id,
             "question_id": q.id,
             "subject_id": m.subject_id,
+            "question_type": q.question_type or "single",
+            "answer": q.answer,
+            "knowledge_tags": list(q.knowledge_tags or []),
             "stem": q.stem,
             "options": q.options,
             "answer_index": q.answer_index,
@@ -394,12 +461,10 @@ async def list_due(
 
 async def delete_question(db: AsyncSession, user_id: int, question_id: int) -> None:
     """删一道题（`df_mistake.question_id` 是 ON DELETE CASCADE，错题记录会一起没）。"""
-    q = await db.scalar(
-        select(Question).where(Question.id == question_id, Question.user_id == user_id)
-    )
+    q = await question_repo.get_by_id(db, user_id, question_id)
     if q is None:
         raise QuestionNotFound("题目不存在")
-    await db.delete(q)
+    await question_repo.delete(db, q)
     await db.commit()
 
 
@@ -408,17 +473,13 @@ async def delete_mistake(db: AsyncSession, user_id: int, mistake_id: int) -> Non
 
     如果只删题目，题目也会从题库消失 —— 用户想"这道题我会了、别烦我"时应该走这里。
     """
-    m = await db.scalar(
-        select(Mistake).where(Mistake.id == mistake_id, Mistake.user_id == user_id)
-    )
+    m = await mistake_repo.get_by_id(db, user_id, mistake_id)
     if m is None:
         raise MistakeNotFound("错题记录不存在")
-    await db.delete(m)
+    await mistake_repo.delete(db, m)
     await db.commit()
 
 
-async def get_question(db: AsyncSession, user_id: int, question_id: int) -> Question | None:
+async def get_question(db: AsyncSession, user_id: int, question_id: int):
     """取一道题（含答案），给"答完卡片的讲解"这条链路用。"""
-    return await db.scalar(
-        select(Question).where(Question.id == question_id, Question.user_id == user_id)
-    )
+    return await question_repo.get_by_id(db, user_id, question_id)

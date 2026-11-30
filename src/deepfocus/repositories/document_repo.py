@@ -59,6 +59,24 @@ async def upsert(
     await db.execute(stmt)
 
 
+async def ids_by_source_names(
+    db: AsyncSession, user_id: int, space_id: int, names: set[str] | list[str]
+) -> dict[str, int]:
+    """source_name → 文档 id（出题落 `source_doc_id` 用）。"""
+    if not names:
+        return {}
+    rows = (
+        await db.execute(
+            select(Document.id, Document.source_name).where(
+                Document.user_id == user_id,
+                Document.space_id == space_id,
+                Document.source_name.in_(names),
+            )
+        )
+    ).all()
+    return {name: did for did, name in rows}
+
+
 async def get_by_source(
     db: AsyncSession, user_id: int, space_id: int, source_name: str
 ) -> Document | None:
