@@ -95,7 +95,7 @@
 | `duration_minutes` | int | ✅ | 1~1440 |
 | `mood` | string | ❌ | `great` / `good` / `normal` / `tired`；**前端暂无输入入口，不传则存 `null`**（不代填 `normal`） |
 | `note` | string | ❌ | ≤200 字；同上，不传存 `null` |
-| `space_id` | int | ❌ | **v3.25 补充**：这条打卡属于哪个空间。不传 = 落进默认空间「未分类」（没有就自动建） |
+| `space_id` | int | ❌ | **v3.25 补充**：这条打卡属于哪个空间。不传 = 落进默认空间「默认空间」（旧库可能还叫「未分类」，服务端兼容） |
 
 ⭐ **`subject` 只是文本快照**：打卡写入**不校验**该科目是否在 `df_subject` 里，也不会自动建科目。这样改科目名不会改写历史打卡（统计口径不会被追溯修改），代价是"科目名打错"只会在数据里留下一行别的名字 —— 所以前端应让用户从科目列表里选，而不是自由输入。
 
@@ -948,7 +948,7 @@ data: {"type":"end"}
 "资料跨空间共享"不再是事实，别再按那个前提设计前端。
 
 ⭐ **同一个路径已经以另一个形状回来了**：`POST /spaces/{space_id}/documents` 现在是 **multipart 上传**（字段 `file`），见 §4.17 ——
-**接这个接口，不要接本节那个 JSON 形状**。用户级的 `POST /documents`（§4.11）仍然保留，落进默认空间「未分类」。
+**接这个接口，不要接本节那个 JSON 形状**。用户级的 `POST /documents`（§4.11）仍然保留，落进默认空间「默认空间」。
 
 ### 4.10 GET /documents
 
@@ -1278,6 +1278,45 @@ data: {"type":"end"}
 ⚠️ **没有独立的 admin 权限体系**：`user_id` 来自 token，**每个人只能看到自己的指标**。真上多租户要先加权限校验，否则谁都能看别人的调用量。
 ⚠️ 这个接口**不因为数据难看而报错**（阈值只是给 `health` 加结论），只有真连不上库才会 5xx —— 否则"出问题时连指标都看不到"。
 
+#### 4.18.1 工具调用指标（`GET /admin/metrics/tools`，v3.37 补）
+
+> 把 `df_trace` 里的工具日志（`kind='tool'`）聚合成一屏：调了多少次、失败多少、P95 多慢、哪个工具最慢。
+> **只读**、不写库、不调模型。和检索指标分开算 —— 检索是"每轮固定一次"，工具是"模型自己决定几次"，混在一起算比率没有意义。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `hours` | int | ❌ | 统计窗口（小时），默认 `24`，范围 `1~720`；越界 422 |
+
+**响应 `200 application/json`**
+
+```json
+{
+  "window_hours": 168,
+  "total_calls": 137,
+  "latency_ms": {"p50": 120.0, "p95": 640.0, "p99": 980.0, "max": 1620},
+  "status": {"ok": 128, "empty": 4, "degraded": 3, "denied": 2},
+  "rates": {"degraded": 0.0219, "denied": 0.0146},
+  "result_chars": {"avg": 1200.0, "max": 4800},
+  "by_tool": [
+    {"tool": "search_notes", "total": 80, "ok": 76, "empty": 3, "degraded": 1,
+     "denied": 0, "p50": 300.0, "p95": 900.0, "avg_result_chars": 3400.0}
+  ],
+  "health": []
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `status` | 四态：`ok` / `empty` / `degraded`（工具报错）/ `denied`（**用户取消，不是故障**） |
+| `rates.degraded` | 真失败占比，>5% 进 `health` |
+| `rates.denied` | 用户在确认卡上取消/拒绝的占比；**不判成故障** |
+| `result_chars.avg` | 工具平均返回字数；>5000 会提示"接近上下文预算" |
+| `by_tool` | 按工具名分组（最多 20 个），含 P50/P95 与平均返回字数 |
+| `health` | 人话结论，**空数组 = 正常**；P95 很小时不报"长尾倍率"（避免 39077 倍这种荒谬判词） |
+
+⚠️ `N/A ≠ 0`：窗口内没有调用时，`latency_ms` 的分位数是 `null`，不是 `0`。
+⚠️ 和 §4.18 一样：只按 token 里的 `user_id` 过滤，**每个人只能看到自己的工具调用**。
+
 ---
 
 ## 5. 数据模型
@@ -1288,7 +1327,7 @@ data: {"type":"end"}
 |---|---|---|
 | `id` | bigserial PK | |
 | `user_id` | bigint | 索引 `(user_id, date)`、`(user_id, space_id)` |
-| `space_id` | bigint | **v3.25 补充**：所属空间（记忆边界）。无外键；不传时落默认空间「未分类」 |
+| `space_id` | bigint | **v3.25 补充**：所属空间（记忆边界）。无外键；不传时落默认空间「默认空间」（旧库名「未分类」兼容） |
 | `date` | date | 打卡日期 |
 | `subject` | varchar(50) | **科目名**（对齐 `df_subject.name`，但**不是外键**：存文本快照，见 §4.15） |
 | `duration_minutes` | int | 1~1440 |
@@ -1740,3 +1779,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.34 | 2026-11-28 | **聊天里出题**：新增工具 `create_questions(count, topic)`（工具 14→15）+ SSE `quiz` 事件；`delta` 收紧为**只推 `write_answer` 节点的正文**（此前结构化决策时模型吐的工具参数 JSON 会被当成正文，已修） |
 | v3.35 | 2026-11-28 | **答题讲解**：新增 `POST /conversations/{id}/quiz-followup`（SSE，不产生用户消息）；`quiz_feedback` 作为系统上下文注入、讲解轮跳过决策层直接写作；`delta` 增加开头 `thinking` 清洗 |
 | v3.36 | 2026-11-30 | **计划 CRUD 修正 + 编辑入口**：`PlanCreate` 补 `space_id`（归属校验，非法空间 404）、`PlanOut`/`PlanCurrentOut` 补 `space_id`；`POST /plans` 契约字段明确为 `start_date`（不必周一，1~31 天）——此前前端误发 `week_start` 导致手动新建 422；PATCH 的 `days` 补日期升序/不重复/31 天范围校验（422），改条目后按 `subject` 重推科目归属 |
+| v3.37 | 2026-11-30 | **运维补工具维度**：新增 `GET /admin/metrics/tools`（`df_trace kind='tool'`：四态分布、P50/P95、按工具分组、平均返回字数）；`denied` 是用户取消，不判成故障；前端运维页加"工具调用"面板 |

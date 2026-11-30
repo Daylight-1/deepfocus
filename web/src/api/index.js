@@ -149,6 +149,8 @@ export const memoryApi = {
  */
 export const adminApi = {
   metrics: (hours = 24) => request(`/admin/metrics?hours=${hours}`),
+  /* 工具调用维度（2026-11-30）：和检索分开算，denied 是用户取消不是失败 */
+  tools: (hours = 24) => request(`/admin/metrics/tools?hours=${hours}`),
 };
 
 /* 空间内的科目：打卡、计划、统计都按它聚合 */

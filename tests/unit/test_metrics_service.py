@@ -5,7 +5,8 @@
 2. **判词要带数字，且区分故障与非故障** —— 零召回高不是故障，是知识库缺内容
 """
 
-from deepfocus.services.metrics_service import _judge, _r
+from deepfocus.services import metrics_service
+from deepfocus.services.metrics_service import _judge, _judge_tools, _r, tool_metrics
 
 
 def base_metrics(**over) -> dict:
@@ -70,3 +71,73 @@ def test_long_tail_flagged_when_max_far_exceeds_p95():
 def test_no_long_tail_note_when_max_close_to_p95():
     notes = _judge(base_metrics(latency_ms={"p50": 300.0, "p95": 500.0, "p99": 600.0, "max": 700}))
     assert not any("长尾" in n for n in notes), notes
+
+
+# ---------------------------------------------------------------- 工具调用（2026-11-30）
+
+def tool_base(**over) -> dict:
+    m = {
+        "window_hours": 24,
+        "total_calls": 40,
+        "latency_ms": {"p50": 120.0, "p95": 400.0, "p99": 700.0, "max": 900},
+        "status": {"ok": 37, "empty": 0, "degraded": 2, "denied": 1},
+        "rates": {"degraded": 0.05, "denied": 0.025},
+        "result_chars": {"avg": 1200.0, "max": 4000},
+        "by_tool": [],
+    }
+    m.update(over)
+    return m
+
+
+def test_no_tool_calls_returns_single_note():
+    notes = _judge_tools(tool_base(total_calls=0))
+    assert len(notes) == 1
+    assert "没有工具调用" in notes[0]
+
+
+def test_healthy_tools_produce_no_notes():
+    assert _judge_tools(tool_base()) == []
+
+
+def test_tool_degraded_rate_flagged_with_numbers():
+    notes = _judge_tools(tool_base(total_calls=10, rates={"degraded": 0.2, "denied": 0.0}, status={"ok": 8, "empty": 0, "degraded": 2, "denied": 0}))
+    assert any("失败率" in n and "2/10" in n for n in notes), notes
+
+
+def test_tool_slow_p95_flagged():
+    notes = _judge_tools(tool_base(latency_ms={"p50": 200.0, "p95": 5000.0, "p99": 6000.0, "max": 9000}))
+    assert any("P95" in n and "3s" in n for n in notes), notes
+
+
+def test_tool_large_result_chars_flagged():
+    notes = _judge_tools(tool_base(result_chars={"avg": 6200.0, "max": 8000}))
+    assert any("上下文预算" in n for n in notes), notes
+
+
+def test_tool_tiny_p95_does_not_produce_absurd_tail_note():
+    # 测试数据里 p95=1ms、max=39s，会算出"39077 倍"这种没意义的判词
+    notes = _judge_tools(tool_base(latency_ms={"p50": 1.0, "p95": 1.0, "p99": 2.0, "max": 39077}))
+    assert not any("长尾" in n for n in notes), notes
+
+
+async def test_tool_metrics_keeps_none(monkeypatch):
+    """没数据的分位数必须原样 None，不能变成 0（和检索指标同一条纪律）。"""
+    async def fake_overall(db, user_id, hours):
+        return {"total": 1, "p50": None, "p95": None, "p99": None, "max_latency": None,
+                "ok_count": 1, "empty_count": 0, "degraded_count": 0, "denied_count": 0,
+                "avg_result_chars": None, "max_result_chars": None}
+
+    async def fake_by_name(db, user_id, hours):
+        return [{"tool": "search_notes", "total": 1, "p50": None, "p95": None,
+                 "ok_count": 1, "empty_count": 0, "degraded_count": 0, "denied_count": 0,
+                 "avg_result_chars": None}]
+
+    monkeypatch.setattr(metrics_service.trace_repo, "aggregate_tool_metrics", fake_overall)
+    monkeypatch.setattr(metrics_service.trace_repo, "aggregate_tool_by_name", fake_by_name)
+
+    m = await tool_metrics(None, 1, 24)
+    assert m["total_calls"] == 1
+    assert m["latency_ms"]["p50"] is None
+    assert m["result_chars"]["avg"] is None
+    assert m["by_tool"][0]["tool"] == "search_notes"
+    assert m["by_tool"][0]["p95"] is None

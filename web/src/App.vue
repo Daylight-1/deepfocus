@@ -7,7 +7,7 @@
  *
  * 为什么这样：
  *   - 参考图的层级是"背景渐变 → 悬浮层 → 内容"，所以 rail 与主面板是两张分开的卡片；
- *   - 空间是记忆边界，放在面包屑第一位（"未分类 › 对话"），任何页面都能看到；
+ *   - 空间是记忆边界，放在面包屑第一位（"默认空间 › 对话"），任何页面都能看到；
  *   - 图标 rail 只留图标，省出 200px 给内容。
  */
 import { computed, onMounted, ref } from 'vue';
@@ -162,6 +162,7 @@ onMounted(() => {
     <main class="df-main">
       <header class="df-top">
         <div class="df-crumb">
+          <span class="crumb-lab">空间</span>
           <SpaceBar />
           <span class="sep">›</span>
           <b>{{ currentLabel }}</b>

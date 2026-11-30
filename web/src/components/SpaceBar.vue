@@ -15,6 +15,16 @@ const deleting = ref(false);
 const protectedSpace = ref(null);   // 点了默认空间的删除 → 解释原因
 const current = computed(() => (app.spaces || []).find((s) => s.id === app.openSpaceId) || null);
 
+/* 默认空间：2026-11-30 起叫「默认空间」；旧库可能还叫「未分类」（迁移会改，前端兜底）。 */
+function isDefaultSpace(s) {
+  return !!s && (s.name === '默认空间' || s.name === '未分类');
+}
+
+/* 迁移前旧库还会返回「未分类」：展示成新名字，避免和科目桶再次撞名 */
+function labelOf(s) {
+  return isDefaultSpace(s) ? '默认空间' : (s?.name || '');
+}
+
 async function pick(id) {
   open.value = false;
   if (id === app.openSpaceId) return;
@@ -23,7 +33,7 @@ async function pick(id) {
 
 function askDelete(space) {
   // 默认空间不能删（后端也会拒）：不静默忽略，明确告诉用户原因
-  if (space.name === '未分类') {
+  if (isDefaultSpace(space)) {
     protectedSpace.value = space;
     return;
   }
@@ -40,7 +50,7 @@ async function confirmDelete() {
     const wasCurrent = space.id === app.openSpaceId;
     await loadSpaces();
     if (wasCurrent) {
-      const fallback = (app.spaces || []).find((s) => s.name === '未分类') || app.spaces?.[0];
+      const fallback = (app.spaces || []).find(isDefaultSpace) || app.spaces?.[0];
       if (fallback) await openSpace(fallback.id);
     }
   } finally {
@@ -62,23 +72,23 @@ async function submitCreate(name) {
   <div class="sb">
     <button class="sb-chip" title="切换学习空间（换空间 = 换一套记忆）" @click="open = !open">
       <span class="sb-dot"></span>
-      <b>{{ current ? current.name : '选择空间' }}</b>
+      <b>{{ current ? labelOf(current) : '选择空间' }}</b>
       <Icon name="chevronDown" :size="12" />
     </button>
 
     <div v-if="open" class="sb-pop">
-      <div class="sb-hd">切换空间 · 每个空间一套独立记忆</div>
+      <div class="sb-hd">切换空间（记忆边界）· 每个空间一套独立记忆</div>
       <div v-for="s in app.spaces" :key="s.id" class="sb-row">
         <button class="sb-item" :class="{ on: s.id === app.openSpaceId }" @click="pick(s.id)">
-          <span class="sb-nm">{{ s.name }}</span>
+          <span class="sb-nm">{{ labelOf(s) }}</span>
           <Icon v-if="s.id === app.openSpaceId" name="check" :size="12" />
         </button>
-        <!-- 默认空间（未分类）也能点，但弹的是"为什么不能删"的说明 -->
+        <!-- 默认空间也能点，但弹的是"为什么不能删"的说明 -->
         <button
           class="sb-del"
-          :class="{ ghost: s.name === '未分类' }"
+          :class="{ ghost: isDefaultSpace(s) }"
           :title="
-            s.name === '未分类'
+            isDefaultSpace(s)
               ? '默认空间：未归类内容都落在这里，系统不允许删除'
               : '删除这个空间（连同它的资料、对话、计划、打卡、记忆）'
           "
@@ -95,7 +105,7 @@ async function submitCreate(name) {
 
     <Modal
       :open="!!protectedSpace"
-      title="「未分类」不能删除"
+      title="「默认空间」不能删除"
       description="它是默认空间：所有没归类的资料、对话、计划、打卡都会落到这里。删掉它会连这些内容一起删，所以系统不允许。"
       confirm-text="知道了"
       cancel-text="关闭"

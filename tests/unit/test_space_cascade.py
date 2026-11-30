@@ -7,6 +7,8 @@
 这里守住"元数据层面必须声明 CASCADE"，迁移漏了/模型漏了都会红。
 """
 
+from types import SimpleNamespace
+
 from deepfocus.models import (
     Conversation,
     Document,
@@ -18,6 +20,11 @@ from deepfocus.models import (
     StudyPlan,
     StudyRecord,
     Subject,
+)
+from deepfocus.services.space_service import (
+    DEFAULT_SPACE_NAME,
+    LEGACY_DEFAULT_SPACE_NAME,
+    _is_default_space,
 )
 
 
@@ -63,3 +70,17 @@ def test_document_chunk_cascades_with_document():
         if fk.column.table is Document.__table__
     }
     assert {"user_id", "space_id", "source_name"} <= cols, f"复合键列不全：{cols}"
+
+
+def test_default_space_name_does_not_collide_with_subject_bucket():
+    """2026-11-30：默认空间从「未分类」改名「默认空间」——不能再和科目虚拟桶撞名。"""
+    assert DEFAULT_SPACE_NAME == "默认空间"
+    assert DEFAULT_SPACE_NAME != "未分类"
+    assert LEGACY_DEFAULT_SPACE_NAME == "未分类"
+
+
+def test_legacy_default_space_is_still_protected():
+    """迁移没跑到/撞名没改成时，旧名「未分类」仍要被当成默认空间保护（不能删）。"""
+    assert _is_default_space(SimpleNamespace(name="默认空间")) is True
+    assert _is_default_space(SimpleNamespace(name="未分类")) is True
+    assert _is_default_space(SimpleNamespace(name="考研")) is False

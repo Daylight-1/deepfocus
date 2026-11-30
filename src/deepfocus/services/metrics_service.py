@@ -56,6 +56,94 @@ async def rag_metrics(db, user_id: int, hours: int = 24) -> dict:
     return metrics
 
 
+async def tool_metrics(db, user_id: int, hours: int = 24) -> dict:
+    """Agent 工具调用的运维指标（2026-11-30）。
+
+    和检索指标分开一个接口：工具是"模型决定调几次"的随机维度，
+    和检索的"每轮固定一次"不可混在一起算比率。
+    """
+    raw = await trace_repo.aggregate_tool_metrics(db, user_id, hours)
+    total = raw.get("total") or 0
+
+    def rate(n) -> float:
+        return round((n or 0) / total, 4) if total else 0.0
+
+    by_tool = []
+    for row in await trace_repo.aggregate_tool_by_name(db, user_id, hours):
+        by_tool.append({
+            "tool": row.get("tool") or "unknown",
+            "total": row.get("total") or 0,
+            "ok": row.get("ok_count") or 0,
+            "empty": row.get("empty_count") or 0,
+            "degraded": row.get("degraded_count") or 0,
+            "denied": row.get("denied_count") or 0,
+            "p50": _r(row.get("p50")),
+            "p95": _r(row.get("p95")),
+            "avg_result_chars": _r(row.get("avg_result_chars"), 0),
+        })
+
+    metrics = {
+        "window_hours": hours,
+        "total_calls": total,
+        "latency_ms": {
+            "p50": _r(raw.get("p50")),
+            "p95": _r(raw.get("p95")),
+            "p99": _r(raw.get("p99")),
+            "max": raw.get("max_latency"),
+        },
+        "status": {
+            "ok": raw.get("ok_count") or 0,
+            "empty": raw.get("empty_count") or 0,
+            "degraded": raw.get("degraded_count") or 0,
+            "denied": raw.get("denied_count") or 0,
+        },
+        "rates": {
+            "degraded": rate(raw.get("degraded_count")),
+            # denied = 用户在确认卡上点了"不要这版"或取消删除，是正常交互，不是故障
+            "denied": rate(raw.get("denied_count")),
+        },
+        "result_chars": {
+            "avg": _r(raw.get("avg_result_chars"), 0),
+            "max": raw.get("max_result_chars"),
+        },
+        "by_tool": by_tool,
+    }
+    metrics["health"] = _judge_tools(metrics)
+    return metrics
+
+
+def _judge_tools(m: dict) -> list[str]:
+    """工具调用的"人话结论"。空列表 = 正常。
+
+    和检索判词分开：denied 是用户取消，绝不能写成"失败"。
+    """
+    notes: list[str] = []
+    total = m["total_calls"]
+
+    if total == 0:
+        return [f"最近 {m['window_hours']} 小时内没有工具调用"]
+
+    p95 = m["latency_ms"]["p95"]
+    if p95 is not None and p95 > 3000:
+        notes.append(f"工具 P95 = {p95:.0f}ms 超过 3s，检查检索 / 数据库连接")
+
+    degraded = m["rates"]["degraded"]
+    if degraded > 0.05:
+        n = m["status"]["degraded"]
+        notes.append(f"工具失败率 {degraded:.1%}（{n}/{total}）超过 5%，检查工具异常")
+
+    avg_chars = m["result_chars"]["avg"]
+    if avg_chars is not None and avg_chars > 5000:
+        notes.append(f"工具平均返回 {avg_chars:.0f} 字，接近上下文预算，考虑瘦身工具结果")
+
+    mx = m["latency_ms"]["max"]
+    # p95 很小时（测试数据/极快工具）不算长尾：否则会得到"39077 倍"这种荒谬判词
+    if p95 and p95 >= 50 and mx and mx > p95 * 5 and mx - p95 >= 500:
+        notes.append(f"工具最大耗时 {mx}ms 是 P95 的 {mx / p95:.1f} 倍，存在长尾")
+
+    return notes
+
+
 def _judge(m: dict) -> list[str]:
     """把指标翻译成人能看懂的结论。空列表 = 一切正常。
 

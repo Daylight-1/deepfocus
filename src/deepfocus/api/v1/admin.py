@@ -26,3 +26,17 @@ async def get_metrics(
     返回分位数、三态分布、失败率、零召回率、上下文统计，以及人话结论（health）。
     """
     return await metrics_service.rag_metrics(db, user_id, hours)
+
+
+@router.get("/metrics/tools")
+async def get_tool_metrics(
+    hours: int = Query(24, ge=1, le=720, description="统计窗口（小时），默认 24，最长 30 天"),
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """Agent 工具调用的运维指标（2026-11-30）。
+
+    返回总调用量、分位数、ok/empty/degraded/denied 分布、按工具分组的明细，
+    以及人话结论（health）。`denied` 是用户取消，不是故障。
+    """
+    return await metrics_service.tool_metrics(db, user_id, hours)

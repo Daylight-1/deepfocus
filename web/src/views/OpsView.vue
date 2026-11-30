@@ -16,6 +16,7 @@ const HOUR_OPTIONS = [
 
 const hours = ref(24);
 const data = ref(null);
+const toolData = ref(null);
 const loading = ref(false);
 const error = ref('');
 
@@ -23,10 +24,16 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    data.value = await adminApi.metrics(hours.value);
+    const [rag, tools] = await Promise.all([
+      adminApi.metrics(hours.value),
+      adminApi.tools(hours.value),
+    ]);
+    data.value = rag;
+    toolData.value = tools;
   } catch (e) {
     error.value = e instanceof ApiError ? `${e.code}：${e.message}` : String(e);
     data.value = null;
+    toolData.value = null;
   } finally {
     loading.value = false;
   }
@@ -86,7 +93,7 @@ const latencyRows = computed(() => {
     <header class="product-header">
       <div>
         <h1 class="product-title">运维监控</h1>
-        <p class="product-subtitle">检索层快不快、稳不稳、知识库够不够 —— 数据来自 df_trace。</p>
+        <p class="product-subtitle">检索层和工具调用快不快、稳不稳、知识库够不够 —— 数据来自 df_trace。</p>
       </div>
       <div class="ops-range">
         <button
@@ -183,6 +190,49 @@ const latencyRows = computed(() => {
           <p v-else class="ops-ok">一切正常，没有需要处理的项。</p>
         </section>
       </template>
+
+      <!-- 工具调用（2026-11-30）：和检索分开算；denied 是用户取消，不是失败 -->
+      <section v-if="toolData" class="product-panel tool-panel">
+        <div class="panel-head">
+          <h2>工具调用</h2>
+          <span>df_trace kind='tool' · 模型自己决定调几次</span>
+        </div>
+
+        <template v-if="toolData.total_calls === 0">
+          <p class="ops-ok">最近 {{ toolData.window_hours }} 小时没有工具调用。</p>
+        </template>
+
+        <template v-else>
+          <div class="tool-stats">
+            <span><b>{{ toolData.total_calls }}</b> 次调用</span>
+            <span><b>{{ ms(toolData.latency_ms.p95) }}</b> P95</span>
+            <span><b>{{ pct(toolData.rates.degraded) }}</b> 失败</span>
+            <span><b>{{ pct(toolData.rates.denied) }}</b> 用户取消</span>
+            <span><b>{{ num(toolData.result_chars.avg, 0) }}</b> 平均返回字数</span>
+          </div>
+
+          <div class="tool-table">
+            <div class="tt-row tt-hd">
+              <span>工具</span><span>次数</span><span>成功</span><span>失败</span>
+              <span>取消</span><span>P95</span><span>平均返回</span>
+            </div>
+            <div v-for="t in toolData.by_tool" :key="t.tool" class="tt-row">
+              <span class="tt-name">{{ t.tool }}</span>
+              <span>{{ t.total }}</span>
+              <span>{{ pct(t.total ? t.ok / t.total : 0) }}</span>
+              <span :class="{ 'tt-bad': t.degraded }">{{ t.degraded }}</span>
+              <span>{{ t.denied }}</span>
+              <span>{{ ms(t.p95) }}</span>
+              <span>{{ num(t.avg_result_chars, 0) }}</span>
+            </div>
+          </div>
+
+          <ul v-if="toolData.health && toolData.health.length" class="ops-notes tool-notes">
+            <li v-for="(n, i) in toolData.health" :key="i">{{ n }}</li>
+          </ul>
+          <p v-else class="ops-ok">工具调用正常，没有需要处理的项。</p>
+        </template>
+      </section>
     </template>
   </div>
 </template>
@@ -230,6 +280,24 @@ html[data-scene="dark"] .bar-track { background: rgba(255, 255, 255, 0.08); }
 
 .ops-notes { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); line-height: 1.9; }
 .ops-ok { font-size: 12.5px; color: var(--ink-3); }
+
+/* 工具调用（2026-11-30） */
+.tool-panel { margin-top: 14px; }
+.tool-stats { display: flex; flex-wrap: wrap; gap: 18px; padding: 2px 0 10px; font-size: 12px; color: var(--ink-3); }
+.tool-stats b { color: var(--ink); font-size: 15px; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.tool-table { overflow-x: auto; }
+.tt-row {
+  display: grid;
+  grid-template-columns: 1.6fr .55fr .65fr .55fr .55fr .75fr .9fr;
+  gap: 8px; min-width: 620px; align-items: center;
+  padding: 7px 0; border-bottom: 1px solid var(--glass-line);
+  font-size: 12px;
+}
+.tt-hd { color: var(--ink-3); font-size: 10.5px; letter-spacing: .04em; }
+.tt-row span:nth-child(n+2) { text-align: right; font-variant-numeric: tabular-nums; }
+.tt-name { font-weight: 550; color: var(--ink); }
+.tt-bad { color: var(--danger); }
+.tool-notes { margin-top: 10px; }
 
 @media (max-width: 900px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
