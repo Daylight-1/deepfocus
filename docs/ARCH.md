@@ -141,6 +141,8 @@ E:\DeepFocus\
 │   │   │   └── quiz\
 │   │   │       ├── state.py          QuizGenState / QuizContext
 │   │   │       ├── graph.py          START → plan → Send → generate_type → validate → END
+│   │   │       ├── judge.py          简答/计算 rubric 阅卷（agent 层，不碰 DB）
+│   │   │       ├── sympy_check.py    计算题最终答案的符号/数值等价校验
 │   │   │       └── nodes\            plan / generate_type / validate
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
@@ -828,8 +830,9 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### 11.4 Agent 阶段现状与缺口（2026-11-27 更新）
 
-> 📌 **图**：`docs/agent-graph.png`（2026-11-28 重绘；拓扑由 `scripts/draw_agent_graph.py` 从
-> `build_graph().get_graph()` 读取，不手抄边）。可编辑版本：`docs/agent-graph.mmd`（mermaid）。
+> 📌 **图**：`docs/agent-graph.png`（2026-11-30 重绘，含题库子图；主图由脚本按
+> `build_graph().get_graph()` 的拓扑维护，子图按 `agent/subgraphs/quiz/graph.py` 单独绘制，
+> 不硬造"子图是聊天节点"的假边）。可编辑版本：`docs/agent-graph.mmd`（mermaid）。
 >
 > ```
 >                      START
@@ -843,9 +846,15 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 >                  write_answer                             fallback
 >                        ▼                                     ▼
 >                       END                                   END
+>
+> 题库子图（独立编译，不是主图节点）：
+>   create_questions 工具 / HTTP → question_service
+>       → START → plan →(Send 按题型)→ generate_type → validate → END
 > ```
 >
 > 现在是 **6 个节点 / 10 条边 / 2 条静态边**（`START→dispatch`、`tools→after_tools`，其余全 `Command`）。
+> 题库子图单独编译，由 `question_service.generate_questions` 调用；它不在主图节点里，
+> 但图底部单独画出来（`plan → generate_type → validate`），避免以后误以为题库是"聊天图里的一个节点"。
 >
 > **路由表**（谁在什么条件下把控制权交给谁）：
 >

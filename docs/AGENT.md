@@ -569,7 +569,8 @@ await runtime.graph.ainvoke(state, config, context=ctx)
 
 ### 5.1 形状：一张图、6 个节点、只有 2 条静态边
 
-> 📌 **想直接看图**：`docs/agent-graph.png`（由 `build_graph().get_graph()` 导出后渲染，不是手画）。
+> 📌 **想直接看图**：`docs/agent-graph.png`（主图 + 底部题库子图；子图是独立编译的，
+> 不是聊天图节点，图里单独画出来避免误解）。
 >
 > ⚠️ **2026-11-27 变更**：`plan_model` 与 `approval` 两个死节点已删除 —— 前者因 `state.mode` 恒为 `"chat"`
 > 从未执行，后者因确认落在工具层而没有任何入边。现在图 = **5 节点 / 8 条边 / 2 条静态边**，

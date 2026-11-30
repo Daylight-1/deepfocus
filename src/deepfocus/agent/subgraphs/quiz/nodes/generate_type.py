@@ -5,6 +5,7 @@ from langgraph.runtime import Runtime
 
 from deepfocus.agent import llm as llm_module
 from deepfocus.agent.prompts import (
+    QUIZ_CALC_SYSTEM,
     QUIZ_FILL_SYSTEM,
     QUIZ_MULTIPLE_SYSTEM,
     QUIZ_SHORT_SYSTEM,
@@ -16,6 +17,7 @@ from deepfocus.agent.subgraphs.quiz.options import clean_options
 from deepfocus.agent.subgraphs.quiz.state import QuizContext
 from deepfocus.agent.subgraphs.quiz.tags import normalize_tags
 from deepfocus.schemas.quiz_generation import (
+    CalcDraft,
     FillDraft,
     MultipleDraft,
     QuizDraft,
@@ -31,6 +33,7 @@ GENERATORS = {
     "true_false": (QUIZ_TRUE_FALSE_SYSTEM, QUIZ_USER, TrueFalseDraft),
     "fill": (QUIZ_FILL_SYSTEM, QUIZ_USER, FillDraft),
     "short": (QUIZ_SHORT_SYSTEM, QUIZ_USER, ShortDraft),
+    "calc": (QUIZ_CALC_SYSTEM, QUIZ_USER, CalcDraft),
 }
 
 EXCERPT_PER_MATERIAL = 700
@@ -96,6 +99,21 @@ def _to_drafts(qtype: str, items: list) -> list[dict]:
                     "reference": item.reference_answer.strip(),
                     "rubric": rubric,
                     "max_score": sum(p["score"] for p in rubric),
+                },
+                "answer_index": None,
+            })
+        elif qtype == "calc":
+            rubric = [
+                {"point": p.point.strip(), "score": int(p.score)}
+                for p in item.rubric
+            ]
+            base.update({
+                "options": [],
+                "answer": {
+                    "reference": item.reference_answer.strip(),
+                    "rubric": rubric,
+                    "max_score": sum(p["score"] for p in rubric),
+                    "final_answer": item.final_answer.strip(),
                 },
                 "answer_index": None,
             })

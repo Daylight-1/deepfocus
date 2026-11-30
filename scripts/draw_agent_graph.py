@@ -1,6 +1,8 @@
 """用 Pillow 画 Agent 图（本地没有 graphviz / mermaid 渲染器时用它）。
 
-拓扑直接从 `build_graph().get_graph()` 读，不在脚本里硬编码边 —— 避免图与代码漂移。
+主图节点/边按 `build_graph().get_graph()` 的拓扑维护；底部单独画**题库子图**
+（`agent/subgraphs/quiz/graph.py`）—— 子图是独立编译的，不是聊天图节点，
+但图上必须能看到它的 plan → generate_type → validate。
 """
 
 from pathlib import Path
@@ -11,7 +13,7 @@ OUT = Path(r"E:\DeepFocus\docs\agent-graph.png")
 FONT = r"C:\Windows\Fonts\msyh.ttc"
 FONT_BD = r"C:\Windows\Fonts\msyhbd.ttc"
 
-W, H = 1500, 980
+W, H = 1500, 1250
 BG = "#fbfaff"
 NODE_FILL = "#f2f0ff"
 NODE_LINE = "#7c6cf0"
@@ -141,9 +143,9 @@ def main() -> None:
             lw = d.textlength(line, font=f_desc)
             d.text((x - lw / 2, y - h // 2 + 42 + i * 19), line, font=f_desc, fill=MUTED)
 
-    # 图例
-    legend_y = H - 96
-    d.rounded_rectangle([60, legend_y - 12, W - 60, H - 26], radius=14, fill=ACCENT)
+    # 图例（主图区域）
+    legend_y = 870
+    d.rounded_rectangle([60, legend_y - 12, W - 60, legend_y + 58], radius=14, fill=ACCENT)
     d.text((84, legend_y), "实线 = 静态边（add_edge）", font=f_note, fill=TEXT)
     d.text((380, legend_y), "虚线/曲线 = Command 动态路由", font=f_note, fill=TEXT)
     d.text(
@@ -152,6 +154,46 @@ def main() -> None:
         font=f_note,
         fill=MUTED,
     )
+
+    # ===== 题库子图（独立编译，不注册进 chat graph）=====
+    panel = [60, 950, W - 60, H - 30]
+    d.rounded_rectangle(panel, radius=18, fill="#f3f7ff", outline="#2563eb", width=2)
+    d.text((84, 966), "题库子图（独立编译，不注册进 chat graph）", font=f_node, fill=TEXT)
+    d.text(
+        (84, 998),
+        "调用链：create_questions 工具 / HTTP → question_service → quiz_graph；"
+        "Send 按题型扇出，图里不碰 DB",
+        font=f_desc,
+        fill=MUTED,
+    )
+
+    def sub_node(x, y, w, h, title, desc):
+        d.rounded_rectangle(
+            [x - w // 2, y - h // 2, x + w // 2, y + h // 2],
+            radius=12, fill="#e8f0ff", outline="#2563eb", width=2,
+        )
+        tw_ = d.textlength(title, font=f_node)
+        d.text((x - tw_ / 2, y - 14), title, font=f_node, fill=TEXT)
+        if desc:
+            dw_ = d.textlength(desc, font=f_desc)
+            d.text((x - dw_ / 2, y + 12), desc, font=f_desc, fill=MUTED)
+
+    # START / plan / generate_type / validate / END
+    d.rounded_rectangle([90, 1105, 160, 1145], radius=10, fill="#e8f0ff", outline="#2563eb", width=2)
+    d.text((104, 1112), "START", font=f_desc, fill=TEXT)
+    sub_node(300, 1125, 200, 70, "plan", "拆题型 / 发 Send")
+    sub_node(670, 1125, 280, 70, "generate_type", "按 type 出题（一次一批）")
+    sub_node(1060, 1125, 220, 70, "validate", "4 选项 / rubric / 去重")
+    d.rounded_rectangle([1270, 1105, 1340, 1145], radius=10, fill="#e8f0ff", outline="#2563eb", width=2)
+    d.text((1284, 1112), "END", font=f_desc, fill=TEXT)
+
+    # 子图边
+    arrow(d, [(160, 1125), (200, 1125)], color="#2563eb")
+    arrow(d, [(400, 1125), (530, 1125)], color="#2563eb")
+    d.text((428, 1092), "Send（按题型）", font=f_edge, fill="#2563eb")
+    arrow(d, [(810, 1125), (950, 1125)], color="#2563eb")
+    d.text((848, 1092), "drafts", font=f_edge, fill="#2563eb")
+    arrow(d, [(1170, 1125), (1270, 1125)], color="#2563eb")
 
     img.save(OUT)
     print("saved", OUT, OUT.stat().st_size // 1024, "KB")

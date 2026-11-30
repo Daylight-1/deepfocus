@@ -19,7 +19,7 @@ from fractions import Fraction
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepfocus.agent.subgraphs.quiz import QuizContext, quiz_graph
-from deepfocus.agent.subgraphs.quiz.judge import judge_short
+from deepfocus.agent.subgraphs.quiz.judge import judge_calc, judge_short
 from deepfocus.core.exceptions import (
     InsufficientMaterial,
     MistakeNotFound,
@@ -220,8 +220,8 @@ def judge_answer(
 ) -> dict:
     """纯判分（不写库）：答题接口和"答完讲评"共用同一套口径。"""
     qtype = q.question_type or "single"
-    if qtype == "short":
-        raise ToolArgsInvalid("简答题需要 rubric 异步判分，不能走同步 judge_answer")
+    if qtype in ("short", "calc"):
+        raise ToolArgsInvalid(f"{qtype} 需要 rubric 异步判分，不能走同步 judge_answer")
     if qtype == "single":
         if choice is None:
             raise ToolArgsInvalid("单选题需要 choice")
@@ -309,6 +309,52 @@ async def judge_short_question(q, text: str, llm=None) -> dict:
     }
 
 
+async def judge_calc_question(q, work: str, final: str, llm=None) -> dict:
+    """计算题：SymPy 判最终答案 + rubric 模型判过程。"""
+    answer = q.answer or {}
+    rubric = answer.get("rubric") or []
+    max_score = int(answer.get("max_score") or sum(int(p.get("score") or 0) for p in rubric))
+    if not rubric or max_score <= 0:
+        raise ToolArgsInvalid("这道计算题缺少 rubric，无法判分")
+    if not (work or "").strip() or not (final or "").strip():
+        raise ToolArgsInvalid("计算题需要解题过程和最终答案")
+
+    try:
+        verdict, final_ok = await judge_calc(
+            {
+                "stem": q.stem,
+                "reference": answer.get("reference") or "",
+                "rubric": rubric,
+                "max_score": max_score,
+                "final_answer": answer.get("final_answer") or "",
+            },
+            work.strip(),
+            final.strip(),
+            llm=llm,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ToolArgsInvalid("计算题判分失败，请重试") from exc
+
+    score = max(0, min(int(verdict.score), max_score))
+    ratio = score / max_score
+    return {
+        "correct": (final_ok is not False) and ratio >= SHORT_PASS_RATIO,
+        "score": score,
+        "max_score": max_score,
+        "feedback": verdict.feedback or "",
+        "points": [p.model_dump() for p in verdict.points],
+        "final_ok": final_ok,
+        "answer_index": None,
+        "wrong_answer": json.dumps(
+            {"work": work.strip(), "final": final.strip(),
+             "score": score, "max_score": max_score},
+            ensure_ascii=False,
+        ),
+        "question_type": "calc",
+        "answer": answer,
+    }
+
+
 async def answer_question(
     db: AsyncSession,
     user_id: int,
@@ -319,21 +365,27 @@ async def answer_question(
     value: bool | None = None,
     text: str | None = None,
     blanks: list[str] | None = None,
+    final: str | None = None,
     llm=None,
 ) -> dict:
-    """判分：单选 choice / 多选 choices（全对才算对）/ 判断 value / 填空 blanks / 简答 text。
+    """判分：单选 choice / 多选 choices（全对才算对）/ 判断 value / 填空 blanks / 简答 text / 计算 text+final。
 
     答错 → 进错题本（掌握度归 0）；答对且之前错过 → 掌握度 +1（封顶 3）。
-    多选/填空**全对才算对**；简答按 rubric 得分率 ≥80% 算对。
+    多选/填空**全对才算对**；简答/计算按 rubric 得分率 ≥80% 算对（计算还要求最终答案等价）。
     """
     q = await question_repo.get_by_id(db, user_id, question_id)
     if q is None:
         raise QuestionNotFound("题目不存在")
 
-    if (q.question_type or "single") == "short":
+    qtype = q.question_type or "single"
+    if qtype == "short":
         if not text:
             raise ToolArgsInvalid("简答题需要 text")
         verdict = await judge_short_question(q, text, llm=llm)
+    elif qtype == "calc":
+        if not text or not final:
+            raise ToolArgsInvalid("计算题需要 text（过程）和 final（最终答案）")
+        verdict = await judge_calc_question(q, text, final, llm=llm)
     else:
         verdict = judge_answer(
             q, choice=choice, choices=choices, value=value, text=text, blanks=blanks
@@ -362,7 +414,7 @@ async def answer_question(
         k: v
         for k, v in {
             "choice": choice, "choices": choices, "value": value,
-            "text": text, "blanks": blanks,
+            "text": text, "blanks": blanks, "final": final,
         }.items()
         if v is not None
     }
@@ -378,6 +430,7 @@ async def answer_question(
         max_score=verdict.get("max_score"),
         feedback=verdict.get("feedback") or "",
         points=verdict.get("points") or [],
+        final_ok=verdict.get("final_ok"),
     )
     await db.commit()
 
@@ -394,6 +447,7 @@ async def answer_question(
         "max_score": verdict.get("max_score"),
         "feedback": verdict.get("feedback") or "",
         "points": verdict.get("points") or [],
+        "final_ok": verdict.get("final_ok"),
         "mastery": int(m.mastery) if m else (0 if not correct else None),
         "wrong_count": int(m.wrong_count) if m else 0,
         "next_review_at": m.next_review_at.isoformat() if m and m.next_review_at else None,

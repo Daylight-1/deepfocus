@@ -27,7 +27,7 @@ def validate(state: QuizGenState) -> dict:
         if not stem:
             errors.append(f"第 {i + 1} 题：题干为空")
             continue
-        stem_limit = 600 if qtype == "short" else 400
+        stem_limit = 600 if qtype in ("short", "calc") else 400
         if len(stem) > stem_limit:
             errors.append(f"第 {i + 1} 题：题干超过 {stem_limit} 字")
             continue
@@ -115,6 +115,28 @@ def validate(state: QuizGenState) -> dict:
                 continue
             questions.append({**base, "options": [], "answer": {
                 "reference": reference, "rubric": rubric, "max_score": total,
+            }, "answer_index": None})
+        elif qtype == "calc":
+            ans = d.get("answer") or {}
+            reference = (ans.get("reference") or "").strip()
+            final_answer = (ans.get("final_answer") or "").strip()
+            raw = ans.get("rubric") or []
+            rubric = []
+            for p in raw:
+                point = str((p or {}).get("point") or "").strip()
+                score = int((p or {}).get("score") or 0)
+                if point and 1 <= score <= 3:
+                    rubric.append({"point": point, "score": score})
+            total = sum(p["score"] for p in rubric)
+            if not reference or not final_answer:
+                errors.append(f"第 {i + 1} 题：计算题缺参考答案/最终答案")
+                continue
+            if not 1 <= len(rubric) <= 4 or total > 10:
+                errors.append(f"第 {i + 1} 题：计算题 rubric 不合法（1~4 点、总分≤10）")
+                continue
+            questions.append({**base, "options": [], "answer": {
+                "reference": reference, "rubric": rubric, "max_score": total,
+                "final_answer": final_answer,
             }, "answer_index": None})
         else:
             errors.append(f"第 {i + 1} 题：暂不支持的题型 {qtype}")

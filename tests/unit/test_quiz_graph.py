@@ -6,11 +6,14 @@ import pytest
 from pydantic import ValidationError
 
 from deepfocus.agent.subgraphs.quiz import QuizContext, quiz_graph
-from deepfocus.agent.subgraphs.quiz.judge import judge_short
+from deepfocus.agent.subgraphs.quiz.judge import judge_calc, judge_short
 from deepfocus.agent.subgraphs.quiz.nodes.validate import validate
 from deepfocus.agent.subgraphs.quiz.options import clean_options
+from deepfocus.agent.subgraphs.quiz.sympy_check import check_equivalent
 from deepfocus.agent.nodes.chat_model import _quiz_outline
 from deepfocus.schemas.quiz_generation import (
+    CalcDraft,
+    CalcItem,
     FillDraft,
     FillItem,
     MultipleDraft,
@@ -55,6 +58,14 @@ class FakeModel:
                 return ShortDraft(questions=[ShortItem(
                     stem=f"第 {n} 道简答：说明原因",
                     reference_answer="参考", rubric=[{"point": "答到要点", "score": 3}],
+                    explanation="测试", source=0, tags=[f"标签{n}"],
+                )])
+            if schema is CalcDraft:
+                return CalcDraft(questions=[CalcItem(
+                    stem=f"第 {n} 道计算：求 x**2 在 2 处的值",
+                    final_answer="4", reference_answer="x=2 代入得 4",
+                    rubric=[{"point": "代入 x=2", "score": 2},
+                            {"point": "结果 4", "score": 2}],
                     explanation="测试", source=0, tags=[f"标签{n}"],
                 )])
             return QuizDraft(
@@ -178,6 +189,26 @@ async def test_short_type_generation():
     assert q["answer_index"] is None
 
 
+async def test_calc_type_generation_and_sympy_check():
+    out = await quiz_graph.ainvoke(
+        _state(["calc"], {"calc": 1}),
+        context=QuizContext(llm=FakeModel()),
+    )
+    assert len(out["questions"]) == 1
+    q = out["questions"][0]
+    assert q["type"] == "calc"
+    assert q["answer"]["final_answer"] == "4"
+    assert q["answer_index"] is None
+
+    assert check_equivalent("4", "4.0") is True
+    assert check_equivalent("x**2", "x*x") is True
+    assert check_equivalent("1/2", "0.5") is True
+    assert check_equivalent("4", "5") is False
+    assert check_equivalent("4", "4 m/s") is None
+    assert check_equivalent("49;9.8;3", "49;9.80;3") is True
+    assert check_equivalent("49;9.8;3", "999") is False
+
+
 def test_short_schema_rejects_bad_rubric():
     with pytest.raises(ValidationError):
         ShortItem(
@@ -209,6 +240,31 @@ async def test_judge_short_returns_structured_verdict():
     assert verdict.points[0].met is True
 
 
+async def test_judge_calc_combines_sympy_and_rubric():
+    class JudgeModel:
+        def with_structured_output(self, schema, **kwargs):
+            async def ainvoke(messages):
+                return RubricVerdict(
+                    score=4, max_score=4,
+                    points=[{"point": "代入", "met": True, "evidence": "x=2"}],
+                    feedback="正确",
+                )
+            return SimpleNamespace(ainvoke=ainvoke)
+
+    verdict, final_ok = await judge_calc(
+        {
+            "stem": "求 x**2 在 2 处的值", "reference": "4",
+            "rubric": [{"point": "代入", "score": 2}, {"point": "结果", "score": 2}],
+            "max_score": 4, "final_answer": "4",
+        },
+        "x=2 代入得 4",
+        "4",
+        llm=JudgeModel(),
+    )
+    assert final_ok is True
+    assert verdict.score == 4
+
+
 def test_quiz_outline_handles_short():
     fb = {"items": [{
         "stem": "说明原因", "options": [], "question_type": "short",
@@ -220,6 +276,19 @@ def test_quiz_outline_handles_short():
     assert "简答题" in text
     assert "得分：1/3" in text
     assert "漏了关键点" in text
+
+
+def test_quiz_outline_handles_calc():
+    fb = {"items": [{
+        "stem": "求值", "options": [], "question_type": "calc",
+        "answer": {"reference": "4", "final_answer": "4"},
+        "user_answer": {"text": "过程", "final": "4"},
+        "correct": True, "score": 4, "max_score": 4,
+        "feedback": "正确", "final_ok": True, "explanation": "解析",
+    }]}
+    text = _quiz_outline(fb)
+    assert "计算题" in text
+    assert "最终答案校验：等价" in text
 
 
 def test_quiz_outline_handles_multiple_and_true_false():

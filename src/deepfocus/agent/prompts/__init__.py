@@ -26,6 +26,9 @@ from deepfocus.agent.prompts.history import (
 )
 from deepfocus.agent.prompts.react import REACT_SYSTEM_PROMPT
 from deepfocus.agent.prompts.quiz import (
+    CALC_JUDGE_SYSTEM,
+    CALC_JUDGE_USER,
+    QUIZ_CALC_SYSTEM,
     QUIZ_EXPLAIN_SYSTEM,
     QUIZ_FILL_SYSTEM,
     QUIZ_MULTIPLE_SYSTEM,
@@ -46,6 +49,9 @@ __all__ = [
     "HISTORY_SUMMARY_USER",
     "NO_RAG_PROMPT",
     "RAG_PROMPT",
+    "CALC_JUDGE_SYSTEM",
+    "CALC_JUDGE_USER",
+    "QUIZ_CALC_SYSTEM",
     "QUIZ_EXPLAIN_SYSTEM",
     "QUIZ_FILL_SYSTEM",
     "QUIZ_MULTIPLE_SYSTEM",

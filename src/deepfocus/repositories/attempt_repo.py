@@ -23,6 +23,7 @@ async def create(
     max_score: int | None = None,
     feedback: str = "",
     points: list | None = None,
+    final_ok: bool | None = None,
 ) -> QuestionAttempt:
     row = QuestionAttempt(
         user_id=user_id,
@@ -35,6 +36,7 @@ async def create(
         max_score=max_score,
         feedback=feedback,
         points=points or [],
+        final_ok=final_ok,
     )
     db.add(row)
     await db.flush()

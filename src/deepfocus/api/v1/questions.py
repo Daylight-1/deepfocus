@@ -49,7 +49,7 @@ async def generate(
 async def list_questions(
     space_id: int | None = Query(None),
     subject_id: int | None = Query(None),
-    question_type: str | None = Query(None, description="题型：single / multiple / true_false / fill / short"),
+    question_type: str | None = Query(None, description="题型：single / multiple / true_false / fill / short / calc"),
     tag: str | None = Query(None, description="按知识点标签筛，如 B+树"),
     limit: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -90,7 +90,7 @@ async def answer(
     return AnswerOut(**await question_service.answer_question(
         db, user_id, question_id,
         choice=payload.choice, choices=payload.choices, value=payload.value,
-        text=payload.text, blanks=payload.blanks, llm=llm,
+        text=payload.text, blanks=payload.blanks, final=payload.final, llm=llm,
     ))
 
 

@@ -177,7 +177,10 @@ class QuestionAttempt(Base):
         Text, default="", server_default="", comment="阅卷反馈（简答）"
     )
     points: Mapped[list] = mapped_column(
-        JSONB, default=list, server_default="[]", comment="逐采分点结果（简答）"
+        JSONB, default=list, server_default="[]", comment="逐采分点结果（简答/计算）"
+    )
+    final_ok: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, comment="计算题最终答案是否与标准答案等价（SymPy）"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), comment="作答时间"

@@ -16,8 +16,8 @@ class GenerateIn(BaseModel):
     count: int = Field(default=5, ge=1, le=10, description="出几道（1~10）")
     topic: str = Field(default="", max_length=60, description="出题范围关键词（可空）")
     # 2026-11-30：多题型；默认仍单选。数量按题型均分。
-    types: list[Literal["single", "multiple", "true_false", "fill", "short"]] = Field(
-        default_factory=lambda: ["single"], max_length=5,
+    types: list[Literal["single", "multiple", "true_false", "fill", "short", "calc"]] = Field(
+        default_factory=lambda: ["single"], max_length=6,
         description="题型列表；默认 [single]",
     )
 
@@ -30,19 +30,29 @@ class AnswerIn(BaseModel):
         default=None, min_length=1, max_length=6, description="多选下标列表"
     )
     value: bool | None = Field(default=None, description="判断题答案")
-    text: str | None = Field(default=None, max_length=4000, description="填空/简答文本")
+    text: str | None = Field(default=None, max_length=4000, description="填空/简答/计算过程文本")
     blanks: list[str] | None = Field(
         default=None, min_length=1, max_length=4, description="填空每个空的答案（多空）"
     )
+    final: str | None = Field(
+        default=None, max_length=500, description="计算题的最终答案（与 text 过程一起提交）"
+    )
 
     @model_validator(mode="after")
-    def _exactly_one(self) -> "AnswerIn":
-        n = sum(
-            x is not None
-            for x in (self.choice, self.choices, self.value, self.text, self.blanks)
-        )
-        if n != 1:
-            raise ValueError("choice / choices / value / text / blanks 必须且只能提供一个")
+    def _answer_shape(self) -> "AnswerIn":
+        primary = [self.choice, self.choices, self.value]
+        if sum(x is not None for x in primary) > 1:
+            raise ValueError("choice / choices / value 只能提供一个")
+        if any(x is not None for x in primary) and (
+            self.text is not None or self.blanks is not None or self.final is not None
+        ):
+            raise ValueError("选择题/判断题不能同时带 text / blanks / final")
+        if self.blanks is not None and (self.text is not None or self.final is not None):
+            raise ValueError("blanks 不能和 text / final 同时出现")
+        if self.final is not None and self.text is None:
+            raise ValueError("计算题 final 必须和 text（解题过程）一起提交")
+        if not any(x is not None for x in primary) and self.text is None and self.blanks is None:
+            raise ValueError("必须提供 choice / choices / value / text / blanks 之一")
         return self
 
 
@@ -76,4 +86,5 @@ class AnswerOut(BaseModel):
     max_score: int | None = None
     feedback: str = ""
     points: list[dict] = Field(default_factory=list)
+    final_ok: bool | None = None
     mastery: int | None = None

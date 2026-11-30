@@ -21,6 +21,7 @@ function st(id) {
   if (!state[id]) {
     state[id] = {
       picked: null, pickedSet: [], pickedValue: null, fillValues: [], shortText: '',
+      calcWork: '', calcFinal: '',
       result: null, loading: false,
     };
   }
@@ -36,6 +37,7 @@ for (const a of props.answers || []) {
   else if (t === 'true_false') s.pickedValue = ua.value;
   else if (t === 'fill') s.fillValues = [...(ua.blanks || (ua.text ? [ua.text] : []))];
   else if (t === 'short') s.shortText = ua.text || '';
+  else if (t === 'calc') { s.calcWork = ua.text || ''; s.calcFinal = ua.final || ''; }
   else s.picked = ua.choice ?? a.choice ?? null;
 
   s.result = {
@@ -81,7 +83,9 @@ function emitIfAllDone() {
               ? { blanks: s.fillValues }
               : t === 'short'
                 ? { text: s.shortText }
-                : { choice: s.picked };
+                : t === 'calc'
+                  ? { text: s.calcWork, final: s.calcFinal }
+                  : { choice: s.picked };
       return {
         question_id: it.id,
         ...payload,
@@ -159,6 +163,17 @@ function submitShort(q) {
   s.shortText = text;
   submit(q, { text });
 }
+
+function submitCalc(q) {
+  const s = st(q.id);
+  if (s.result || s.loading) return;
+  const work = String(s.calcWork || '').trim();
+  const final = String(s.calcFinal || '').trim();
+  if (!work || !final) return;
+  s.calcWork = work;
+  s.calcFinal = final;
+  submit(q, { text: work, final });
+}
 </script>
 
 <template>
@@ -172,8 +187,30 @@ function submitShort(q) {
         <span v-for="t in q.tags" :key="t">{{ t }}</span>
       </div>
 
+      <!-- 计算 -->
+      <div v-if="typeOf(q) === 'calc'" class="qc-opts qc-short">
+        <textarea
+          v-model="st(q.id).calcWork"
+          :disabled="!!st(q.id).result && !st(q.id).result.error"
+          rows="5"
+          placeholder="写关键步骤/公式；高数写推导，物理写单位和方向"
+        ></textarea>
+        <input
+          v-model="st(q.id).calcFinal"
+          class="qc-final"
+          :disabled="!!st(q.id).result && !st(q.id).result.error"
+          placeholder="最终答案（只填数值/表达式，如 2 或 x**2）"
+        />
+        <button
+          v-if="!st(q.id).result"
+          class="btn-primary qc-submit"
+          :disabled="st(q.id).loading || !String(st(q.id).calcWork || '').trim() || !String(st(q.id).calcFinal || '').trim()"
+          @click="submitCalc(q)"
+        >提交答案</button>
+      </div>
+
       <!-- 简答 -->
-      <div v-if="typeOf(q) === 'short'" class="qc-opts qc-short">
+      <div v-else-if="typeOf(q) === 'short'" class="qc-opts qc-short">
         <textarea
           v-model="st(q.id).shortText"
           :disabled="!!st(q.id).result && !st(q.id).result.error"
@@ -270,8 +307,12 @@ function submitShort(q) {
           {{ st(q.id).result.correct ? '答对了' : '答错了' }}
         </b>
         <span v-if="st(q.id).result.explanation">{{ st(q.id).result.explanation }}</span>
-        <div v-if="typeOf(q) === 'short'" class="qc-short-res">
+        <div v-if="typeOf(q) === 'short' || typeOf(q) === 'calc'" class="qc-short-res">
           <b>得分：{{ st(q.id).result.score }} / {{ st(q.id).result.max_score }}</b>
+          <div v-if="typeOf(q) === 'calc'">
+            最终答案：
+            {{ st(q.id).result.final_ok === true ? '等价 ✓' : st(q.id).result.final_ok === false ? '不等价 ✗' : '无法解析（按 rubric 判）' }}
+          </div>
           <div v-if="st(q.id).result.feedback">阅卷反馈：{{ st(q.id).result.feedback }}</div>
           <div v-if="st(q.id).result.answer?.reference">参考答案：{{ st(q.id).result.answer.reference }}</div>
           <ul v-if="st(q.id).result.points?.length">
@@ -341,6 +382,10 @@ function submitShort(q) {
   resize: vertical;
 }
 .qc-short-res { margin-top: 5px; }
+.qc-final {
+  height: 34px; padding: 0 10px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--surface-card-border); background: var(--surface-card); color: var(--text-heading);
+}
 .qc-short-res ul { margin: 4px 0; padding-left: 18px; }
 .qc-short-res li.met { color: #16a34a; }
 .qc-tf .qc-opt { justify-content: center; }

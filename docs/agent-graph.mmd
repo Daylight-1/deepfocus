@@ -1,22 +1,45 @@
 graph TD;
-	__start__([start]):::first
-	dispatch("dispatch<br/><small>入口：校验 context / 清零本轮计数</small>")
-	chat_model("chat_model<br/><small>决策：thought + 动作/收工（结构化）</small>")
-	write_answer("write_answer<br/><small>收工写作 / 讲评正文（真流式）</small>")
-	tools("tools<hr/><small>ToolNode · 15 个工具并发</small>")
-	after_tools("after_tools<br/><small>记账：引用 / 预算 / 推 sources·quiz</small>")
-	fallback("fallback<br/><small>预算用完的兜底话术</small>")
-	__end__([end]):::last
-	__start__ --> dispatch;
-	dispatch -.->|Command| chat_model;
-	chat_model -.->|要调工具| tools;
-	chat_model -.->|收工 / 讲评轮| write_answer;
-	chat_model -.->|直接结束| __end__;
-	tools -->|静态边| after_tools;
-	after_tools -.->|继续查| chat_model;
-	after_tools -.->|超预算| fallback;
-	write_answer -.-> __end__;
-	fallback -.-> __end__;
-	classDef default fill:#f2f0ff,stroke:#7c6cf0,color:#1c1b22,line-height:1.3
-	classDef first fill-opacity:0
-	classDef last fill:#bfb6fc
+
+subgraph chat["聊天主图：6 节点 / 10 条边（2 条静态边，其余走 Command）"]
+    start([START]):::first
+    dispatch["dispatch<br/><small>入口：校验 context / 清零本轮计数</small>"]
+    chat_model["chat_model<br/><small>决策：thought + 动作/收工（结构化）</small>"]
+    tools["tools<hr/><small>ToolNode · 15 个工具并发</small>"]
+    after_tools["after_tools<br/><small>记账：引用 / 预算 / 推 sources·quiz</small>"]
+    write_answer["write_answer<br/><small>收工写作 / 讲评正文（真流式）</small>"]
+    fallback["fallback<br/><small>预算用完的兜底话术</small>"]
+    end_node([END]):::last
+
+    start --> dispatch
+    dispatch -.->|Command| chat_model
+    chat_model -.->|要调工具| tools
+    chat_model -.->|收工 / 讲评轮| write_answer
+    chat_model -.->|直接结束| end_node
+    tools -->|静态边| after_tools
+    after_tools -.->|继续查| chat_model
+    after_tools -.->|超预算| fallback
+    write_answer -.-> end_node
+    fallback -.-> end_node
+end
+
+subgraph quiz["题库子图：独立编译，不注册进 chat graph"]
+    qstart([START]):::first
+    plan["plan<br/><small>拆题型 / 发 Send</small>"]
+    generate_type["generate_type<br/><small>按 type 出题（一次一批）</small>"]
+    validate["validate<br/><small>4 选项 / rubric / 去重</small>"]
+    qend([END]):::last
+
+    qstart --> plan
+    plan -.->|Send（按题型扇出）| generate_type
+    generate_type -->|drafts| validate
+    validate --> qend
+end
+
+%% 子图不是聊天图节点：由 create_questions 工具 / HTTP 经 question_service 调用
+tools -.->|"create_questions 工具 / HTTP → question_service"| plan
+
+classDef default fill:#f2f0ff,stroke:#7c6cf0,color:#1c1b22,line-height:1.3
+classDef first fill-opacity:0
+classDef last fill:#bfb6fc
+classDef quizNode fill:#e8f0ff,stroke:#2563eb,color:#1c1b22
+class plan,generate_type,validate quizNode

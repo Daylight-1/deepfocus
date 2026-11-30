@@ -97,10 +97,13 @@ const GEN_TYPES = [
   { key: 'true_false', label: '判断' },
   { key: 'fill', label: '填空' },
   { key: 'short', label: '简答' },
+  { key: 'calc', label: '计算' },
 ];
 const multiPicked = ref([]);       // 多选当前勾选的「显示下标」
 const fillValues = ref([]);        // 填空每个空的输入
 const shortText = ref('');         // 简答输入
+const calcWork = ref('');          // 计算题过程
+const calcFinal = ref('');         // 计算题最终答案
 
 const subjectId = computed(() =>
   activeSubject.value === 'all' || activeSubject.value === 'none'
@@ -165,6 +168,7 @@ const TYPES = [
   { key: 'true_false', label: '判断' },
   { key: 'fill', label: '填空' },
   { key: 'short', label: '简答' },
+  { key: 'calc', label: '计算' },
 ];
 
 /* ---------- 数据加载 ---------- */
@@ -233,6 +237,8 @@ function pickSubject(key) {
   multiPicked.value = [];
   fillValues.value = [];
   shortText.value = '';
+  calcWork.value = '';
+  calcFinal.value = '';
   loadAll();
 }
 
@@ -301,6 +307,8 @@ function startSession() {
   multiPicked.value = [];
   fillValues.value = [];
   shortText.value = '';
+  calcWork.value = '';
+  calcFinal.value = '';
   tab.value = 'practice';
 }
 
@@ -315,6 +323,9 @@ function isFill(q) {
 }
 function isShort(q) {
   return q?.question_type === 'short';
+}
+function isCalc(q) {
+  return q?.question_type === 'calc';
 }
 
 /* 判分结果里的答案 → 某个「显示下标」是否是正确的 */
@@ -446,6 +457,23 @@ async function submitShort() {
   }
 }
 
+async function submitCalc() {
+  const q = current.value;
+  if (!q || result.value || loading.value) return;
+  const work = calcWork.value.trim();
+  const final = calcFinal.value.trim();
+  if (!work || !final) return;
+  loading.value = true;
+  try {
+    const res = await questionsApi.answer(q.question_id ?? q.id, { text: work, final });
+    await finishAnswer(q, res);
+  } catch (e) {
+    error.value = e.message || '判分失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
 /* 手动结束这一轮（参考 cuojian：一轮要有终点，也可能用户想提前收工） */
 function endSession() {
   const s = session.value;
@@ -456,6 +484,8 @@ function endSession() {
   multiPicked.value = [];
   fillValues.value = [];
   shortText.value = '';
+  calcWork.value = '';
+  calcFinal.value = '';
 }
 
 function next() {
@@ -467,6 +497,8 @@ function next() {
   multiPicked.value = [];
   fillValues.value = [];
   shortText.value = '';
+  calcWork.value = '';
+  calcFinal.value = '';
   if (s.idx >= s.queue.length) {
     s.idx = s.queue.length;
   }
@@ -597,7 +629,26 @@ watch(() => app.openSpaceId, () => {
             <p v-if="current.knowledge_tags?.length" class="qb-src">知识点：{{ current.knowledge_tags.join(' / ') }}</p>
             <h2 class="qb-stem">{{ current.stem }}</h2>
 
-            <div v-if="isShort(current)" class="qb-opts qb-short">
+            <div v-if="isCalc(current)" class="qb-opts qb-short">
+              <textarea
+                v-model="calcWork"
+                :disabled="!!result"
+                rows="5"
+                placeholder="写关键步骤/公式；高数写推导，物理写单位和方向"
+              ></textarea>
+              <label class="qb-fill-row">
+                <span>最终答案</span>
+                <input v-model="calcFinal" :disabled="!!result" placeholder="只填数值/表达式，如 2 或 x**2" />
+              </label>
+              <button
+                v-if="!result"
+                class="btn-primary qb-submit"
+                :disabled="loading || !calcWork.trim() || !calcFinal.trim()"
+                @click="submitCalc"
+              >提交答案</button>
+            </div>
+
+            <div v-else-if="isShort(current)" class="qb-opts qb-short">
               <textarea
                 v-model="shortText"
                 :disabled="!!result"
@@ -690,8 +741,12 @@ watch(() => app.openSpaceId, () => {
 
             <div v-if="result" class="qb-result" :class="{ ok: result.correct }">
               <b>{{ result.correct ? '答对了' : '答错了 · 已加入错题本' }}</b>
-              <div v-if="isShort(current)" class="qb-short-res">
+              <div v-if="isShort(current) || isCalc(current)" class="qb-short-res">
                 <p><b>得分：{{ result.score }} / {{ result.max_score }}</b></p>
+                <p v-if="isCalc(current)">
+                  最终答案：
+                  {{ result.final_ok === true ? '等价 ✓' : result.final_ok === false ? '不等价 ✗' : '无法解析（按 rubric 判）' }}
+                </p>
                 <p v-if="result.feedback">阅卷反馈：{{ result.feedback }}</p>
                 <p v-if="result.answer?.reference">参考答案：{{ result.answer.reference }}</p>
                 <ul v-if="result.points?.length">
@@ -783,10 +838,11 @@ watch(() => app.openSpaceId, () => {
                   第 {{ bi + 1 }} 空：{{ g.join(' / ') }}
                 </p>
               </div>
-              <div v-else-if="q.question_type === 'short'" class="qb-short-ans">
+              <div v-else-if="q.question_type === 'short' || q.question_type === 'calc'" class="qb-short-ans">
                 <p v-for="(p, pi) in (q.answer?.rubric || [])" :key="pi">
                   采分点 {{ pi + 1 }}：{{ p.point }}（{{ p.score }} 分）
                 </p>
+                <p v-if="q.question_type === 'calc'">标准最终答案：{{ q.answer?.final_answer }}</p>
                 <p>参考答案：{{ q.answer?.reference }}</p>
               </div>
               <div v-else class="qb-item-opts">
@@ -832,10 +888,11 @@ watch(() => app.openSpaceId, () => {
                   第 {{ bi + 1 }} 空：{{ g.join(' / ') }}
                 </p>
               </div>
-              <div v-else-if="m.question_type === 'short'" class="qb-short-ans">
+              <div v-else-if="m.question_type === 'short' || m.question_type === 'calc'" class="qb-short-ans">
                 <p v-for="(p, pi) in (m.answer?.rubric || [])" :key="pi">
                   采分点 {{ pi + 1 }}：{{ p.point }}（{{ p.score }} 分）
                 </p>
+                <p v-if="m.question_type === 'calc'">标准最终答案：{{ m.answer?.final_answer }}</p>
                 <p>参考答案：{{ m.answer?.reference }}</p>
                 <p v-if="m.wrong_answer">你的作答：{{ m.wrong_answer }}</p>
               </div>

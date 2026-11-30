@@ -27,11 +27,11 @@ async def create_questions(
         ),
     ] = "",
     types: Annotated[
-        list[Literal["single", "multiple", "true_false", "fill", "short"]],
+        list[Literal["single", "multiple", "true_false", "fill", "short", "calc"]],
         Field(
-            max_length=5,
+            max_length=6,
             description=(
-                "题型列表：single 单选 / multiple 多选 / true_false 判断 / fill 填空 / short 简答。"
+                "题型列表：single 单选 / multiple 多选 / true_false 判断 / fill 填空 / short 简答 / calc 计算。"
                 "用户没指定就默认 single"
             ),
         ),

@@ -82,6 +82,8 @@ def _quiz_outline(fb: dict) -> str:
             return "；".join(" / ".join(str(x) for x in g) for g in groups) or "?"
         if qtype == "short":
             return answer.get("reference") or "?"
+        if qtype == "calc":
+            return answer.get("final_answer") or answer.get("reference") or "?"
         return label(options, answer.get("index"))
 
     def user_text(options: list, ua: dict, qtype: str) -> str:
@@ -95,20 +97,28 @@ def _quiz_outline(fb: dict) -> str:
             return " / ".join(str(v) for v in vals) or "（未填）"
         if qtype == "short":
             return ua.get("text") or "（未答）"
+        if qtype == "calc":
+            final = ua.get("final") or "（未填）"
+            return f"最终答案：{final}"
         return label(options, ua.get("choice"))
 
     for i, it in enumerate(items, 1):
         options = it.get("options") or []
         qtype = it.get("question_type") or "single"
-        kind = {"multiple": "多选题", "true_false": "判断题", "fill": "填空题", "short": "简答题"}.get(qtype, "单选题")
+        kind = {"multiple": "多选题", "true_false": "判断题", "fill": "填空题", "short": "简答题", "calc": "计算题"}.get(qtype, "单选题")
         verdict = "答对" if it.get("correct") else "答错"
         extra = ""
-        if qtype == "short":
+        if qtype in ("short", "calc"):
             extra = (
                 f"\n得分：{it.get('score')}/{it.get('max_score')}"
                 f"\n阅卷反馈：{it.get('feedback') or '（无）'}"
             )
-        user_label = "学生答" if qtype == "short" else "学生选"
+            if qtype == "calc":
+                fk = it.get("final_ok")
+                extra += "\n最终答案校验：" + (
+                    "等价" if fk is True else "不等价" if fk is False else "无法解析"
+                )
+        user_label = "学生答" if qtype in ("short", "calc") else "学生选"
         lines.append(
             f"第 {i} 题（{kind}）：{it.get('stem', '')}\n"
             f"{user_label}：{user_text(options, it.get('user_answer') or {}, qtype)}\n"

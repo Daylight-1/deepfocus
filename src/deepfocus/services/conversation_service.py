@@ -469,6 +469,7 @@ async def quiz_followup_stream(
             "max_score": a.get("max_score"),
             "feedback": a.get("feedback") or "",
             "points": a.get("points") or [],
+            "final_ok": a.get("final_ok"),
             "explanation": a.get("explanation") or "",
         }
         for a in answered
@@ -524,7 +525,7 @@ async def answer_meta(user_id: int, answers: list[dict], llm=None) -> list[dict]
                 if attempt and attempt.question_id != qid:
                     attempt = None
 
-            if qtype == "short" and attempt is not None:
+            if qtype in ("short", "calc") and attempt is not None:
                 # /answer 已经判过并把结果存进 attempt；讲评直接读，不再调一次模型
                 verdict = {
                     "correct": attempt.correct,
@@ -532,8 +533,9 @@ async def answer_meta(user_id: int, answers: list[dict], llm=None) -> list[dict]
                     "max_score": attempt.max_score,
                     "feedback": attempt.feedback,
                     "points": attempt.points or [],
+                    "final_ok": attempt.final_ok,
                     "answer_index": None,
-                    "question_type": "short",
+                    "question_type": qtype,
                     "answer": q.answer,
                 }
             elif qtype == "short":
@@ -546,6 +548,17 @@ async def answer_meta(user_id: int, answers: list[dict], llm=None) -> list[dict]
                         "correct": False, "score": 0, "max_score": 0,
                         "feedback": f"判分失败：{exc}", "points": [],
                         "answer_index": None, "question_type": "short", "answer": q.answer,
+                    }
+            elif qtype == "calc":
+                try:
+                    verdict = await question_service.judge_calc_question(
+                        q, a.get("text") or "", a.get("final") or "", llm=llm
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    verdict = {
+                        "correct": False, "score": 0, "max_score": 0,
+                        "feedback": f"判分失败：{exc}", "points": [], "final_ok": None,
+                        "answer_index": None, "question_type": "calc", "answer": q.answer,
                     }
             else:
                 verdict = question_service.judge_answer(
@@ -574,6 +587,7 @@ async def answer_meta(user_id: int, answers: list[dict], llm=None) -> list[dict]
                     "max_score": verdict.get("max_score"),
                     "feedback": verdict.get("feedback") or "",
                     "points": verdict.get("points") or [],
+                    "final_ok": verdict.get("final_ok"),
                     "explanation": q.explanation or "",
                 }
             )

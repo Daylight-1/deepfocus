@@ -66,6 +66,10 @@ def test_answer_in_accepts_one_shape_only():
     assert AnswerIn(choices=[0, 2]).choices == [0, 2]
     assert AnswerIn(value=False).value is False
     assert AnswerIn(blanks=["9.8 m/s^2"]).blanks == ["9.8 m/s^2"]
+    calc = AnswerIn(text="x=2 代入", final="4")
+    assert calc.final == "4"
+    with pytest.raises(ValueError):
+        AnswerIn(final="4")
     with pytest.raises(ValueError):
         AnswerIn(choice=0, value=True)
     with pytest.raises(ValueError):

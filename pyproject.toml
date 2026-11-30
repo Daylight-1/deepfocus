@@ -18,6 +18,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "ragas>=0.4.4",
     "sqlalchemy[asyncio]>=2.1.8",
+    "sympy>=1.13",
     "tiktoken>=0.14.0",
     "uvicorn[standard]>=0.54.0",
 ]

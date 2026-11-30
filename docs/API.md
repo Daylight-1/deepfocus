@@ -439,16 +439,17 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 > 答错自动进错题本；掌握度 0~3，间隔复习 `1/3/7/14/30/60` 天（答错 → 明天）。
 >
 > **2026-11-30**：题目新增 `question_type`、`knowledge_tags`、结构化 `answer`；已支持
-> `single` / `multiple` / `true_false` / `fill` / `short`（多选、填空全对才算对；
-> 判断答案是 true/false；简答按 rubric 采分点给部分分，得分率 ≥80% 才算答对）。
-> 填空/简答已支持，计算题在后续迭代（数据模型已留好）。
+> `single` / `multiple` / `true_false` / `fill` / `short` / `calc`（多选、填空全对才算对；
+> 判断答案是 true/false；简答/计算按 rubric 采分点给部分分，得分率 ≥80% 才算答对；
+> 计算题最终答案先用 SymPy 校验，不等价直接判错）。
+> 填空/简答/计算已支持。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/spaces/{space_id}/questions/generate` | 出题。body `{subject_id?, count(1~10), topic?, types?}`；`types` 默认 `["single"]`，可选 `single/multiple/true_false/fill/short`，数量按题型均分 |
+| POST | `/spaces/{space_id}/questions/generate` | 出题。body `{subject_id?, count(1~10), topic?, types?}`；`types` 默认 `["single"]`，可选 `single/multiple/true_false/fill/short/calc`，数量按题型均分 |
 | GET | `/questions?space_id&subject_id&question_type&tag&limit` | 题库列表（含答案与解析）；`tag` 按知识点包含匹配 |
 | GET | `/questions/tags?space_id&subject_id` | 知识点标签 + 题数，给筛选器用 |
-| POST | `/questions/{id}/answer` | 作答。body 五选一：`{choice}` 单选 / `{choices}` 多选 / `{value}` 判断 / `{text}` 填空或简答 / `{blanks}` 多空填空 → `{correct, answer_index, question_type, answer, explanation, mastery, attempt_id, score?, max_score?, feedback?, points?}` |
+| POST | `/questions/{id}/answer` | 作答。body：`{choice}` 单选 / `{choices}` 多选 / `{value}` 判断 / `{text}` 填空或简答 / `{blanks}` 多空填空 / `{text, final}` 计算 → `{correct, answer_index, question_type, answer, explanation, mastery, attempt_id, score?, max_score?, feedback?, points?, final_ok?}` |
 | DELETE | `/questions/{id}` | 删题（`df_mistake` 外键级联，错题记录一起删）→ `204` |
 | GET | `/mistakes?space_id&subject_id&mastery_max&limit` | 错题本（按掌握度升序） |
 | GET | `/mistakes/due?space_id&subject_id` | 今天该复习的（`next_review_at` 为空或已到点） |
@@ -462,10 +463,12 @@ multiple:    {"indices": [0, 2]}
 true_false:  {"value": true}
 fill:        {"blanks": [["B+树", "B+ 树"]]}
 short:       {"reference": "...", "rubric": [{"point": "...", "score": 2}], "max_score": 7}
+calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer": "49;9.8;3"}
 ```
 
-⚠️ **多选/填空全对才算对**；简答按 rubric 给分，`score/max_score/feedback/points` 随判分结果返回，
-`attempt_id` 用于聊天讲评读取这次判分（避免重复调模型）。
+⚠️ **多选/填空全对才算对**；简答/计算按 rubric 给分，`score/max_score/feedback/points` 随判分结果返回，
+`attempt_id` 用于聊天讲评读取这次判分（避免重复调模型）。计算题多结果用分号分隔（`49;9.8;3`），
+`final_ok` 是 SymPy 对最终答案的校验结果（true/false/null）。
 
 `QuestionOut` 关键字段：
 
@@ -1827,3 +1830,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.40 | 2026-11-30 | **聊天多题型**：`create_questions` 新增 `types`（默认 single）；`quiz` 事件带 `question_type`；`QuizCard` 支持多选勾选+提交、判断两按钮；`quiz-followup` 的 `answers` 改为四选一 payload（`choice/choices/value/text`），讲评提纲按题型生成 |
 | v3.41 | 2026-11-30 | **填空题型**：出题 `types` 增加 `fill`；题干用 `___` 标空，`answer.blanks` 存每空可接受写法；作答 body 支持 `{text}`（单空）/`{blanks}`（多空）；判分做全半角/空白归一化，分数与小数（`1/2` ↔ `0.5`）按数值等价；题库/练习/聊天卡片支持填空输入 |
 | v3.42 | 2026-11-30 | **简答题 + rubric 判分**：出题 `types` 增加 `short`；`answer` 存 `reference/rubric/max_score`；`/questions/{id}/answer` 用模型逐采分点评分，返回 `score/max_score/feedback/points/attempt_id`；新增 `df_question_attempt` 存每次作答，`quiz-followup` 按 `attempt_id` 读判分结果，避免重复调用模型 |
+| v3.43 | 2026-11-30 | **计算题 + SymPy 校验**：出题 `types` 增加 `calc`；`answer` 存 `final_answer`（多结果用 `;`）；作答 body 用 `{text, final}`；final 先过 SymPy 等价校验（支持 `x**2`、分数/小数、多结果），不等价直接判错；`AnswerOut/attempt` 增加 `final_ok`；前端题库/练习/聊天卡片支持计算题过程 + 最终答案 |

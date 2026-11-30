@@ -145,3 +145,22 @@ class ShortItem(BaseModel):
 
 class ShortDraft(BaseModel):
     questions: list[ShortItem] = Field(min_length=1, max_length=MAX_QUESTIONS)
+
+
+class CalcItem(ShortItem):
+    """计算题：简答的 rubric + 一个可由 SymPy 校验的最终答案。"""
+
+    final_answer: str = Field(
+        max_length=200,
+        description="最终答案，只写数值/表达式（不带单位；乘法 *，幂 **）",
+    )
+
+    @model_validator(mode="after")
+    def _check_final(self) -> "CalcItem":
+        if not (self.final_answer or "").strip():
+            raise ValueError("计算题 final_answer 不能为空")
+        return self
+
+
+class CalcDraft(BaseModel):
+    questions: list[CalcItem] = Field(min_length=1, max_length=MAX_QUESTIONS)
