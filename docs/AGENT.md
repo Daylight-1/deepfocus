@@ -576,6 +576,12 @@ await runtime.graph.ainvoke(state, config, context=ctx)
 > 从未执行，后者因确认落在工具层而没有任何入边。现在图 = **5 节点 / 8 条边 / 2 条静态边**，
 > 与"真实可能走到的路径"一致。下面的 ASCII 与代码块保留 **11-25 的设计形状**（用于理解当时的取舍），
 > 但**不要照着它建图**；现状以 §6.4 与本条为准。
+>
+> **节点容错/缓存（2026-11-30）**：`agent/node_policies.py`
+> - 只给纯 LLM 节点 `chat_model` / `generate_type` 配 `RetryPolicy`（3 次、指数退避 + 抖动）；
+> - `tools`（写库/删笔记）、`after_tools`（推 SSE）、`write_answer`（流式 delta）**不重试**，避免重复副作用/重复输出；
+> - 只给题库子图纯计算节点 `plan` / `validate` 配 `CachePolicy(ttl=600)` + `InMemoryCache`；
+> - LLM 节点**不缓存**：LangGraph 默认 cache key 只哈希节点输入，不含 `context`（memory/llm/user），会跨用户串答案。
 
 ```
                      dispatch

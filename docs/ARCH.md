@@ -145,6 +145,7 @@ E:\DeepFocus\
 │   │   │       ├── sympy_check.py    计算题最终答案的符号/数值等价校验
 │   │   │       └── nodes\            plan / generate_type / validate
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
+│   │   ├── node_policies.py          节点级重试/缓存策略（LLM 重试；纯节点缓存）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
 │   │   ├── graph.py                  ⭐ 编译：6 节点、只有 2 条静态边，其余全走 Command
 │   │   ├── runtime.py                checkpointer 生命周期

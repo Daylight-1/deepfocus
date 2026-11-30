@@ -202,3 +202,11 @@ def test_toolbox_does_not_keep_a_session():
     """构造之后、调用之前，工具箱里不该握着任何 session（否则等于请求级共享）。"""
     box = ToolBox(lambda: None, user_id=1)
     assert not hasattr(box, "_db"), "ToolBox 还留着 _db，说明没改干净"
+
+
+def test_chat_model_has_retry_policy():
+    """LLM 决策节点允许重试；工具/流式节点不能重试（会重复副作用/重复 delta）。"""
+    graph = build_graph(InMemorySaver())
+    assert graph.nodes["chat_model"].retry_policy
+    assert graph.nodes["write_answer"].retry_policy is None
+    assert graph.nodes["tools"].retry_policy is None

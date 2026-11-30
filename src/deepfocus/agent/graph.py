@@ -2,6 +2,7 @@ from langgraph.graph import START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from deepfocus.agent.context import AgentContext
+from deepfocus.agent.node_policies import LLM_RETRY
 from deepfocus.agent.nodes import after_tools, chat_model, dispatch, fallback, write_answer
 from deepfocus.agent.state import ChatState
 from deepfocus.agent.tools import ALL_TOOLS
@@ -26,7 +27,7 @@ def build_graph(checkpoint):
     """
     builder = StateGraph(ChatState, context_schema=AgentContext)   # ⚠️ 漏了它 context 被静默丢弃
     builder.add_node("dispatch", dispatch)
-    builder.add_node("chat_model", chat_model)
+    builder.add_node("chat_model", chat_model, retry_policy=LLM_RETRY)
     builder.add_node("write_answer", write_answer)
     builder.add_node("tools", ToolNode(ALL_TOOLS))
     builder.add_node("after_tools", after_tools)

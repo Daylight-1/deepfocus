@@ -329,6 +329,13 @@ def test_validate_drops_duplicate_and_bad_options():
     assert any("4 个选项" in e for e in out["errors"])
 
 
+def test_quiz_graph_has_retry_and_pure_cache():
+    """LLM 节点可重试；纯计算节点可缓存；工具节点不缓存/不重试。"""
+    assert quiz_graph.nodes["generate_type"].retry_policy
+    assert quiz_graph.nodes["plan"].cache_policy is not None
+    assert quiz_graph.nodes["validate"].cache_policy is not None
+
+
 def test_clean_options_strips_model_letter_prefix():
     assert clean_options(["A. 0/0 型", "B、∞/∞ 型", "C. 其他", "D"]) == [
         "0/0 型", "∞/∞ 型", "其他", "D",
