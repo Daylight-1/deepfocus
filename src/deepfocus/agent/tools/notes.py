@@ -80,6 +80,17 @@ async def read_note(
 async def write_note(
     title: Annotated[str, Field(min_length=1, max_length=200, description="笔记标题（不带 .md）；同名会覆盖")],
     content: Annotated[str, Field(min_length=1, max_length=20000, description="markdown 正文")],
+    subject: Annotated[
+        str,
+        Field(
+            default="",
+            max_length=30,
+            description=(
+                "写到当前空间里的哪个科目（用户说「写到物理科目」就填「物理」）；"
+                "留空 = 当前对话的科目。只能选当前空间已有科目，不要编"
+            ),
+        ),
+    ] = "",
     *,
     runtime: ToolRuntime[AgentContext],
 ) -> dict:
@@ -87,6 +98,7 @@ async def write_note(
 
     什么时候用：用户明确说"记一下/帮我写成笔记/把这段整理成笔记"，并且你已经想好了标题和正文。
     什么时候别用：用户只是聊天或问问题——不要主动往资料库里写东西。
+    ⚠️ 用户说"写到物理/写到 LangGraph 科目"时，把科目名填进 `subject`；空间是记忆边界，不能跨空间写。
     ⚠️ 不要先问"要我保存吗"再调工具：确认由系统的确认卡负责。
     ⚠️ 写入会重新切分并向量化（几秒钟），写完立刻能被 search_notes 搜到。
     用户拒绝确认时返回 `status=denied` + `USER_CANCELLED`，别重试同一版。
@@ -100,18 +112,31 @@ async def write_note(
             "hint": "把标题和正文都写好再调用。",
         }
 
+    try:
+        target = await runtime.context.toolbox.resolve_subject(subject)
+    except ToolArgsInvalid as exc:
+        return {
+            "status": "denied",
+            "error": {"code": exc.code, "message": str(exc)},
+            "hint": "把科目名改成当前空间已有的科目，或者留空用当前对话的科目。",
+        }
+    subject_name = target["name"] or "当前对话科目"
+
     meta = await runtime.context.toolbox.note_meta(title)
     verb = "覆盖" if meta["exists"] else "新建"
     raw = interrupt(
         {
             "action": "write_note",
             "title": title,
+            "subject": subject_name,
             "question": (
                 f"确认{verb}笔记《{title}》吗？"
+                f"目标科目：{subject_name}。"
                 + (f"现有 {meta['chunks']} 块、{meta['chars']} 字，会被整篇替换。" if meta["exists"] else "")
             ),
             "draft": {
                 "title": title,
+                "subject": subject_name,
                 "exists": meta["exists"],
                 "chars": len(content),
                 "preview": content[:300],
@@ -125,7 +150,11 @@ async def write_note(
             "error": {"code": UserCancelled.code, "message": reason or f"用户取消了{verb}"},
             "hint": "用户没同意写这篇。别重试同一版；要改就按他的意见调整后再提交。",
         }
-    return await runtime.context.toolbox.write_note(title, content)
+    # 带上确认那一刻解析出的 subject_id：确认期间科目若被删除/挪走，写入要拒绝，
+    # 而不是按名字重新查（重名/改名会让笔记落到另一篇科目下）
+    return await runtime.context.toolbox.write_note(
+        title, content, subject=subject, resolved=target
+    )
 
 
 @tool

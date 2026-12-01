@@ -11,7 +11,7 @@ import logging
 import time
 
 from deepfocus.core.exceptions import DbUnavailable, RetrievalDegraded, ToolArgsInvalid
-from deepfocus.repositories import document_chunk_repo, document_repo
+from deepfocus.repositories import document_chunk_repo, document_repo, subject_repo
 from deepfocus.services import document_service
 from deepfocus.services.agent.toolbox.base import (
     FETCH_MAX_CHUNKS,
@@ -285,15 +285,75 @@ class NotesTools(BaseTools):
             "source_name": source,
         }
 
-    async def write_note(self, title: str, content: str) -> dict:
-        """新建或覆盖一篇笔记（按标题幂等），走同一条切分/向量化链路。"""
+    async def resolve_subject(self, subject: str | None) -> dict:
+        """把用户说的科目名解析成当前空间里的 subject_id。
+
+        空间是记忆边界：只查 `self._space_id`；找不到就返回可用科目，不跨空间猜。
+        `subject` 为空 = 沿用当前对话的科目。
+        """
+        name = " ".join((subject or "").split())[:30]
+        if not name:
+            if self._subject_id is None:
+                return {"id": None, "name": None}
+            async with self._session() as db:
+                row = await subject_repo.get_by_id(db, self._user_id, self._subject_id)
+                if row is None or row.space_id != self._space_id:
+                    raise ToolArgsInvalid("当前对话的科目已不存在，请重新选择科目")
+                return {"id": row.id, "name": row.name}
+        if not self._space_id:
+            raise ToolArgsInvalid("没有空间上下文，无法选择科目")
+        async with self._session() as db:
+            row = await subject_repo.get_by_name(db, self._user_id, self._space_id, name)
+            if row is not None:
+                return {"id": row.id, "name": row.name}
+            names = [
+                s.name for s in await subject_repo.list_by_space(
+                    db, self._user_id, self._space_id
+                )
+            ]
+        raise ToolArgsInvalid(
+            f"当前空间没有科目「{name}」。可用科目：{'、'.join(names) or '（无）'}"
+        )
+
+    async def _resolve_fixed(self, resolved: dict) -> dict:
+        """确认卡上已经定下的科目，落库前再按 id 校验一次。
+
+        为什么按 id 而不是按名字重查：确认期间科目可能被删除，或者被改名后又建了同名的新科目。
+        按名字重查会把笔记写到"现在的同名科目"上，和用户点确认时看到的不是同一个。
+        """
+        sid = resolved.get("id")
+        if sid is None:
+            return {"id": None, "name": resolved.get("name")}
+        async with self._session() as db:
+            row = await subject_repo.get_by_id(db, self._user_id, sid)
+            if row is None or row.space_id != self._space_id:
+                raise ToolArgsInvalid("确认期间科目已被删除，本次写入已取消，请重新发起")
+            return {"id": row.id, "name": row.name}
+
+    async def write_note(
+        self,
+        title: str,
+        content: str,
+        subject: str | None = None,
+        resolved: dict | None = None,
+    ) -> dict:
+        """新建或覆盖一篇笔记（按标题幂等），可指定当前空间内的其他科目。
+
+        `resolved` = 确认卡之前解析好的 `{"id","name"}`；给了就按 id 校验并使用，
+        不给才按 `subject` 名字现查（脚本/AI 直接调用工具盒的路径）。
+        """
         started = time.perf_counter()
-        args = {"title": title, "chars": len(content or "")}
+        args = {"title": title, "chars": len(content or ""), "subject": subject}
         try:
             source = self._source_of(title)
+            if resolved is not None:
+                target = await self._resolve_fixed(resolved)
+            else:
+                target = await self.resolve_subject(subject)
             async with self._session() as db:
                 doc = await document_service.create_note(
-                    db, self._user_id, self._space_id, source[:-3], content
+                    db, self._user_id, self._space_id, source[:-3], content,
+                    subject_id=target["id"],
                 )
         except ToolArgsInvalid as exc:
             result = _denied(exc)
@@ -307,6 +367,7 @@ class NotesTools(BaseTools):
 
         result = _ok(
             title=source[:-3] if source.endswith(".md") else source,
+            subject=target["name"],
             chunks=doc.chunk_count,
             chars=len(content or ""),
             hint="已写入并重建索引，下次检索就能搜到这篇。",

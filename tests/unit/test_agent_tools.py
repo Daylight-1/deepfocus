@@ -10,6 +10,7 @@
 
 import json
 
+import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -62,9 +63,12 @@ class FakeToolBox:
     async def note_meta(self, title):
         return {"exists": True, "chunks": 3, "chars": 120, "source_name": f"{title}.md"}
 
-    async def write_note(self, title, content):
-        self.calls.append(("write_note", title))
-        return {"status": "ok", "title": title, "chunks": 2}
+    async def resolve_subject(self, subject):
+        return {"id": 18 if subject else None, "name": subject or None}
+
+    async def write_note(self, title, content, subject=None, resolved=None):
+        self.calls.append(("write_note", title, resolved))
+        return {"status": "ok", "title": title, "subject": (resolved or {}).get("name"), "chunks": 2}
 
     async def delete_note(self, title):
         self.calls.append(("delete_note", title))
@@ -308,17 +312,19 @@ async def test_write_note_waits_for_confirmation():
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
     cfg, payload = await _run_until_pause(
-        g, ctx, _ai("write_note", {"title": "A", "content": "正文"}), "n-3"
+        g, ctx, _ai("write_note", {"title": "A", "content": "正文", "subject": "物理"}), "n-3"
     )
 
     assert payload is not None, "写笔记必须先停等人确认"
     assert payload["action"] == "write_note"
     assert payload["draft"]["title"] == "A"
+    assert payload["draft"]["subject"] == "物理"
     assert box.calls == [], "没确认就不该写"
 
     state = await _resume(g, cfg, ctx, {"decision": "approve"})
     assert _last_tool_payload(state)["status"] == "ok"
-    assert box.calls == [("write_note", "A")]
+    # 确认后必须把「确认那一刻解析到的科目 id」原样交给落库层，不能只传科目名
+    assert box.calls == [("write_note", "A", {"id": 18, "name": "物理"})]
 
 
 async def test_write_note_rejected_writes_nothing():
@@ -415,3 +421,28 @@ async def test_delete_plan_rejected_writes_nothing():
     assert body["status"] == "denied"
     assert body["error"]["code"] == "USER_CANCELLED"
     assert box.calls == []
+
+
+class _MissingSubjectSession:
+    """模拟「科目在这一瞬间已经被删了」：get_by_id 查不到。"""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def scalar(self, *args, **kwargs):
+        return None
+
+
+async def test_write_note_rejects_subject_deleted_during_confirmation():
+    """确认期间科目被删：落库层要抛 ToolArgsInvalid（转成 denied），不能靠 FK 报 500。"""
+    from deepfocus.core.exceptions import ToolArgsInvalid
+    from deepfocus.services.agent.toolbox.notes import NotesTools
+
+    box = NotesTools(
+        lambda: _MissingSubjectSession(), user_id=1, space_id=9, subject_id=18
+    )
+    with pytest.raises(ToolArgsInvalid, match="确认期间科目已被删除"):
+        await box._resolve_fixed({"id": 18, "name": "物理"})
