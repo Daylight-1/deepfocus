@@ -44,9 +44,9 @@ async def upsert(
     update_set = {
         k: v
         for k, v in values.items()
-        # 这两个是"内容快照"，只在真的带了新内容时才覆盖；
-        # 否则"只更新状态"会把已有原文/哈希清成 NULL
-        if not (k in ("raw_text", "content_hash") and v is None)
+        # 这三个是"内容/归属快照"，只在真的带了新值时才覆盖；
+        # 否则"只更新状态/只改正文"会把已有原文、哈希、科目清成 NULL
+        if not (k in ("raw_text", "content_hash", "subject_id") and v is None)
     }
     stmt = (
         pg_insert(Document)

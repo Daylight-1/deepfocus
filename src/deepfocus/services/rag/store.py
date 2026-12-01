@@ -79,11 +79,10 @@ async def ingest_document(
 
     rag_settings = get_rag_settings()
 
-    await document_chunk_repo.delete_by_source(db, user_id, space_id, source_name)
-    for start in range(0, len(rows), rag_settings.db_insert_batch_size):
-        await document_chunk_repo.insert_many(
-            db, rows[start : start + rag_settings.db_insert_batch_size]
-        )
+    # ⚠️ 先写 df_document，再写 df_document_chunk：
+    # chunk 的复合外键 (user_id, space_id, source_name) 指向 document；
+    # 新建笔记时 document 还不存在，先插 chunk 会直接
+    # `fk_df_document_chunk_document` 违约（2026-12-01 实测 write_note 新标题必挂）。
     await document_repo.upsert(
         db,
         user_id=user_id,
@@ -101,5 +100,11 @@ async def ingest_document(
         raw_text=raw_text,
         subject_id=subject_id,
     )
+
+    await document_chunk_repo.delete_by_source(db, user_id, space_id, source_name)
+    for start in range(0, len(rows), rag_settings.db_insert_batch_size):
+        await document_chunk_repo.insert_many(
+            db, rows[start : start + rag_settings.db_insert_batch_size]
+        )
 
     return len(rows)
