@@ -69,3 +69,28 @@ async def test_uses_envelope_schema():
     await next_step(llm, "S", [])
 
     assert llm.schema is StepEnvelope
+
+
+def test_missing_kind_action_is_inferred():
+    """实测：模型偶尔只给 thought/tool/args、漏掉 kind；不能因此整轮失败。"""
+    env = StepEnvelope.model_validate(
+        {"step": {"thought": "先列计划", "tool": "list_plans", "args": {"limit": 5}}}
+    )
+    assert isinstance(env.step, ActionStep)
+    assert env.step.tool == "list_plans"
+    assert env.step.args == {"limit": 5}
+
+
+def test_missing_kind_final_is_inferred():
+    env = StepEnvelope.model_validate(
+        {"step": {"thought": "材料够了", "answer": "这是答案"}}
+    )
+    assert isinstance(env.step, FinalStep)
+    assert env.step.answer == "这是答案"
+
+
+def test_explicit_kind_still_wins():
+    env = StepEnvelope.model_validate(
+        {"step": {"kind": "final", "thought": "收工", "answer": "答案"}}
+    )
+    assert isinstance(env.step, FinalStep)

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from deepfocus.agent.tools import ALL_TOOLS
 
@@ -43,3 +43,23 @@ class StepEnvelope(BaseModel):
     """一步的结果：动作 或 收工。"""
 
     step: Annotated[Union[ActionStep, FinalStep], Field(discriminator="kind")]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _infer_kind(cls, data):
+        """模型偶尔会漏掉 `kind`（实测：action 只给了 thought/tool/args）。
+
+        Pydantic 的 tagged union 要求判别字段必须存在，哪怕它带默认值；
+        漏了就会整轮 ValidationError。这里按字段特征补上：
+        有 `tool` → action；有 `answer` → final；两个都有时按 action 处理（工具优先）。
+        """
+        if not isinstance(data, dict):
+            return data
+        step = data.get("step")
+        if not isinstance(step, dict) or "kind" in step:
+            return data
+        if "tool" in step:
+            step = {**step, "kind": "action"}
+        elif "answer" in step:
+            step = {**step, "kind": "final"}
+        return {**data, "step": step}
