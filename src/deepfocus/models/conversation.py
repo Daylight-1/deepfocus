@@ -12,9 +12,14 @@ class Conversation(Base):
     __tablename__ = "df_conversation"
     __table_args__ = (
         Index("ix_df_conversation_space_created", "space_id", "created_at"),
+        Index("uq_df_conversation_thread_id", "thread_id", unique=True),
         {"comment": "对话：属于某个学习空间，一个空间可开多个对话"},
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="主键")
+    # checkpoint 的 thread_id 与自增 id 解耦：id 可能被序列回退复用，UUID 不会
+    thread_id: Mapped[str] = mapped_column(
+        String(64), comment="checkpoint thread id（UUID hex，不和自增 id 绑定）"
+    )
     space_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("df_space.id", ondelete="CASCADE"), comment="所属空间；空间删除时级联删除"
     )

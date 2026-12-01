@@ -94,6 +94,18 @@ async def chat(
             elif kind == "approval":
                 yield {"type": "pending_approval", **data}
                 continue
+            elif kind == "error":
+                msg = (data or {}).get("message") if isinstance(data, dict) else "本轮回答失败，请重试。"
+                msg = msg or "本轮回答失败，请重试。"
+                code = (data or {}).get("code") if isinstance(data, dict) else None
+                interrupted = True
+                if not full:
+                    full = f"⚠️ {msg}"
+                yield {
+                    "type": "error", "conversation_id": conversation_id,
+                    "message": msg, "code": code,
+                }
+                continue
             elif kind == "reasoning":
                 # 2026-11-27 下线：生成模型不再产出 reasoning_content（见 agent/llm.py 注释）。
                 # 保留这个分支只为兼容旧客户端 —— 正常不会再触发。
@@ -219,6 +231,8 @@ async def resume(
     """
     full = ""
     sources_payload = None
+    quiz_items: list = []
+    errored = False
     try:
         async for kind, data in conversation_service.resume_stream(
             conversation_id, user_id, payload.decision, payload.message or "", payload.days
@@ -236,9 +250,25 @@ async def resume(
                     "step": data.get("step"),
                 }
                 continue
+            elif kind == "quiz":
+                # 确认后如果模型又出了题（例如"确认保存后顺手出两道"），卡片也要能落库
+                quiz_items.extend(data or [])
+                yield {"type": "quiz", "conversation_id": conversation_id, "items": data}
+                continue
             elif kind == "approval":
                 # reject 之后模型可能又排一版，再要一次确认
                 yield {"type": "pending_approval", **data}
+                continue
+            elif kind == "error":
+                errored = True
+                msg = (data or {}).get("message") or "继续处理失败，请重试。"
+                code = (data or {}).get("code")
+                if not full:
+                    full = f"⚠️ {msg}"
+                yield {
+                    "type": "error", "conversation_id": conversation_id,
+                    "message": msg, "code": code,
+                }
                 continue
             elif kind == "reasoning":
                 # 同上（resume 通道）：已下线，不再向前端推。
@@ -254,7 +284,8 @@ async def resume(
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(
                     conversation_service.save_assistant_message(
-                        conversation_id, full, False, sources_payload
+                        conversation_id, full, errored, sources_payload,
+                        meta={"quiz": quiz_items} if quiz_items else {},
                     )
                 )
 

@@ -50,6 +50,9 @@ class FakeSession:
 
         return _Result()
 
+    async def scalar(self, *args, **kwargs):
+        return "test-thread"
+
 
 class _Env:
     """假装是 with_structured_output 返回的 Runnable：直接给一个 FinalStep。"""
@@ -133,11 +136,9 @@ async def test_prepass_still_emits_sources(wired, monkeypatch):
     assert SCHEMAS == [], "旧路径不该走结构化输出"
 
 
-async def test_missing_context_still_raises(wired, monkeypatch):
-    """回归项：入口漏传 context 必须炸在 dispatch，而不是静默给出 None。"""
+async def test_missing_context_surfaces_as_error_event(wired, monkeypatch):
+    """入口漏传 context 不能静默给 None：服务层要把它变成可见的 error 事件。"""
     monkeypatch.setattr(cs, "get_rag_settings", lambda: SimpleNamespace(prepass=False))
-
-    import deepfocus.agent.graph as graph_mod
 
     class NoContextGraph:
         async def astream(self, *a, **kw):
@@ -150,6 +151,94 @@ async def test_missing_context_still_raises(wired, monkeypatch):
             return SimpleNamespace(next=(), values={})
 
     monkeypatch.setattr(cs.runtime, "graph", NoContextGraph())
-    with pytest.raises(RuntimeError, match="context"):
-        async for _ in cs.chat_stream(1, 1, "你好"):
-            pass
+    events = [(kind, data) async for kind, data in cs.chat_stream(1, 1, "你好")]
+    assert events and events[-1][0] == "error"
+    assert "失败" in events[-1][1]["message"]
+
+
+async def test_clear_stale_thread_calls_checkpointer(monkeypatch):
+    """新对话 id 撞上旧 checkpoint 时必须清掉，否则会继承别的对话状态。"""
+    called = []
+
+    class CP:
+        async def adelete_thread(self, thread_id):
+            called.append(thread_id)
+
+    monkeypatch.setattr(cs.runtime, "checkpointer", CP())
+    await cs._clear_stale_thread(602)
+    assert called == ["602"]
+
+
+async def test_clear_stale_thread_failure_raises(monkeypatch):
+    """清理失败不能静默放行，否则新对话会继承旧状态。"""
+    calls = []
+
+    class CP:
+        async def adelete_thread(self, thread_id):
+            calls.append(thread_id)
+            raise RuntimeError("pool down")
+
+    monkeypatch.setattr(cs.runtime, "checkpointer", CP())
+    with pytest.raises(RuntimeError, match="初始化对话失败"):
+        await cs._clear_stale_thread(602)
+    assert calls == ["602", "602"], "应该重试一次后再抛"
+
+
+async def test_create_conversation_rejects_cross_space_subject(monkeypatch):
+    from deepfocus.core.exceptions import SubjectNotFound
+
+    class DummySpace:
+        id = 9
+
+    async def fake_space(*args, **kwargs):
+        return DummySpace()
+
+    async def fake_subject(*args, **kwargs):
+        return SimpleNamespace(id=18, space_id=99)   # 别的空间的科目
+
+    monkeypatch.setattr(cs.space_repo, "get_by_id", fake_space)
+    monkeypatch.setattr(cs.subject_repo, "get_by_id", fake_subject)
+    with pytest.raises(SubjectNotFound):
+        await cs.create_conversation(None, 1, 9, "t", subject_id=18)
+
+
+async def test_delete_checkpoint_thread_retries_then_succeeds(monkeypatch):
+    """删会话时 checkpoint 清理偶尔抖一下：重试成功就不该留孤儿。"""
+    calls = []
+
+    class FlakyCP:
+        async def adelete_thread(self, thread_id):
+            calls.append(thread_id)
+            if len(calls) == 1:
+                raise RuntimeError("pool reset")
+
+    monkeypatch.setattr(cs.runtime, "checkpointer", FlakyCP())
+    assert await cs._delete_checkpoint_thread("abc", attempts=2) is True
+    assert calls == ["abc", "abc"]
+
+
+async def test_delete_checkpoint_thread_failure_is_not_raised(monkeypatch):
+    """清理最终失败也不能把删除会话变成 500：会话已经删了，抛错会让用户重复点。"""
+    calls = []
+
+    class DownCP:
+        async def adelete_thread(self, thread_id):
+            calls.append(thread_id)
+            raise RuntimeError("down")
+
+    monkeypatch.setattr(cs.runtime, "checkpointer", DownCP())
+    assert await cs._delete_checkpoint_thread("abc", attempts=2) is False
+    assert calls == ["abc", "abc"]
+
+
+async def test_resume_stream_surfaces_error_event(monkeypatch):
+    """确认卡之后图执行失败，也要变成 error 事件，而不是让 SSE 静默断流。"""
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("graph down")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(cs, "_resume_stream_impl", boom)
+    events = [(kind, data) async for kind, data in cs.resume_stream(1, 1, "approve")]
+    assert events and events[-1][0] == "error"
+    assert "重试" in events[-1][1]["message"]

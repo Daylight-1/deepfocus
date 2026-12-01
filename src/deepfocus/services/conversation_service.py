@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import time
@@ -12,13 +13,19 @@ from deepfocus.agent.llm import build_chat_model
 from deepfocus.agent.runtime import runtime
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
-from deepfocus.core.exceptions import ConversationNotFound, SpaceNotFound, ToolArgsInvalid
+from deepfocus.core.exceptions import (
+    ConversationNotFound,
+    SpaceNotFound,
+    SubjectNotFound,
+    ToolArgsInvalid,
+)
 from deepfocus.models import Conversation
 from deepfocus.repositories import (
     attempt_repo,
     conversation_repo,
     message_repo,
     space_repo,
+    subject_repo,
     trace_repo,
 )
 from deepfocus.services import user_setting_service
@@ -78,10 +85,22 @@ async def _conversation_space_id(conversation_id: int) -> int | None:
         ).scalar_one_or_none()
 
 
-def _agent_config(conversation_id: int) -> dict:
+async def _thread_id(conversation_id: int) -> str:
+    """会话的 checkpoint thread_id（UUID，与自增 id 解耦）。"""
+    async with SessionLocal() as db:
+        tid = await db.scalar(
+            select(Conversation.thread_id).where(Conversation.id == conversation_id)
+        )
+    return tid or str(conversation_id)
+
+
+async def _agent_config(conversation_id: int) -> dict:
     # 36 = 每轮工具约 3 个 superstep × MAX_TOOL_ROUNDS(8) + dispatch + write_answer + 余量。
     # 2026-11-28：22 → 30 → 36（轮次上限涨到 8 后，30 步仍会在第 7~8 轮撞上限）。
-    return {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 36}
+    return {
+        "configurable": {"thread_id": await _thread_id(conversation_id)},
+        "recursion_limit": 36,
+    }
 
 
 async def _user_llm(user_id: int):
@@ -206,7 +225,7 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
             yield "delta", cleaned
 
     if interrupted is not None:
-        yield "approval", {**interrupted, "thread_id": str(conversation_id)}
+        yield "approval", {**interrupted, "thread_id": config["configurable"]["thread_id"]}
     elif not pushed:
         snap = await runtime.graph.aget_state(config)
         cited = snap.values.get("cited_chunks") or []
@@ -228,14 +247,44 @@ async def list_conversations(
         raise SpaceNotFound(f"空间「{space_id}」不存在")
     return await conversation_repo.list_by_space(db, space_id, subject_id=subject_id)
 
+async def _clear_stale_thread(thread_id: str) -> None:
+    """新对话拿到 thread_id 后，清掉同 id 的历史 checkpoint。
+
+    正常 UUID 不会撞；这里保留为防御（旧数据/手工写入/未来 id 策略变化）。
+    **删除失败不能静默放行**，否则第一轮就可能继承旧状态。
+    """
+    checkpointer = runtime.checkpointer
+    if checkpointer is None:
+        return
+    last_error = None
+    for attempt in range(2):
+        try:
+            await checkpointer.adelete_thread(str(thread_id))
+            return
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            logger.warning(
+                "清理新对话的旧 checkpoint 失败 thread=%s attempt=%d",
+                thread_id, attempt + 1, exc_info=True,
+            )
+    raise RuntimeError("初始化对话失败：清理旧会话状态失败，请重试") from last_error
+
+
 async def create_conversation(
     db: AsyncSession, user_id: int, space_id: int, title: str, subject_id: int | None = None
 ):
     space = await space_repo.get_by_id(db, user_id, space_id)  # ← 关键
     if space is None:
         raise SpaceNotFound(f"空间「{space_id}」不存在")
+    if subject_id is not None:
+        subject = await subject_repo.get_by_id(db, user_id, subject_id)
+        if subject is None or subject.space_id != space_id:
+            # 不能把对话挂到别的空间的科目：侧栏按当前空间分组会找不到它
+            raise SubjectNotFound("科目不存在或不属于当前空间")
     title = (title or "").strip() or "新对话"
     conversation = await conversation_repo.create(db, space_id, title, subject_id=subject_id)
+    # 先清旧 thread，再提交对话行：清理失败时整行回滚，不会留下“新对话继承旧状态”
+    await _clear_stale_thread(conversation.thread_id)
     await db.commit()
     await db.refresh(conversation)
     return conversation
@@ -244,7 +293,7 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
     await ensure_owner(db, user_id, conversation_id)
     return await message_repo.list_messages_by_conversation(db,conversation_id)
 
-async def chat_stream(conversation_id: int, user_id: int, content: str):
+async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
     status = "ok"
     primary_n = 0
     chunks: list[dict] = []
@@ -327,7 +376,7 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
         "tool_rounds": 0,
         "cited_chunks": [],
     }
-    config = _agent_config(conversation_id)
+    config = await _agent_config(conversation_id)
 
     if tool_mode:
         # 上一轮如果还挂着中断（用户没点确认就直接发消息），先收尾，别留下孤立 tool_calls
@@ -337,6 +386,20 @@ async def chat_stream(conversation_id: int, user_id: int, content: str):
         yield kind, data
 
 
+async def chat_stream(conversation_id: int, user_id: int, content: str):
+    """整轮兜底：setup / prepass / 中断收尾 / 图执行任一失败，都变成可见的 error 事件。"""
+    try:
+        async for kind, data in _chat_stream_impl(conversation_id, user_id, content):
+            yield kind, data
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("chat_stream 失败 conv=%s", conversation_id)
+        code = getattr(exc, "code", type(exc).__name__)
+        message = getattr(exc, "message", None) or "本轮回答失败，请重试。"
+        yield "error", {"message": message, "code": code}
+
+
 async def pending_approval(conversation_id: int) -> dict | None:
     """这个会话现在有没有"等着人点头"的中断（刷新页面后靠它把确认卡捞回来）。
 
@@ -344,16 +407,16 @@ async def pending_approval(conversation_id: int) -> dict | None:
     消息列表里没有助手消息（中断时没产出正文），卡片自然也不在 —— 但中断还挂着，
     用户既看不到卡片、也发不了新消息（发新消息会被 _settle_pending 当成"不要了"收尾）。
     """
-    config = _agent_config(conversation_id)
+    config = await _agent_config(conversation_id)
     snap = await runtime.graph.aget_state(config)
     interrupts = getattr(snap, "interrupts", None) or ()
     if not interrupts:
         return None
     value = getattr(interrupts[-1], "value", None) or {}
-    return {**value, "thread_id": str(conversation_id)}
+    return {**value, "thread_id": config["configurable"]["thread_id"]}
 
 
-async def resume_stream(
+async def _resume_stream_impl(
     conversation_id: int, user_id: int, decision: str, message: str = "", days: list[dict] | None = None
 ):
     """用户在确认卡上点了「确认保存 / 改一下 / 不要这版」之后，把中断恢复继续跑。
@@ -375,7 +438,7 @@ async def resume_stream(
         ctx.memory_block = await build_memory_context(
             _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
         )
-    config = _agent_config(conversation_id)
+    config = await _agent_config(conversation_id)
 
     payload: dict = {"decision": decision}
     if message:
@@ -385,6 +448,29 @@ async def resume_stream(
 
     async for kind, data in _stream_graph(Command(resume=payload), config, ctx, conversation_id):
         yield kind, data
+
+
+async def resume_stream(
+    conversation_id: int, user_id: int, decision: str, message: str = "", days: list[dict] | None = None
+):
+    """确认卡之后的整轮兜底：和 `chat_stream` 一样，失败要变成可见的 error 事件。
+
+    不兜底的话，SSE 会在恢复图执行时直接断掉，前端只看到卡片消失、没有报错，
+    用户会以为"点了确认但什么都没发生"。
+    """
+    try:
+        async for kind, data in _resume_stream_impl(
+            conversation_id, user_id, decision, message, days
+        ):
+            yield kind, data
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("resume_stream 失败 conv=%s", conversation_id)
+        code = getattr(exc, "code", type(exc).__name__)
+        error_message = getattr(exc, "message", None) or "继续处理失败，请重试。"
+        yield "error", {"message": error_message, "code": code}
+
 
 async def save_user_message(db, conversation_id, content) -> None:
     """用请求级 session，在流开始前调用"""
@@ -431,16 +517,42 @@ async def move_conversation(db: AsyncSession, conversation, subject_id: int | No
     await db.commit()
 
 
+async def _delete_checkpoint_thread(thread_id: str, attempts: int = 3) -> bool:
+    """删一个 checkpoint 线程；失败重试，返回最终是否清干净。
+
+    会话行已经删了，checkpoint 清理失败不该让用户看到 500 —— 但也不能静默：
+    留着一条孤儿 thread 虽然不会串会话（UUID），却会一直占库。
+    重试仍失败时由调用方记 error 日志，`scripts/gc_checkpoints.py` 可以批量回收。
+    """
+    checkpointer = runtime.checkpointer
+    if checkpointer is None:
+        return True
+    for attempt in range(attempts):
+        try:
+            await checkpointer.adelete_thread(str(thread_id))
+            return True
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "清理 checkpoint thread 失败 thread=%s attempt=%d",
+                thread_id, attempt + 1, exc_info=True,
+            )
+            if attempt + 1 < attempts:
+                await asyncio.sleep(0.2 * (attempt + 1))
+    return False
+
+
 async def delete_conversation(db, conversation) -> None:
     conv_id = conversation.id
+    thread_id = conversation.thread_id or str(conv_id)
     await conversation_repo.delete(db, conversation)
     await db.commit()
-    checkpointer = runtime.checkpointer  # ← 清 checkpoint thread
-    if checkpointer is not None:
-        try:
-            await checkpointer.adelete_thread(str(conv_id))
-        except Exception:
-            logger.warning("清理 checkpoint thread 失败 conv=%s", conv_id, exc_info=True)
+    if not await _delete_checkpoint_thread(thread_id):
+        # 不抛：会话已经删掉了，抛 500 只会让用户以为没删成功、再点一次
+        logger.error(
+            "checkpoint thread 清理失败，已留孤儿 thread=%s conv=%s；"
+            "可运行 scripts/gc_checkpoints.py 回收",
+            thread_id, conv_id,
+        )
     return None
 
 
@@ -493,7 +605,7 @@ async def quiz_followup_stream(
             _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
         )
 
-    config = _agent_config(conversation_id)
+    config = await _agent_config(conversation_id)
     # #4：会话里可能挂着待确认的中断（比如排计划），直接跑讲评会丢弃挂起 task，
     # 留下 "有 tool_calls、没有 ToolMessage" 的历史，下一次模型调用直接 400。
     if tool_mode:

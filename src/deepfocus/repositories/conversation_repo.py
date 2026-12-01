@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +17,12 @@ async def list_by_space(db: AsyncSession, space_id: int, subject_id: int | None 
 
 async def create(db: AsyncSession, space_id: int, title: str, subject_id: int | None = None):
     """创建对话；`subject_id` 为空 = 未分类。"""
-    conversation = Conversation(space_id=space_id, title=title, subject_id=subject_id)
+    conversation = Conversation(
+        space_id=space_id,
+        title=title,
+        subject_id=subject_id,
+        thread_id=uuid.uuid4().hex,
+    )
     db.add(conversation)
     await db.flush()
     return conversation
