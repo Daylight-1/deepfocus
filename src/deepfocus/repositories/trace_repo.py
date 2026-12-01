@@ -7,8 +7,18 @@ from deepfocus.models import Trace
 async def create(
     db: AsyncSession, *, user_id: int, kind: str,
     query: str | None, payload: dict, latency_ms: int | None = None,
+    conversation_id: int | None = None,
 ) -> None:
-    db.add(Trace(user_id=user_id, kind=kind, query=query, payload=payload, latency_ms=latency_ms))
+    db.add(
+        Trace(
+            user_id=user_id,
+            kind=kind,
+            query=query,
+            payload=payload,
+            latency_ms=latency_ms,
+            conversation_id=conversation_id,
+        )
+    )
     await db.flush()
 
 

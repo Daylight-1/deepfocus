@@ -23,8 +23,13 @@ from deepfocus.repositories import trace_repo
 from deepfocus.services.agent.toolbox import TelemetryWriter
 
 
-async def write_tool_trace(user_id: int, payload: dict[str, Any]) -> None:
+async def write_tool_trace(
+    user_id: int, payload: dict[str, Any], conversation_id: int | None = None
+) -> None:
     """把一条工具调用记录写进 `df_trace(kind='tool')`。
+
+    `conversation_id` 用于把“第 N 题的这次工具调用”串回会话（Agent 评测/排障）；
+    旧调用方不传也没关系，列为空。
 
     ⚠️ 失败会原样抛出：要不要吞由调用方决定（`ToolBox._trace` 会吞掉并留日志，
     因为"记账失败"不该把"工具结果"一起弄丢）。
@@ -41,19 +46,22 @@ async def write_tool_trace(user_id: int, payload: dict[str, Any]) -> None:
             query=query,
             payload=data,
             latency_ms=latency_ms,
+            conversation_id=conversation_id,
         )
         await db.commit()
 
 
-def make_tool_trace_writer(user_id: int) -> TelemetryWriter:
-    """造一个绑定好 `user_id` 的回调，签名与 `TelemetryWriter` 对齐。
+def make_tool_trace_writer(
+    user_id: int, conversation_id: int | None = None
+) -> TelemetryWriter:
+    """造一个绑定好 `user_id`（和可选会话）的回调，签名与 `TelemetryWriter` 对齐。
 
     入口装配时用：
-        toolbox = ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id))
+        toolbox = ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id, conv_id))
     （工具箱持 session 工厂，每次工具调用自己开 session —— 见 docs/AGENT.md §4.2）
     """
 
     async def write(payload: dict[str, Any]) -> None:
-        await write_tool_trace(user_id, payload)
+        await write_tool_trace(user_id, payload, conversation_id=conversation_id)
 
     return write

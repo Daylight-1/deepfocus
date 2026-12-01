@@ -44,17 +44,19 @@ def _agent_ctx(
     space_id: int | None = None,
     subject_id: int | None = None,
     llm=None,
+    conversation_id: int | None = None,
 ) -> AgentContext:
     """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。
 
     space_id 是**记忆边界**：检索、计划、统计都只在这个空间内；None = 还没空间化完的旧调用。
+    conversation_id 只用于工具留痕（评测把工具调用串回会话），不影响工具行为。
     """
     return AgentContext(
         user_id=user_id,
         toolbox=ToolBox(
             SessionLocal,
             user_id,
-            telemetry=make_tool_trace_writer(user_id),
+            telemetry=make_tool_trace_writer(user_id, conversation_id),
             space_id=space_id,
             llm=llm,
         ),
@@ -306,7 +308,10 @@ async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
     space_id = await _conversation_space_id(conversation_id)
     subject_id = await _conversation_subject_id(conversation_id)
     user_llm = await _user_llm(user_id)
-    ctx = _agent_ctx(user_id, tool_mode, space_id=space_id, subject_id=subject_id, llm=user_llm)
+    ctx = _agent_ctx(
+        user_id, tool_mode, space_id=space_id, subject_id=subject_id,
+        llm=user_llm, conversation_id=conversation_id,
+    )
     # 三层记忆（global / space / session）→ 一段文本；读不到就空串，不影响对话
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
@@ -345,6 +350,7 @@ async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
                 user_id=user_id,
                 kind="rag",
                 query=content,
+                conversation_id=conversation_id,
                 payload={
                     "status": status,
                     "error_note": error_note,
@@ -433,7 +439,10 @@ async def _resume_stream_impl(
     space_id = await _conversation_space_id(conversation_id)
     subject_id = await _conversation_subject_id(conversation_id)
     user_llm = await _user_llm(user_id)
-    ctx = _agent_ctx(user_id, space_id=space_id, subject_id=subject_id, llm=user_llm)
+    ctx = _agent_ctx(
+        user_id, space_id=space_id, subject_id=subject_id,
+        llm=user_llm, conversation_id=conversation_id,
+    )
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
             _mdb, user_id=user_id, space_id=space_id, conversation_id=conversation_id
@@ -598,7 +607,7 @@ async def quiz_followup_stream(
     subject_id = await _conversation_subject_id(conversation_id)
     ctx = _agent_ctx(
         user_id, tool_mode, space_id=space_id, subject_id=subject_id,
-        llm=await _user_llm(user_id),
+        llm=await _user_llm(user_id), conversation_id=conversation_id,
     )
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
