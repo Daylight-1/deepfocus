@@ -130,8 +130,13 @@ export const docsApi = {
  * 后端还没落地（P3），这里先不封装，避免前端接一个 404。
  */
 export const plansApi = {
-  list: (limit = 20, spaceId) =>
-    request(`/plans?limit=${limit}${spaceId ? `&space_id=${spaceId}` : ''}`),
+  list: (limit = 20, spaceId, subjectId = null) => {
+    const q = new URLSearchParams();
+    q.set('limit', String(limit));
+    if (spaceId) q.set('space_id', spaceId);
+    if (subjectId) q.set('subject_id', subjectId);
+    return request(`/plans?${q.toString()}`);
+  },
   /* 没有生效计划时后端返回 plan_id=null（不是 404），见 API.md §2.4 */
   current: (spaceId, subjectId) => {
     const q = new URLSearchParams();

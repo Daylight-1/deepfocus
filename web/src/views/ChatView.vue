@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   app,
   activeConversation,
@@ -63,6 +63,15 @@ async function loadSubjectOverview() {
   }
 }
 
+// 切空间后科目分组必须重取；否则新空间科目 id 用旧 overview 过滤，一条都显示不出来
+watch(
+  () => app.openSpaceId,
+  async () => {
+    activeSubjectId.value = null;
+    await Promise.all([loadSubjectOverview(), loadSpaceDocs()]);
+  },
+);
+
 /* 把一个空间的对话按科目分组：科目顺序跟 overview 一致，「未分类」(id=null) 在最后 */
 const subjectGroups = computed(() => {
   const list = convList.value || [];
@@ -74,7 +83,7 @@ const subjectGroups = computed(() => {
   if (!groups.length) {
     return [{ id: null, name: '全部对话', items: list }];
   }
-  return groups.filter((g) => g.id === null || g.items.length || g.name === '未分类');
+  return groups;
 });
 
 function toggleGroup(gid) {
@@ -193,7 +202,9 @@ function toggleSpace(space) {
   openSpace(space.id);
 }
 
-async function onNewConversation(spaceId, subjectId = null) {
+async function onNewConversation(spaceId, subjectId = undefined) {
+  // 组头 + 明确指定科目；顶部「新对话」不传，沿用当前选中的科目
+  if (subjectId !== undefined) activeSubjectId.value = subjectId;
   const target = spaceId || app.openSpaceId;
   // 不立即建记录：切到该空间的欢迎页，等发第一条消息时再创建
   if (target !== app.openSpaceId) {
@@ -237,7 +248,6 @@ async function confirmDelete() {
 }
 
 async function onOpenConversation(spaceId, conv, subjectId = null) {
-  activeSubjectId.value = subjectId;
   railOpen.value = true;
   // 跨空间直接切换：先把当前空间切过去，再加载这条对话
   if (app.openSpaceId !== spaceId) {
@@ -246,6 +256,8 @@ async function onOpenConversation(spaceId, conv, subjectId = null) {
     if (!app.convsBySpace[spaceId]) await loadConversations(spaceId);
   }
   await openConversation(spaceId, conv.id);
+  // 放在切空间之后：watcher 会把 activeSubjectId 清空，这里再按会话恢复
+  activeSubjectId.value = subjectId;
   sideOpen.value = false;
   // 打开对话默认停在最后一条 —— 否则每次点进来都从最顶上那条开始，
   // 看最新进展还得自己滚到底
@@ -254,6 +266,7 @@ async function onOpenConversation(spaceId, conv, subjectId = null) {
 
 async function pickSpace(space) {
   spaceMenuOpen.value = false;
+  activeSubjectId.value = null;
   await openSpace(space.id);
 }
 
@@ -580,7 +593,9 @@ function applyEvent(ev, m) {
     m.streaming = false;
     renderTick.value++; // 收尾补一次，保证终态完整（节流可能刚好压在边界）
   } else if (ev.type === 'error') {
-    m.content = `生成失败：${ev.message || ev.code}`;
+    const note = ev.message || ev.code || '生成失败';
+    // 有半截正文就保留，再追加失败标记；不要整段覆盖掉用户已经看到的内容
+    m.content = m.content ? `${m.content}\n\n⚠️ ${note}` : `⚠️ ${note}`;
     m.streaming = false;
   }
 }
@@ -965,7 +980,7 @@ function onKeydown(e) {
                         <div class="ac-dayhd">{{ m.approval.draft.title }}</div>
                         <div v-if="m.approval.draft.preview" class="ac-preview">{{ m.approval.draft.preview }}</div>
                         <div class="ac-edit-tip">
-                          {{ m.approval.draft.exists ? '同名笔记会被整篇替换' : '新建笔记' }} · {{ m.approval.draft.chars }} 字
+                          {{ m.approval.draft.exists ? '同名笔记会被整篇替换' : '新建笔记' }} · 目标科目：{{ m.approval.draft.subject || '当前对话科目' }} · {{ m.approval.draft.chars }} 字
                         </div>
                       </div>
                       <div v-else-if="m.approval.draft && m.approval.draft.days" class="ac-draft">

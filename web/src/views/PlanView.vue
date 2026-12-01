@@ -18,6 +18,7 @@ const history = ref([]);
 const subjectNames = ref([]);   // 供输入框提示（科目是空间内的分类）
 const pendingDelete = ref(null);
 const detailItem = ref(null);      // 正在看全文的那一项
+const previewPlan = ref(null);     // 正在看另一份生效计划（只读）
 const view = ref(localStorage.getItem('df.planView') || 'week');   // week | list
 
 function setView(v) {
@@ -61,7 +62,19 @@ const totalMinutes = computed(() =>
 );
 const totalHours = computed(() => (totalMinutes.value / 60).toFixed(1));
 const itemCount = computed(() => days.value.reduce((n, d) => n + (d.items || []).length, 0));
-const histRows = computed(() => history.value.filter((p) => p.plan_id !== plan.value?.plan_id));
+const histRows = computed(() =>
+  history.value.filter(
+    (p) => p.plan_id !== plan.value?.plan_id && p.status !== 'approved',
+  )
+);
+/* 同一科目可能同时有好几份 approved（起始日不同、日期区间有重叠），
+ * 页面只展示「覆盖今天、起始日最新」的那一份；剩下的必须在这里露出来，
+ * 否则左侧 rail 的计数（含全部版本）会比页面上能看到的行多。 */
+const otherActiveRows = computed(() =>
+  history.value.filter(
+    (p) => p.plan_id !== plan.value?.plan_id && p.status === 'approved',
+  )
+);
 
 /* 2026-11-28 起计划按「天」算：直接展示计划里有的天，不补满 7 天 */
 const weekDays = computed(() => days.value);
@@ -89,6 +102,15 @@ function fmtRange(weekStart, dayCount = 7) {
   const end = new Date(start);
   end.setDate(end.getDate() + Math.max(0, dayCount - 1));
   return `${pad(start.getMonth() + 1)}-${pad(start.getDate())} ~ ${pad(end.getMonth() + 1)}-${pad(end.getDate())}`;
+}
+
+/* 预览用：把一天里的条目拼成一行 */
+function dayItemsText(day) {
+  const items = day?.items || [];
+  if (!items.length) return '无安排';
+  return items
+    .map((it) => `${it.subject || '（未写科目）'} ${it.minutes || 0}′${it.detail ? ` ${it.detail}` : ''}`)
+    .join('；');
 }
 
 function dowOf(iso) {
@@ -268,7 +290,13 @@ async function load() {
           ? null
           : Number(activeSubject.value),
       ),
-      plansApi.list(20, app.openSpaceId),
+      plansApi.list(
+        100,
+        app.openSpaceId,
+        activeSubject.value === 'all' || activeSubject.value === 'none'
+          ? null
+          : Number(activeSubject.value),
+      ),
     ]);
     // 后端 current 不带科目时返回"最当前"的那份，所以要按选中的科目再滤一次
     const curSid = cur && cur.plan_id ? (cur.subject_id ?? null) : null;
@@ -532,6 +560,31 @@ watch(() => app.openSpaceId, async () => {
         </section>
       </div>
 
+      <div v-if="otherActiveRows.length" class="plan-foot">
+        <div class="product-panel" style="flex: 1">
+          <div class="panel-head"><h2>其他生效计划</h2><span>{{ otherActiveRows.length }} 份</span></div>
+          <p class="pf-rest">
+            同一科目还有别的计划在生效（起始日不同、日期有重叠）；上面只展示覆盖今天、起始日最新的那一份。
+            点一行可以查看内容，右侧垃圾桶可删除。
+          </p>
+          <div
+            v-for="h in otherActiveRows"
+            :key="h.plan_id"
+            class="p-hist"
+            @click="previewPlan = h"
+            :title="`查看计划 #${h.plan_id}`"
+          >
+            <span class="pi">{{ fmtRange(h.week_start, (h.days || []).length || 1) }}</span>
+            <span class="pt">生效中</span>
+            <span class="pm">{{ (h.days || []).length }} 天</span>
+            <button class="p-hist-x" title="删除这份计划" @click.stop="pendingDelete = h">
+              <Icon name="trash" :size="12" />
+            </button>
+            <Icon name="book" :size="12" />
+          </div>
+        </div>
+      </div>
+
       <div class="plan-foot">
         <div class="product-panel" style="flex: 1">
           <div class="panel-head"><h2>历史版本</h2><span>{{ histRows.length }} 版</span></div>
@@ -548,6 +601,41 @@ watch(() => app.openSpaceId, async () => {
         </button>
       </div>
     </template>
+
+    <!-- 没有生效计划，但可能有历史/其他版本：不能把“左边 2”变成看不见的记录 -->
+    <div v-if="!loading && !plan && (histRows.length || otherActiveRows.length)" class="plan-foot">
+      <div class="product-panel" style="flex: 1">
+        <div v-if="otherActiveRows.length" class="panel-head">
+          <h2>其他生效计划</h2><span>{{ otherActiveRows.length }} 份</span>
+        </div>
+        <p v-if="otherActiveRows.length" class="pf-rest">这是同一科目下其他在生效的计划。</p>
+        <div
+          v-for="h in otherActiveRows"
+          :key="'a' + h.plan_id"
+          class="p-hist"
+          @click="previewPlan = h"
+          :title="`查看计划 #${h.plan_id}`"
+        >
+          <span class="pi">{{ fmtRange(h.week_start, (h.days || []).length || 1) }}</span>
+          <span class="pt">生效中</span>
+          <span class="pm">{{ (h.days || []).length }} 天</span>
+          <button class="p-hist-x" title="删除这份计划" @click.stop="pendingDelete = h">
+            <Icon name="trash" :size="12" />
+          </button>
+          <Icon name="book" :size="12" />
+        </div>
+        <div v-if="histRows.length" class="panel-head" :style="otherActiveRows.length ? 'margin-top: 10px' : ''">
+          <h2>历史版本</h2><span>{{ histRows.length }} 版</span>
+        </div>
+        <p v-if="histRows.length" class="pf-rest">当前没有生效计划，下面是这个科目保存过的旧版本（点一行可删除）。</p>
+        <div v-for="h in histRows" :key="'h' + h.plan_id" class="p-hist" @click="pendingDelete = h" :title="`删除历史版本 #${h.plan_id}`">
+          <span class="pi">{{ fmtRange(h.week_start, (h.days || []).length || 1) }}</span>
+          <span class="pt">{{ h.status }}</span>
+          <span class="pm">{{ (h.days || []).length }} 天</span>
+          <Icon name="trash" :size="12" />
+        </div>
+      </div>
+    </div>
 
     <datalist id="subject-options">
       <option v-for="n in subjectNames" :key="n" :value="n" />
@@ -576,9 +664,26 @@ watch(() => app.openSpaceId, async () => {
     </Modal>
 
     <Modal
+      :open="!!previewPlan"
+      :title="previewPlan ? `计划 #${previewPlan.plan_id}` : ''"
+      :description="previewPlan ? `${fmtRange(previewPlan.week_start, (previewPlan.days || []).length || 1)} · ${(previewPlan.days || []).length} 天 · ${previewPlan.status === 'approved' ? '生效中' : '历史版本'}` : ''"
+      confirm-text="关闭"
+      @confirm="previewPlan = null"
+      @cancel="previewPlan = null"
+    >
+      <div class="dt">
+        <div v-for="d in previewPlan?.days || []" :key="d.date" class="dt-row">
+          <span>{{ d.dow || dowOf(d.date) }} {{ fmtDate(d.date) }}</span>
+          <p>{{ dayItemsText(d) }}</p>
+        </div>
+        <div class="dt-row" v-if="previewPlan?.note"><span>备注</span><p>{{ previewPlan.note }}</p></div>
+      </div>
+    </Modal>
+
+    <Modal
       :open="!!pendingDelete"
       title="删除计划"
-      :description="pendingDelete ? `计划 #${pendingDelete.plan_id}（${fmtRange(pendingDelete.week_start)}）会被永久删除，不能恢复。` : ''"
+      :description="pendingDelete ? `计划 #${pendingDelete.plan_id}（${fmtRange(pendingDelete.week_start, (pendingDelete.days || []).length || 1)}）会被永久删除，不能恢复。` : ''"
       confirm-text="删除"
       danger
       @confirm="confirmDelete"
@@ -662,6 +767,12 @@ html[data-scene="dark"] .day-col { background: rgba(255, 255, 255, 0.05); }
 .p-hist .pi { flex: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
 .p-hist .pt { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(20, 22, 26, 0.05); }
 .p-hist .pm { font-variant-numeric: tabular-nums; }
+.p-hist-x {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-3); cursor: pointer;
+}
+.p-hist-x:hover { background: rgba(214, 69, 69, 0.1); color: var(--danger); }
 
 /* 新建表单 */
 .plan-form {
