@@ -132,7 +132,10 @@ class PlanTools(BaseTools):
         args = {"limit": limit}
         try:
             async with self._session() as db:
-                plans = await plan_repo.list_by_user(db, self._user_id, limit)
+                # 空间是记忆边界：Agent 也只能看当前空间的计划，不能把别的空间带进来
+                plans = await plan_repo.list_by_user(
+                    db, self._user_id, limit, space_id=self._space_id
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("list_plans 查询失败", exc_info=True)
             result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
@@ -165,8 +168,12 @@ class PlanTools(BaseTools):
             # 查和删在一个 session 里：否则"查到之后被别的请求删掉"的窗口会漏
             async with self._session() as db:
                 plan = await plan_repo.get_by_id(db, self._user_id, plan_id)
-                if plan is None:
-                    result = _denied(PlanNotFound(f"计划「{plan_id}」不存在，或不属于当前用户"))
+                if plan is None or (
+                    self._space_id is not None and plan.space_id != self._space_id
+                ):
+                    result = _denied(
+                        PlanNotFound(f"计划「{plan_id}」不存在，或不属于当前空间")
+                    )
                     await self._trace("delete_plan", args, result, started)
                     return result
 
