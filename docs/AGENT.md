@@ -43,7 +43,7 @@
 | 1 | **自主决策** | 同一句话，模型可能查 0 次、1 次、3 次工具；**没有任何写死的调用顺序** | 评测集里同 topic 的 tool 序列不固定 | ⚠️ 机制在、**未验**：`bind_tools(ALL_TOOLS)` 无写死顺序，但评测集为 0，"序列不固定"拿不出数字 |
 | 2 | **多步执行** | 第 1 次工具的结果**改变**第 2 次的参数（不是并行查完就拼答案） | `df_trace` 里 `tool_round ≥ 2` 的题占比 | ⚠️ **未验（无 e2e 证据）**：图容许多轮（`MAX_TOOL_ROUNDS=4`），但"≥2 轮占比"0 数据；要真库 + Docker，当前未起 |
 | 3 | **人在环** | `interrupt` → 用户提意见 → `resume`，**改完的结果确实不一样** | `confirm(action=revise)` 的回归测试 | ✅ **2/3**：approve/reject 真库实测（plan#19 落库 7 天、拒绝一行不写）；❌ `edit` 分支未实现（`ResumeIn.decision` 只有 approve/reject） |
-| 4 | **状态持久化** | 断开 / 重启后能接着跑（checkpoint，`thread_id = conversation_id`） | 同一 thread 二次 `ainvoke` 不丢上下文 | ✅ 主体在：`AsyncPostgresSaver` + `thread_id=str(conversation_id)`；刷新后 `GET /conversations/{id}/pending` 把确认卡捞回（实测）。⚠️ "进程重启后接着跑"未单独复验 |
+| 4 | **状态持久化** | 断开 / 重启后能接着跑（checkpoint，`thread_id = df_conversation.thread_id`） | 同一 thread 二次 `ainvoke` 不丢上下文 | ✅ 主体在：`AsyncPostgresSaver` + `df_conversation.thread_id`（UUID hex，2026-12-01 从自增 id 解耦）；刷新后 `GET /conversations/{id}/pending` 把确认卡捞回（实测）。⚠️ "进程重启后接着跑"未单独复验 |
 | 5 | **失败重规划** | 工具 `degraded` 后，模型换参数重试或改换工具，**而不是整轮 500** | 注入降级的 e2e | ⚠️ **未验**：三态包装在（异常不冒泡、不整轮 500），但"degraded 后换参数重试"没有任何 e2e（依赖真库注入降级） |
 | 6 | **可观测可评测** | 每次调用有 trace；能算工具选择准确率 / 任务完成率 | `df_trace(kind='tool')` + `eval/agent/` | ⚠️ 部分：trace 在（`kind='tool'`，含 `tool_round`）；`eval/agent/` **不存在**；`/admin/metrics` 还没聚合 tool 维度 |
 | 7 | **权限最小化** | 工具 schema 里没有 `user_id`；写工具必须经用户确认 | 单测断言 `tool_call_schema` | ⚠️ 设计成立、**回归网缺**：10 个工具签名里都没有 `user_id`（代码即证）；`save_plan`/`delete_plan` 有 `interrupt`；但 §9 要求的"schema 里搜不到 `user_id`"用例 **未写**（tests 里 0 处 `tool_call_schema`），且 2 个记忆写工具（`remember_space` / `remember_global`）**不确认**（§6.4 A2/A11） |
@@ -412,7 +412,7 @@ Agent 计划工具（services/agent/toolbox/plan.py）────────�
 | `remember_global(content, kind="preference")` | 记一条**跨空间有效**的偏好/事实（身份、长期目标、表达偏好） | `scope="global"`，`space_id=None` | `kind` ∈ `preference` / `fact` |
 | `list_notes(limit=20)` | 列当前空间的笔记（标题 / 块数 / 更新时间） | 只读 | `list_notes` |
 | `read_note(title, max_chars=6000)` | 按标题读全文（截断） | 只读 | `read_note` |
-| `write_note(title, content)` | 新建或**覆盖**一篇笔记（同名幂等，切分+向量化） | **需确认**（interrupt） | `write_note` |
+| `write_note(title, content, subject="")` | 新建或**覆盖**一篇笔记（同名幂等，切分+向量化）；`subject` 只在当前空间内解析，留空 = 当前对话科目 | **需确认**（interrupt，卡上带目标科目） | `write_note`；确认期间科目被删 → `denied`（不靠 FK 500） |
 | `delete_note(title)` | 删除一篇笔记（文档+分块，不可恢复） | **需确认**（interrupt） | `delete_note` |
 | `recall_memory(limit=10)` | 看看现在记住了什么（全局 + 当前空间） | 只读 | `limit` 1~20 |
 
@@ -510,7 +510,7 @@ async def search_notes(query: str, top_k: int = 6, *, runtime: ToolRuntime[Agent
 调用方（`chat_stream` / 将来的 `plan_service`）：
 
 ```python
-config = {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+config = {"configurable": {"thread_id": await _thread_id(conversation_id)}, "recursion_limit": 36}
 ctx = AgentContext(
     user_id=user_id,
     toolbox=ToolBox(SessionLocal, user_id, telemetry=make_tool_trace_writer(user_id)),  # 传工厂，不传 session
@@ -847,8 +847,8 @@ dispatch(1) + 4 轮 × 4 步(16) + fallback(1) = 18
 **恢复三件事**（都是踩过的坑，见 `PITFALLS.md` #19/#20）：
 1. `ainvoke(Command(resume=...), config, context=ctx)` —— **必须重新传 `context`**，否则 `runtime.context` 是 `None`；
 2. **不要传 `state`**（见 §5.2）；
-3. `graph.py` 把 `__interrupt__` 翻成 `pending_approval` 时补 `thread_id`（`= str(conversation_id)`）——
-   `Runtime` 拿不到 `config`，会话 id 只有调用方知道。
+3. `graph.py` 把 `__interrupt__` 翻成 `pending_approval` 时补 `thread_id`（`df_conversation.thread_id`，UUID hex）——
+   `Runtime` 拿不到 `config`，服务层在生成 `config` 时从会话行查出 UUID 再传入。
 
 ### 5.7 流式与事件：`sources` 靠 custom 事件，不靠"等流结束"
 
@@ -861,7 +861,7 @@ ctx = AgentContext(user_id=user_id,
                    tool_mode=settings.rag_prepass == 0)
 state = {"messages": [HumanMessage(content=content)], "mode": "chat",
          "retrieved": chunks, "tool_rounds": 0, "cited_chunks": [], "revision_round": 0}
-    config = {"configurable": {"thread_id": str(conversation_id)}, "recursion_limit": 22}
+    config = {"configurable": {"thread_id": await _thread_id(conversation_id)}, "recursion_limit": 36}
 
     async for mode, payload in runtime.graph.astream(state, config, context=ctx,
                                                      stream_mode=["messages", "custom"]):

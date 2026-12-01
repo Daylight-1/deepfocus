@@ -259,7 +259,7 @@ HTTP → middleware(分配 request_id)
 ```
 POST /conversations/{id}/messages
    模型决定调 save_plan
-   → 工具内部 interrupt(...) → 图停在 checkpoint（thread_id = conversation_id）
+   → 工具内部 interrupt(...) → 图停在 checkpoint（thread_id = df_conversation.thread_id，UUID）
    → _stream_graph 收到 __interrupt__ → SSE {"type":"pending_approval", ...}
    → 流结束；前端渲染确认卡
 
@@ -273,7 +273,7 @@ POST /conversations/{id}/resume  {decision: "approve"|"reject", message?}
   （中断时没有正文产出，消息列表里根本没有它）。
 - ⭐ **新消息进来先收尾**：`_settle_pending()` 用 `reject` 把悬挂的中断结掉，
   否则历史里留下孤立 `tool_calls` → 下一次模型调用直接 400。
-- **`thread_id` 语义（ADR-007）不变**：一个 conversation = 一个 thread（`thread_id = str(conversation_id)`）。
+- **`thread_id` 语义（ADR-007，2026-12-01 修正）**：一个 conversation 对应一个 thread，但 thread_id 是 `df_conversation.thread_id`（UUID hex），**不再等于** `str(conversation_id)`；自增 id 可能被序列回退复用，直接用会串会话。
 - ⚠️ **一处已知缺口**（详见 §11.4）：
   1. `resume` **只有 approve / reject，没有 `edit`** —— 用户不能"改两个参数再放行"，只能 reject 让模型重排。
 - ✅ **2026-11-27 已清理**：`state.mode` 恒为 `"chat"` 的假分支、`plan_model`、`approval` 三个死节点/死字段全部删除。
@@ -495,7 +495,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 > 2026-11-14 审查 → 2026-11-15 修订。第一版曾主张"chat 去 checkpointer、`df_message` 唯一真相"，**已否决**：与 agent-service-toolkit（4.5k★）、mirobody（生产）等社区实践相反，且未来上工具/推理后，纯文本重放会丢失 tool_calls 与 reasoning（mirobody 删除 424 行重放代码的原始教训）。
 
-- **背景**：AI 回复曾同时存在于三处——checkpointer、生成器内的 `full` 字符串、`df_message`。`chat_stream` 只把当前一句放进 state，**历史实际由 checkpoint 按 `thread_id = conversation_id` 恢复**。三个故障：断开丢投影（`finally` 外才写）、删除会话留孤儿 thread、投影与 AI 记忆缺乏明确边界。
+- **背景**：AI 回复曾同时存在于三处——checkpointer、生成器内的 `full` 字符串、`df_message`。`chat_stream` 只把当前一句放进 state，**历史实际由 checkpoint 按会话的 `thread_id`（UUID）恢复**。三个故障：断开丢投影（`finally` 外才写）、删除会话留孤儿 thread、投影与 AI 记忆缺乏明确边界。
 - **决策**：
   1. **双轨分工，写成不可违的三层铁律**（这是本 ADR 的核心，任何后续改动不得违反）：
      - **AI 上下文 → 只从 checkpoint 恢复**（`chat_stream` 只传当前一句）
@@ -503,7 +503,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
      - **`aget_state` → 只服务图执行与调试，永不进入 API 层**
   2. **断开容忍**：投影缺一句就是缺，前端把它渲染为「生成时连接中断」，**禁止回 checkpoint 补写**（补写即双写，双真相换个地方复活）。写入用 `asyncio.shield()` 保护，详见「代价」。
   3. **投影的消息形态**：`df_message` 增 `kind` 字段（可空，`chat` / `tool`），本期只写 `chat`；RAG 上线后按需写入 `tool` 摘要。投影**只记可读文本，不记原始 tool_calls JSON**（原始结构归 checkpoint）。
-  4. **thread 语义统一**：**一个 conversation = 一个 thread**（`thread_id = str(conversation_id)`）。**Plan 是 mode 不是 thread**——实现形态必须是**一张 StateGraph + state 内 `mode` 字段 + 条件路由**（chat 链 / plan 链）。
+  4. **thread 语义统一**：**一个 conversation = 一个 thread**（`thread_id = df_conversation.thread_id`，UUID hex；**不再**等于 `str(conversation_id)`，2026-12-01 修正）。**Plan 是 mode 不是 thread**——实现形态必须是**一张 StateGraph + state 内 `mode` 字段 + 条件路由**（chat 链 / plan 链）。
      - ⚠️ **反例（禁止）**：Plan 做成第二张图却共用 conversation 的 `thread_id`——两张 state 结构不同的图往同一个 thread 写 checkpoint，channel 互相覆盖，状态直接错乱。
 - **理由**：
   - 与社区主流一致：agent-service-toolkit 无消息表、历史全走 checkpoint；mirobody 明确注释「checkpointer for execution state, own table for the readable transcript 是标准生产形态」
@@ -512,7 +512,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 - **代价 / 实现约束**：
   - **`finally` 里写库必须 `asyncio.shield()`**：客户端断开时 `CancelledError` 会传进 `finally`，其中新起的 `await`（新 session 写库）**可能被二次取消**，投影照样缺。`shield` = 给协程套保护罩：取消信号打在外层、内层继续执行到完成；外层 `await shield()` 处仍会收到 `CancelledError`，须吞掉且不依赖返回值。
   - 即便 shield，进程被强杀仍可能丢最后一句 —— **投影完整性是"尽力而为"**，在 ADR 里明确容忍，不引入补偿逻辑。
-  - 删除会话时 `adelete_thread(str(conversation_id))`；checkpointer 为 None 或表不存在时视为已删（容错照 game-designer）。
+  - 删除会话时 `adelete_thread(conversation.thread_id)`（UUID；清理失败重试 3 次，还不成就记 error 日志，用 `scripts/gc_checkpoints.py` 回收孤儿）；checkpointer 为 None 或表不存在时视为已删（容错照 game-designer）。
   - 投影与 AI 记忆存在瞬时差（断开那一句）：**接受，不补偿**。
 - **状态**：✅ 已决策（2026-11-15）。实施项：①`conversations.py` 的 `save_assistant_message` 进 `finally` + `asyncio.shield`；②`delete_conversation` 增 `adelete_thread`；③`df_message` 加 `kind` 列；④ARCH §4.3 thread 语义改为"一个对话一个 thread、Plan 是 mode"。
 

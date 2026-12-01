@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.35
+# DeepFocus · 接口契约 v3.44
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -213,8 +213,8 @@
 | `revising` | 按意见重排 |
 
 > ⚠️ **本节是「计划流」的设计约定，别当全站 SSE 规范用**（v3.25 注）。当前真正在跑的 SSE 只有 §4.8（聊天）和 §4.6.1 的 `resume`，
-> 它们的 `type` 只有 `title` / `thought` / `stage` / `sources` / `delta` / `pending_approval` / `end` ——
-> **没有 `ping` 心跳、也没有 `error` 事件**（原因见 §4.8 的校正段落；`thought` 是 v3.27 加的过程事件）。
+> 它们的 `type` 有 `title` / `thought` / `stage` / `sources` / `quiz` / `delta` / `pending_approval` / `error` / `end` ——
+> **没有 `ping` 心跳；`error` 是 2026-12-01 补的事件**（服务层把 setup / 图执行失败兜成可见错误，见 §4.8）。
 
 ### 2.2 POST /plans/generate
 
@@ -224,7 +224,8 @@
 
 **⭐ `thread_id` 的语义（v3.20 澄清，与 ADR-007 / ARCH §4.3 对齐）**
 
-- **一个对话 = 一个 thread**：`thread_id = str(conversation_id)`，**不是**"一次计划生成一个 thread"。
+- **一个对话 = 一个 thread**：`thread_id = df_conversation.thread_id`（UUID hex），**不等于** `str(conversation_id)` ——
+  自增 id 可能被序列回退复用，直接用会串会话（2026-12-01 修正，迁移 `a7b8c9d0e1f2`）。
 - **Plan 是同一张图里的一个 `mode`**，不是第二张图。中断态只属于这个会话。
 - 前端把 `pending_approval` 里拿到的 `thread_id` **原样**带回 `/plans/confirm`，不要自己拼。
 - ⚠️ 旧示例里的 `plan-u1-20261109-a3f2` 已作废 —— 那种"计划独立 thread"的写法会和会话的 checkpoint 抢同一个 thread（ADR-007 记的反例）。
@@ -249,7 +250,7 @@ data: {"type":"stage","stage":"analyzing","message":"分析薄弱科目…"}
 
 data: {"type":"stage","stage":"drafting","message":"生成计划草案…"}
 
-data: {"type":"pending_approval","thread_id":"17","revision_round":0,"question":"这样安排行吗？你最近 LangGraph 掉了两天，我放到了周一和周六。","draft":{"week_start":"2026-11-09","days":[{"date":"2026-11-09","dow":"周一","items":[{"subject":"LangGraph","minutes":90,"reason":"中断章掌握一般，补一次"}]}],"note":"总计 8.2 小时"}}
+data: {"type":"pending_approval","thread_id":"8e8822c2369b3a5549229211dd92a123","revision_round":0,"question":"这样安排行吗？你最近 LangGraph 掉了两天，我放到了周一和周六。","draft":{"week_start":"2026-11-09","days":[{"date":"2026-11-09","dow":"周一","items":[{"subject":"LangGraph","minutes":90,"reason":"中断章掌握一般，补一次"}]}],"note":"总计 8.2 小时"}}
 
 data: {"type":"end"}
 ```
@@ -279,7 +280,7 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 ```json
 {
-  "thread_id": "17",
+  "thread_id": "8e8822c2369b3a5549229211dd92a123",
   "action": "reject",
   "message": "周三晚上我真的没空，周日下午可以加两小时"
 }
@@ -287,7 +288,7 @@ data: {"type":"approved","plan_id":42,"plan":{"week_start":"...","days":[...],"n
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `thread_id` | string | ✅ | 上一轮 `pending_approval` 里拿到的（= `str(conversation_id)`），**原样回传，不要自己拼** |
+| `thread_id` | string | ✅ | 上一轮 `pending_approval` 里拿到的（`df_conversation.thread_id`，UUID hex），**原样回传，不要自己拼** |
 | `action` | string | ✅ | `approve` / `edit` / `reject` |
 | `days` | array | ⚠️ | `edit` 时必填：用户改完的**完整**计划，结构同 `draft.days`（不是增量补丁，避免"合并逻辑"变成第二个真相源） |
 | `message` | string | ⚠️ | `reject` 时必填，≤200 字。会被当作"用户拒绝理由"回灌给模型 |
@@ -674,7 +675,7 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 {"pending": {"action": "save_plan", "week_start": "2026-11-30",
              "question": "确认保存「2026-11-30」这一周的计划吗？",
              "draft": {"week_start": "2026-11-30", "days": "[PlanDay]", "note": "..."},
-             "thread_id": "17"}}
+             "thread_id": "8e8822c2369b3a5549229211dd92a123"}}
 ```
 
 没有待确认时返回 `{"pending": null}`。
@@ -685,8 +686,9 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 |---|---|---|
 | `save_plan` | `week_start` + `question` + `draft{week_start, days, note}` | 存/覆盖某一周的计划；`draft` 可直接渲染成计划卡 |
 | `delete_plan` | `plan_id` + `question` | 删计划；**没有 `draft`**，前端按 `plan_id` 显示"要删 #42" |
+| `write_note` | `title` + `subject` + `question` + `draft{title, subject, exists, chars, preview}` | 写/覆盖笔记；`subject` 是确认时的目标科目名（空 = 当前对话科目） |
 
-⭐ 两种载荷都带 `thread_id`。为什么需要它：中断只活在 checkpoint 里，SSE 那条流结束就没了；用户刷新/切走再回来，
+⭐ 三种载荷都带 `thread_id`（UUID hex）。为什么需要它：中断只活在 checkpoint 里，SSE 那条流结束就没了；用户刷新/切走再回来，
 消息列表里没有卡片（中断时没产出正文）——不查一次就永远点不了。
 
 **`POST /conversations/{id}/resume`（SSE，事件表同 §4.8；⚠️ 不会推 `title`——改名只发生在发新消息那一步）**
@@ -884,7 +886,9 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 | `stage` | `{"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}` | 降级/进度提示，可多次。⚠️ **当前只有一个取值**：检索链路抛异常才推一次（"复习进度"之类的阶段文案还没接） |
 | `sources` | 见下方「`sources` 事件」 | RAG 召回的参考资料，**有命中才推一次**，位置在第一个 `delta` 之前 |
 | `delta` | `{"type":"delta","conversation_id":93,"text":"检查点"}` | **增量**文本，可多次；前端累加，不是替换。⚠️ v3.27 起正文由"收工时单独一次流式调用"产生，所以 delta 数量多、单条短 |
-| `pending_approval` | `{"action":"save_plan","week_start":"2026-11-30","question":"…","draft":{…},"thread_id":"93","type":"pending_approval"}` | **v3.25 新增**：模型要写库（存/删计划）时图中断，推一次后这条流就结束（不再有正文）。载荷同 §4.6.1 的 `pending` |
+| `quiz` | `{"type":"quiz","conversation_id":93,"items":[{"id":12,"stem":"…","options":["…"]}]}` | **v3.34 新增**：AI 出题卡片；`items` 里没有 `answer_index`（防泄题），前端渲染成可直接作答的卡片 |
+| `pending_approval` | `{"action":"save_plan","week_start":"2026-11-30","question":"…","draft":{…},"thread_id":"8e8822c2369b3a5549229211dd92a123","type":"pending_approval"}` | **v3.25 新增**：模型要写库（存/删计划、写笔记）时图中断，推一次后这条流就结束（不再有正文）。`thread_id` 是 UUID hex，前端原样回传 |
+| `error` | `{"type":"error","conversation_id":93,"code":"DB_UNAVAILABLE","message":"本轮回答失败，请重试。"}` | **2026-12-01 新增**：服务层整轮兜底（setup / prepass / 图执行任一失败）。有半截正文时前端保留正文、追加失败标记；`code` 可能是业务错误码或异常类名 |
 | `end` | `{"type":"end"}` | 流结束，前端收到后关闭连接 |
 
 ⭐ **典型事件顺序（v3.27，一次"查资料"的提问）**：
@@ -895,10 +899,10 @@ thought(step=1) → sources → thought(step=2) → delta × N → end
 
 说明：`thought` 是过程（决策理由），`delta` 是结果（正文）；两者**不能混** —— 把 `thought` 拼进正文会让用户看到"我先查一下"这类过程话术。
 
-⚠️ **`ping` / `error`：文档约定里有，当前代码不推**（v3.25 校正）。
+⚠️ **`ping` / `error`（2026-12-01 更新）**：
 - `ping`：`fastapi.sse.EventSourceResponse` 只是 `text/event-stream` 的 `StreamingResponse`，**不发心跳**。就算以后加了，也是 SSE 注释行（`: ping`），不是 `{"type":"ping"}` 事件 —— 前端 `streamSSE` 只认 `data:` 开头，收到注释会直接跳过。
-- `error`：`conversations.py` 里没有 `yield {"type":"error"}`。建流前的失败（401 / 无效 `conversation_id` / 请求体不合法）走 §0 的 JSON 错误响应；**流开始之后**抛异常就是直接断流（没有 `end`）。
-- 所以前端必须两条腿走路：`error` 分支保留（将来接上不用改），同时把「fetch 抛异常 / 流意外结束」当失败处理。
+- `error`：**chat 和 resume 两条流都会推**（`chat_stream` / `resume_stream` 的整轮 wrapper）。建流前的失败（401 / 无效 `conversation_id` / 请求体不合法）仍走 §0 的 JSON 错误响应；**流开始之后**的异常会变成 `error` 事件再正常结束，不再直接断流。
+- 前端仍要两条腿走路：`error` 事件 + 「fetch 抛异常 / 流意外结束」都当失败处理。
 
 ⚠️ **`reasoning` 已下线（v3.26）**：生成模型换成 `deepseek-v4.1-flash-1017` 后不再返回 `reasoning_content`，这条事件不再推送。
 
@@ -920,7 +924,7 @@ data: {"type":"end"}
 ```
 data: {"type":"delta","conversation_id":93,"text":"我把下周排好了，"}
 
-data: {"type":"pending_approval","action":"save_plan","week_start":"2026-11-30","question":"确认保存「2026-11-30」这一周的计划吗？同一周会覆盖旧版。","draft":{"week_start":"2026-11-30","days":[…],"note":"总计 8.2 小时"},"thread_id":"93"}
+data: {"type":"pending_approval","action":"save_plan","week_start":"2026-11-30","question":"确认保存「2026-11-30」这一周的计划吗？同一周会覆盖旧版。","draft":{"week_start":"2026-11-30","days":[…],"note":"总计 8.2 小时"},"thread_id":"8e8822c2369b3a5549229211dd92a123"}
 
 data: {"type":"end"}
 ```
@@ -1391,7 +1395,7 @@ data: {"type":"end"}
 | `days` | jsonb | 计划正文 |
 | `note` | text | 汇总说明 |
 | `status` | varchar(20) | `approved` / `superseded`（`draft` 预留，当前不写） |
-| `thread_id` | varchar(80) | `= str(conversation_id)`：计划在哪次对话里生成（ADR-007：一个对话一个 thread，不做"计划独立 thread"） |
+| `thread_id` | varchar(80) | `= df_conversation.thread_id`（UUID hex，2026-12-01 起）：计划在哪次对话里生成（ADR-007：一个对话一个 thread，不做"计划独立 thread"） |
 | `created_at` | timestamptz | 默认 `now()` |
 
 ⭐ 每次 approve：旧计划 `approved → superseded`，新记录**直接以 `approved` 落库**，同一事务内完成；靠部分唯一索引 `(user_id, space_id, week_start) where status='approved'` 兜底"一个用户在同一空间里一周只有一份生效计划"。
@@ -1831,3 +1835,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.41 | 2026-11-30 | **填空题型**：出题 `types` 增加 `fill`；题干用 `___` 标空，`answer.blanks` 存每空可接受写法；作答 body 支持 `{text}`（单空）/`{blanks}`（多空）；判分做全半角/空白归一化，分数与小数（`1/2` ↔ `0.5`）按数值等价；题库/练习/聊天卡片支持填空输入 |
 | v3.42 | 2026-11-30 | **简答题 + rubric 判分**：出题 `types` 增加 `short`；`answer` 存 `reference/rubric/max_score`；`/questions/{id}/answer` 用模型逐采分点评分，返回 `score/max_score/feedback/points/attempt_id`；新增 `df_question_attempt` 存每次作答，`quiz-followup` 按 `attempt_id` 读判分结果，避免重复调用模型 |
 | v3.43 | 2026-11-30 | **计算题 + SymPy 校验**：出题 `types` 增加 `calc`；`answer` 存 `final_answer`（多结果用 `;`）；作答 body 用 `{text, final}`；final 先过 SymPy 等价校验（支持 `x**2`、分数/小数、多结果），不等价直接判错；`AnswerOut/attempt` 增加 `final_ok`；前端题库/练习/聊天卡片支持计算题过程 + 最终答案 |
+| v3.44 | 2026-12-01 | **review 修复 + `thread_id` 解耦**：`df_conversation.thread_id`（UUID hex，迁移 `a7b8c9d0e1f2`）取代 `str(conversation_id)`，checkpoint 清理按 UUID；SSE `error` 事件（chat / resume 整轮兜底，带 `code`）；`write_note` 支持 `subject`（只在当前空间内解析，确认卡带目标科目；确认期间科目被删 → `denied`，不是 FK 500）；新笔记先写 `df_document` 再写 chunk（修复合外键违约）；资料 PATCH 不带 `subject_id` 时不再把科目清空 |
