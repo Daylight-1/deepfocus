@@ -35,7 +35,7 @@ E:\DeepFocus\
 │   └── RAG_EVAL.md                   评测方法论（为什么"找到"≠"够用"）
 ├── eval\                             ⭐ 评测产物（数据集 / 基线 / 结果）
 │   ├── rag\                          73 条标注集 + baseline.json + runs/reports
-│   └── （agent\ 未建：P5 评测尚未开始）
+│   └── agent\                       40 回归 + 18 能力 + 2 故障（脚本 eval/agent/）
 ├── scripts\                          ⭐ 离线脚本（不走 HTTP，不进服务进程）
 │   ├── _common.py                    脚本共用工具（语料目录解析）
 │   ├── metrics.py / set_password.py  运维指标 / 改密码（交互式不回显）
@@ -118,7 +118,7 @@ E:\DeepFocus\
 │   │   ├── conversation.py / message.py / study_record.py / plan.py
 │   │   ├── memory.py                 ⭐ df_memory（三层作用域）
 │   │   ├── question.py               ⭐ df_question / df_mistake / df_question_attempt
-│   │   ├── trace.py                  df_trace（rag / tool / chat 三类）
+│   │   ├── trace.py                  df_trace（rag / tool / chat 三类；conversation_id 供评测关联）
 │   │   ├── document.py               ⭐ df_document（文档表，含 raw_text）
 │   │   └── document_chunk.py         ⭐ df_document_chunk（vector 1024）
 │   ├── agent\                        ⭐ 图，不懂 HTTP / DB
@@ -148,6 +148,7 @@ E:\DeepFocus\
 │   │   ├── node_policies.py          节点级重试/缓存策略（LLM 重试；纯节点缓存）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
 │   │   ├── graph.py                  ⭐ 编译：6 节点、只有 2 条静态边，其余全走 Command
+│   │   ├── middleware.py             评测用工具故障注入（生产默认 no-op）
 │   │   ├── runtime.py                checkpointer 生命周期
 │   │   └── tools\                    ⭐ 10 个工具的 schema 合同（本包不许 import sqlalchemy）
 │   │       ├── notes.py              search_notes / fetch_chunk_context

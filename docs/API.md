@@ -1,4 +1,4 @@
-# DeepFocus · 接口契约 v3.44
+# DeepFocus · 接口契约 v3.45
 
 > **前后端都按这份文档干活。改契约要双方同意。**
 >
@@ -1439,13 +1439,15 @@ data: {"type":"end"}
 |---|---|---|
 | `id` | bigserial PK | |
 | `user_id` | bigint | 索引 `(user_id, created_at)` |
+| `conversation_id` | bigint | 可空。**v3.45 新增**：关联对话；索引 `(user_id, conversation_id, created_at)`。Agent 评测按它把工具调用串回会话，旧记录为空 |
 | `kind` | varchar(20) | `rag`（检索）/ `tool`（工具调用）/ `chat`（整轮对话） |
 | `query` | text | 可空，检索词或用户输入 |
 | `payload` | jsonb | 结构化明细：召回 chunk + 分数 / 工具名 + 参数 + 返回 / token 数 |
 | `latency_ms` | int | 可空，本段耗时 |
 | `created_at` | timestamptz | 默认 `now()` |
 
-⭐ **第一阶段只写不读**——先攒数据，核心闭环跑通后做 RAG 召回率 / Agent 工具调用准确率评估，数据从这儿出。
+⭐ **先写后读**——一开始只攒数据；现在运维看板读 `kind='rag'` / `kind='tool'` 做聚合，
+`eval/agent/` 也按 `conversation_id` 读工具调用做 Agent 评测。
 
 ### 5.8 df_document_chunk（RAG 语料表，2026-11-14 新增）
 
@@ -1836,3 +1838,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.42 | 2026-11-30 | **简答题 + rubric 判分**：出题 `types` 增加 `short`；`answer` 存 `reference/rubric/max_score`；`/questions/{id}/answer` 用模型逐采分点评分，返回 `score/max_score/feedback/points/attempt_id`；新增 `df_question_attempt` 存每次作答，`quiz-followup` 按 `attempt_id` 读判分结果，避免重复调用模型 |
 | v3.43 | 2026-11-30 | **计算题 + SymPy 校验**：出题 `types` 增加 `calc`；`answer` 存 `final_answer`（多结果用 `;`）；作答 body 用 `{text, final}`；final 先过 SymPy 等价校验（支持 `x**2`、分数/小数、多结果），不等价直接判错；`AnswerOut/attempt` 增加 `final_ok`；前端题库/练习/聊天卡片支持计算题过程 + 最终答案 |
 | v3.44 | 2026-12-01 | **review 修复 + `thread_id` 解耦**：`df_conversation.thread_id`（UUID hex，迁移 `a7b8c9d0e1f2`）取代 `str(conversation_id)`，checkpoint 清理按 UUID；SSE `error` 事件（chat / resume 整轮兜底，带 `code`）；`write_note` 支持 `subject`（只在当前空间内解析，确认卡带目标科目；确认期间科目被删 → `denied`，不是 FK 500）；新笔记先写 `df_document` 再写 chunk（修复合外键违约）；资料 PATCH 不带 `subject_id` 时不再把科目清空 |
+| v3.45 | 2026-12-01 | **`df_trace.conversation_id`（迁移 `b8c9d0e1f2a3`）**：工具/检索留痕带上会话 id，Agent 评测按 `conversation_id` 精确关联工具调用；运维聚合接口不变。另：`eval/agent/` 40 条评测（20/12/8 三层）上线，`PlanTools.list_plans/delete_plan` 补空间过滤 |

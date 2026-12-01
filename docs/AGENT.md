@@ -45,7 +45,7 @@
 | 3 | **人在环** | `interrupt` → 用户提意见 → `resume`，**改完的结果确实不一样** | `confirm(action=revise)` 的回归测试 | ✅ **2/3**：approve/reject 真库实测（plan#19 落库 7 天、拒绝一行不写）；❌ `edit` 分支未实现（`ResumeIn.decision` 只有 approve/reject） |
 | 4 | **状态持久化** | 断开 / 重启后能接着跑（checkpoint，`thread_id = df_conversation.thread_id`） | 同一 thread 二次 `ainvoke` 不丢上下文 | ✅ 主体在：`AsyncPostgresSaver` + `df_conversation.thread_id`（UUID hex，2026-12-01 从自增 id 解耦）；刷新后 `GET /conversations/{id}/pending` 把确认卡捞回（实测）。⚠️ "进程重启后接着跑"未单独复验 |
 | 5 | **失败重规划** | 工具 `degraded` 后，模型换参数重试或改换工具，**而不是整轮 500** | 注入降级的 e2e | ⚠️ **未验**：三态包装在（异常不冒泡、不整轮 500），但"degraded 后换参数重试"没有任何 e2e（依赖真库注入降级） |
-| 6 | **可观测可评测** | 每次调用有 trace；能算工具选择准确率 / 任务完成率 | `df_trace(kind='tool')` + `eval/agent/` | ⚠️ 部分：trace 在（`kind='tool'`，含 `tool_round`）；`eval/agent/` **不存在**；`/admin/metrics` 还没聚合 tool 维度 |
+| 6 | **可观测可评测** | 每次调用有 trace；能算工具选择准确率 / 任务完成率 | `df_trace(kind='tool')` + `eval/agent/` | ✅ **2026-12-01 Step 2**：`eval/agent/` 40 条（golden 20 / regression 12 / challenge 8），程序判工具+状态，LLM 裁判判答案；单次 40/40、均分 9.13。⚠️ 仍缺：跑 3 次报区间、裁判人工校准、LangSmith Experiment |
 | 7 | **权限最小化** | 工具 schema 里没有 `user_id`；写工具必须经用户确认 | 单测断言 `tool_call_schema` | ⚠️ 设计成立、**回归网缺**：10 个工具签名里都没有 `user_id`（代码即证）；`save_plan`/`delete_plan` 有 `interrupt`；但 §9 要求的"schema 里搜不到 `user_id`"用例 **未写**（tests 里 0 处 `tool_call_schema`），且 2 个记忆写工具（`remember_space` / `remember_global`）**不确认**（§6.4 A2/A11） |
 
 ### 1.2 不做的事：分两类，别混成一锅
