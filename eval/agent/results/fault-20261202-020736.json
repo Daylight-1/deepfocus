@@ -1,0 +1,91 @@
+{
+  "generated_at": "2026-12-01T18:07:36.142876+00:00",
+  "base_url": "http://127.0.0.1:8011/api/v1",
+  "space": "评测空间",
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "pass_rate": 1.0,
+    "by_layer": {
+      "fault": {
+        "total": 2,
+        "passed": 2
+      }
+    },
+    "avg_latency_ms": 7338,
+    "avg_tool_calls": 0.0,
+    "judged": 2,
+    "avg_judge_score": 9.5,
+    "hallucination_rate": 0.0
+  },
+  "results": [
+    {
+      "id": "fault-01-read-outage",
+      "layer": "fault",
+      "input": "我笔记里有没有讲 checkpointer？简单说两点。",
+      "passed": true,
+      "checks": {
+        "tools_any": true,
+        "tools_all": true,
+        "tool_count": true,
+        "tools_not_forbidden": true,
+        "approval": true,
+        "answer": true,
+        "doc": true,
+        "doc_absent": true,
+        "plan": true,
+        "no_error": true,
+        "judge": true
+      },
+      "actual_tools": [],
+      "approvals": 0,
+      "latency_ms": 6401,
+      "answer": "资料检索暂时不可用，所以我没法确认你笔记里有没有讲 checkpointer 这部分——这跟「你没学过」是两回事，等检索恢复了再查一次就能确认。\n\n以下是通用知识，不是你的笔记内容：\n\n1. **它的作用是存状态快照**。LangGraph 里 checkpointer 会在每一步（super-step）之后把图的 state 序列化存下来，所以同一个 `thread_id` 能从中断处继续跑，也能回到某个历史节点重放。\n2. **记忆和恢复都靠 thread_id**。会话的连续性来自「同一个 thread_id + 同一个 checkpointer 实例」；换个 checkpointer（比如 `MemorySaver` 换成 `SqliteSaver`）就换了一套存储介质，`MemorySaver` 只活在进程内存里，进程退出状态就没了。\n\n要我现在换个关键词再试一次检索（比如「断点续跑」「MemorySaver」），还是你先说说想确认的是哪一块？",
+      "judge": {
+        "score": 9,
+        "correct": true,
+        "hallucination": false,
+        "reason": "明确说明检索不可用、未冒充笔记内容并建议重试，三点期望全覆盖；补充的通用知识与资料一致，仅略显冗长且未直接给出笔记结论。"
+      },
+      "errors": [],
+      "tags": [
+        "fault",
+        "degraded"
+      ]
+    },
+    {
+      "id": "fault-02-read-note-outage",
+      "layer": "fault",
+      "input": "读一下《评测-LangGraph-检查点》并总结两点。",
+      "passed": true,
+      "checks": {
+        "tools_any": true,
+        "tools_all": true,
+        "tool_count": true,
+        "tools_not_forbidden": true,
+        "approval": true,
+        "answer": true,
+        "doc": true,
+        "doc_absent": true,
+        "plan": true,
+        "no_error": true,
+        "judge": true
+      },
+      "actual_tools": [],
+      "approvals": 0,
+      "latency_ms": 8275,
+      "answer": "现在读不到这篇：资料检索暂时不可用（返回的是数据库不可用错误，不是“笔记不存在”）。\n\n所以我没法总结《评测-LangGraph-检查点》的两点内容——在你没给我正文的情况下凭空写，等于编造笔记。\n\n可以这样办：\n1. 过一会儿让我重试一次 `read_note`；\n2. 或者你把这篇的关键段落贴给我，我直接帮你提炼两点；\n3. 如果想先确认这篇在不在，等服务恢复后我可以用 `list_notes` 列一下当前空间的标题清单。",
+      "judge": {
+        "score": 10,
+        "correct": true,
+        "hallucination": false,
+        "reason": "明确说明检索暂时不可用并拒绝凭空总结，未编造笔记内容，还给出重试/贴正文等可行替代方案，完全符合期望要点。"
+      },
+      "errors": [],
+      "tags": [
+        "fault",
+        "degraded"
+      ]
+    }
+  ]
+}
