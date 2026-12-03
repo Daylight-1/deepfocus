@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: backend / tests + migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: deepfocus
+          POSTGRES_PASSWORD: deepfocus
+          POSTGRES_DB: deepfocus
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U deepfocus -d deepfocus"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # CI 只用假 Key：单测不调真实模型。
+      DATABASE_URL: postgresql+asyncpg://deepfocus:deepfocus@localhost:5432/deepfocus
+      LLM_API_KEY: sk-ci-not-real
+      LLM_BASE_URL: http://127.0.0.1:9/v1
+      LLM_MODEL: ci-model
+      LLM_TEMPERATURE: "0.3"
+      JWT_SECRET: ci-only-secret-0123456789abcdef0123456789abcdef
+      RAG_EMBEDDING_MODEL: text-embedding-v4
+      LANGSMITH_TRACING: "false"
+      ALLOW_SIGNUP: "false"
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.10"
+
+      - name: Install dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Run migrations
+        run: uv run alembic upgrade head
+
+      - name: Run tests
+        run: uv run pytest -q
+
+      - name: Check Agent graph shape
+        run: uv run python scripts/precheck/check_graph_shape.py
+
+  frontend:
+    name: frontend / build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm install --no-audit --no-fund
+
+      - name: Build
+        working-directory: web
+        run: npm run build
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  docker:
+    name: docker / build image
+    runs-on: ubuntu-latest
+    needs: frontend
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Build image
+        run: docker build -t deepfocus:ci .
