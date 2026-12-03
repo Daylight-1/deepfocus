@@ -216,6 +216,25 @@ docker compose up -d --build
 - `.env` 以只读方式挂进容器，**不要打进镜像**；
 - 镜像构建也在 CI 的 `docker` job 里验证。
 
+### 自动推镜像到 GHCR
+
+不需要 Docker Hub；打 `v*` tag 时由 GitHub Actions 自动推送：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+产物：
+
+```text
+ghcr.io/daylight-1/deepfocus:v0.1.0
+ghcr.io/daylight-1/deepfocus:latest
+```
+
+镜像默认 private；在 GitHub 的 Packages 页面可以改成 public。首次推送需要仓库的
+`GITHUB_TOKEN` 有 `packages: write`（workflow 已声明）。
+
 ---
 
 ## 常用命令
@@ -233,11 +252,12 @@ docker compose up -d --build
 
 ## 测试与 CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 push / PR 时跑三个 job：
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 push / PR 时跑：
 
 1. **backend**：起 `pgvector/pgvector:pg16` → 装依赖 → 迁移 → pytest → 图检查；
 2. **frontend**：Node 20 → `npm install` → `npm run build`；
-3. **docker**：下载前端产物 → `docker build` 验证镜像。
+3. **docker**：下载前端产物 → `docker build` 验证镜像；
+4. **publish**：打 `v*` tag 时构建并推送到 GHCR。
 
 **CI 不跑真实 LLM 评测**：需要 Key、会产生费用，也会随模型波动；评测单独在本地跑，见 [`eval/agent/README.md`](eval/agent/README.md)。
 
@@ -312,7 +332,7 @@ deepfocus/
 - Agent 评测需要真实 LLM，未放进 CI；裁判只做了小样本人工校准；
 - `eval/agent/datasets/personal-*.jsonl` 依赖本地笔记 doc id，换库要重新映射；
 - RAG 旧评测口径（`eval/rag/`）与当前生成模型不可直接比较；
-- 镜像推送到 registry 需要单独配置凭据，CI 目前只构建、不推送。
+- 镜像推送到 registry 需要单独配置凭据；CI 在 `v*` tag 时自动推 GHCR，main/PR 只构建不推送。
 
 ---
 
