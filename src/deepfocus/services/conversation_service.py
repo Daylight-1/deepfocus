@@ -212,6 +212,9 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
             elif kind_ == "thought":
                 # 决策层每步的"为什么"（2026-11-27）：和正文分开，前端放过程区
                 yield "thought", payload
+            elif kind_ == "task":
+                # 任务合同 / 步骤：前端渲染任务卡，不算正文
+                yield "task", payload
         elif mode == "updates":
             if "__interrupt__" in payload:
                 interrupted = payload["__interrupt__"][0].value

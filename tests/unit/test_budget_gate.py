@@ -65,7 +65,15 @@ class AlwaysToolModel:
         return self
 
     async def ainvoke(self, messages):
-        return StepEnvelope(step=ActionStep(thought="继续查", tool="search_notes", args={"query": "q"}))
+        # 每轮换一个 query：避免被 supervisor 的“连续同参 3 次”提前拦住，
+        # 这条测试要验证的是预算闸本身。
+        return StepEnvelope(
+            step=ActionStep(
+                thought="继续查",
+                tool="search_notes",
+                args={"query": f"q{TOOL_CALLS['n']}"},
+            )
+        )
 
     async def astream(self, messages):
         yield AIMessageChunk(content="正文")

@@ -44,12 +44,12 @@ DeepFocus 的做法不是“写一个更长的 prompt”，而是把 **检索、
 |---|---|
 | 学习空间 / 科目 | 多空间隔离；笔记、计划、打卡、记忆都带 `space_id` |
 | 笔记与 RAG | Markdown/PDF 等上传、切分、pgvector 检索、混合检索 + rerank、引用来源 |
-| 聊天 Agent | LangGraph 6 节点；15 个工具；结构化决策 + 独立写作节点 |
+| 聊天 Agent | LangGraph 7 节点；15 个工具；结构化决策 + 独立写作 + 验收 |
 | 人工确认（HITL） | 写笔记、删笔记、存计划前弹确认卡；拒绝不落库 |
 | 计划 | 按天排、约束校验、确认卡、编辑、拒绝、历史版本 |
 | 题库 / 错题 | 六题型、AI 出题、判分、错题本、间隔复习 |
 | 记忆 | 全局 / 空间 / 会话三层；可主动记，但写入后告知用户 |
-| 长任务控制 | 8 轮工具预算、`recursion_limit`、checkpoint、历史压缩、fallback |
+| 长任务控制 | **TaskSpec 合同 + Todo 步骤 + accept 验收 + supervisor 管控**；失败最多修 1 次 |
 | 可观测 | 检索与工具调用 P50/P95；`df_trace` 记录每次工具调用 |
 | 评测 | 回归 40 + 能力 18 + 故障 2 + 真实笔记 30；程序检查 + LLM 裁判 |
 
@@ -76,18 +76,17 @@ flowchart LR
 
 ### Agent 图
 
-主图 6 个节点，只有 2 条静态边，其余全走 `Command`：
-
-![Agent graph](docs/agent-graph.png)
+主图 7 个节点，只有 2 条静态边，其余全走 `Command`：
 
 | 节点 | 做什么 |
 |---|---|
-| `dispatch` | 入口：校验 context、清零本轮计数、处理历史压缩 |
+| `dispatch` | 入口：校验 context、清零计数、建 TaskSpec、处理历史压缩 |
 | `chat_model` | 结构化决策：`thought + (action \| final)` |
 | `tools` | 执行 15 个工具；写操作走 `interrupt` 确认 |
 | `after_tools` | 工具回写、预算/终止判断 |
 | `write_answer` | 把最终要点写成正文，SSE 流式输出 |
-| `fallback` | 超预算/异常时给可解释的收尾，不让整轮空白 |
+| `accept` | 按 TaskSpec 验收；失败最多修 1 次，再失败 fallback |
+| `fallback` | 超预算/验收失败时给可解释的收尾，不硬交 |
 
 ### 一条消息的生命周期
 
@@ -245,6 +244,7 @@ ghcr.io/daylight-1/deepfocus:latest
 | `uv run python scripts/precheck/check_graph_shape.py` | Agent 图结构检查 |
 | `uv run alembic upgrade head` | 数据库迁移 |
 | `cd web && npm run build` | 前端构建 |
+| `cd web; $env:PLAYWRIGHT_CHANNEL='chrome'; npm run test:e2e` | Playwright 冒烟（PowerShell，需后端 + `.env`） |
 | `uv run python scripts/gc_checkpoints.py` | 清理孤儿 checkpoint |
 | `uv run python scripts/set_password.py <user>` | 给已有账号重设密码 |
 
@@ -260,6 +260,8 @@ ghcr.io/daylight-1/deepfocus:latest
 4. **publish**：打 `v*` tag 时构建并推送到 GHCR。
 
 **CI 不跑真实 LLM 评测**：需要 Key、会产生费用，也会随模型波动；评测单独在本地跑，见 [`eval/agent/README.md`](eval/agent/README.md)。
+
+**Playwright E2E 目前本地跑**：`cd web; $env:PLAYWRIGHT_CHANNEL='chrome'; npm run test:e2e`（bash 用 `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e`），会新建临时空间、发一个写笔记任务、确认、验收到 done，然后删空间。CI 暂未接，因为它依赖真实 LLM Key。
 
 ---
 

@@ -15,6 +15,8 @@ from deepfocus.agent.prompts import (
     SYSTEM_PROMPT,
 )
 from deepfocus.agent.state import ChatState
+from deepfocus.agent.task import TaskSpec, render_task_spec
+from deepfocus.agent.taskplan import render_task_steps
 from deepfocus.agent.tools import ALL_TOOLS
 
 
@@ -40,8 +42,18 @@ def tool_catalog() -> str:
     return "\n".join(lines)
 
 
+def _task_block(state: ChatState) -> str:
+    data = state.get("task_spec")
+    if not data:
+        return ""
+    try:
+        return render_task_spec(TaskSpec.model_validate(data))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _prefix(ctx: AgentContext, state: ChatState) -> str:
-    """今天 + 历史摘要 + 记忆块（记忆由 service 层编好，agent 不碰 DB）。"""
+    """今天 + 历史摘要 + 记忆块 + 任务合同（记忆/合同由服务层/初始化备好）。"""
     parts = [today_line()]
     summary = (state.get("history_summary") or "").strip()
     if summary:
@@ -49,6 +61,15 @@ def _prefix(ctx: AgentContext, state: ChatState) -> str:
     memo = (ctx.memory_block or "").strip()
     if memo:
         parts.append(memo)
+    task = _task_block(state)
+    if task:
+        parts.append(task)
+    steps = render_task_steps(state.get("task_steps") or [])
+    if steps:
+        parts.append(steps)
+    failures = [str(x) for x in (state.get("accept_failures") or []) if str(x).strip()]
+    if failures:
+        parts.append("【上次验收未通过】\n" + "\n".join(f"- {x}" for x in failures[:5]))
     return "\n\n".join(parts) + "\n\n"
 
 

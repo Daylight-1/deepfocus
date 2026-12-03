@@ -4,6 +4,7 @@
     chat.py       对话侧（旧 RAG 路径 SYSTEM/RAG/NO_RAG + 工具模式 AGENT_PROMPT）
     react.py      一步决策（REACT_SYSTEM_PROMPT）
     final.py      收工写作（FINAL_SYSTEM）
+    task.py       任务合同抽取（TASK_SPEC_SYSTEM）
     quiz.py       AI 出题（QUIZ_SYSTEM / QUIZ_USER）
     retrieval.py  检索链路（REWRITE_PROMPT / RERANK_PROMPT）
 
@@ -40,6 +41,7 @@ from deepfocus.agent.prompts.quiz import (
     SHORT_JUDGE_USER,
 )
 from deepfocus.agent.prompts.retrieval import RERANK_PROMPT, REWRITE_PROMPT
+from deepfocus.agent.prompts.task import TASK_SPEC_SYSTEM
 
 __all__ = [
     "AGENT_PROMPT",
@@ -65,4 +67,5 @@ __all__ = [
     "RERANK_PROMPT",
     "REWRITE_PROMPT",
     "SYSTEM_PROMPT",
+    "TASK_SPEC_SYSTEM",
 ]

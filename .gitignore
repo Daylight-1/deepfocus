@@ -27,6 +27,8 @@ volumes/
 
 # 截图/自动化验证产物
 .screenshots/
+web/test-results/
+web/playwright-report/
 
 # 数据集手工备份（补标注前留的底，不进版本库）
 *.jsonl.bak-*

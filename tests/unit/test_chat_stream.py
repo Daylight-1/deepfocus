@@ -96,7 +96,7 @@ async def test_tool_mode_streams_deltas(wired, monkeypatch):
 
     events = [(kind, data) async for kind, data in cs.chat_stream(1, 1, "你好")]
 
-    kinds = [k for k, _ in events]
+    kinds = [k for k, _ in events if k != "task"]
     assert kinds[0] == "thought", f"第一步应该是 thought（过程先到），实际 {kinds[:3]}"
     assert [k for k in kinds if k == "delta"] == ["delta"] * kinds.count("delta"), f"事件序列不对：{kinds}"
     assert "".join(d for k, d in events if k == "delta") == "你好 我是 学习助手"

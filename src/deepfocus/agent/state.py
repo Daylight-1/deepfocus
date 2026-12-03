@@ -16,6 +16,18 @@ class ChatState(MessagesState):
     quiz_pushed: bool
     # —— 收工交接：chat_model 写要点，write_answer 读它写正文（2026-11-27）——
     final_outline: str
+    # —— 任务合同（2026-12-03）：目标 / 约束 / 交付物 / 验收 / 预算 ——
+    # 由 task_init 写入；老会话没有该字段时按 None 处理。
+    task_spec: dict | None
+    # 验收失败后最多修 1 次；失败原因注入下一轮提示。
+    accept_round: int
+    accept_failures: list[str]
+    # 执行步骤（Todo）：由合同确定性拆解，工具执行后推进。
+    task_steps: list[dict]
+    # 运行管控（2026-12-03）：工具签名 / 开始时间 / 中止原因
+    tool_signatures: list[str]
+    task_started_at: float
+    supervisor_failures: list[str]
     # —— 跨轮历史压缩（2026-11-30）：旧轮被摘掉后留下的滚动摘要，由系统提示注入 ——
     history_summary: str
     # —— 框架托管（只读）：防撞 recursion_limit ——

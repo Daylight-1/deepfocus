@@ -13,9 +13,23 @@ from deepfocus.agent.state import ChatState
 
 
 def fallback(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["__end__"]]:
-    """超预算收场：固定话术 + 结束。
+    """超预算 / 验收失败收场：固定话术 + 结束。
 
-    让模型在"查太多轮"时硬答，它会开始编 —— 所以这句话写死在代码里，
+    让模型在"查太多轮"或"验收不通过"时硬答，它会开始编 —— 所以这句话写死在代码里，
     而且要能独立成话（用户只看到这一句，没有上下文）。
     """
-    return Command(update={"messages": [AIMessage(content=FALLBACK_TEXT)]}, goto=END)
+    failures = [str(x) for x in (state.get("accept_failures") or []) if str(x).strip()]
+    supervisor = [str(x) for x in (state.get("supervisor_failures") or []) if str(x).strip()]
+    if supervisor:
+        text = (
+            "任务被运行管控中止，我没有继续烧资源。\n"
+            + "\n".join(f"- {reason}" for reason in supervisor[:5])
+        )
+    elif failures:
+        text = (
+            "任务没有通过验收，我没有把它标成完成。\n"
+            + "\n".join(f"- {reason}" for reason in failures[:5])
+        )
+    else:
+        text = FALLBACK_TEXT
+    return Command(update={"messages": [AIMessage(content=text)]}, goto=END)

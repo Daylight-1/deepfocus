@@ -11,7 +11,6 @@
 from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langgraph.graph import END
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
@@ -21,7 +20,7 @@ from deepfocus.agent.prompts import FINAL_SYSTEM, HISTORY_CONTEXT, QUIZ_EXPLAIN_
 from deepfocus.agent.state import ChatState
 
 
-async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["__end__"]]:
+async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["accept"]]:
     """按 `state["final_outline"]` 写正文，追加进 messages 后结束。
 
     token 由 LangGraph 的 `messages` 模式自动捕获推给前端（不用手工 emit）。
@@ -53,4 +52,4 @@ async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Comm
             parts.append(ch.content)
 
     text = "".join(parts) or outline      # 空流兜底：宁可返回要点，也不给用户空白
-    return Command(update={"messages": [AIMessage(content=text)]}, goto=END)
+    return Command(update={"messages": [AIMessage(content=text)]}, goto="accept")

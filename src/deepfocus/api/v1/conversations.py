@@ -88,6 +88,15 @@ async def chat(
                 quiz_items.extend(data or [])
                 yield {"type": "quiz", "conversation_id": conversation_id, "items": data}
                 continue
+            elif kind == "task":
+                # 任务合同 / 执行步骤：前端渲染任务卡，不拼正文
+                yield {
+                    "type": "task",
+                    "conversation_id": conversation_id,
+                    "task": data.get("task") if isinstance(data, dict) else None,
+                    "steps": data.get("steps") if isinstance(data, dict) else [],
+                }
+                continue
             elif kind == "stage":
                 yield {"type":"stage","stage":"retrieval","message":"资料检索暂时不可用，本次直接由模型回答"}
                 continue
@@ -248,6 +257,15 @@ async def resume(
                     "conversation_id": conversation_id,
                     "text": data.get("text"),
                     "step": data.get("step"),
+                }
+                continue
+            elif kind == "task":
+                # 确认卡恢复后，验收完成/失败也要更新任务卡
+                yield {
+                    "type": "task",
+                    "conversation_id": conversation_id,
+                    "task": data.get("task") if isinstance(data, dict) else None,
+                    "steps": data.get("steps") if isinstance(data, dict) else [],
                 }
                 continue
             elif kind == "quiz":

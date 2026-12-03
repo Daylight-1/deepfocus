@@ -1,6 +1,7 @@
 """入口节点：校验上下文 + 清零本轮计数 + 超预算时压缩历史。不做业务判断。"""
 
 from typing import Literal
+import time
 
 from langgraph.runtime import Runtime
 from langgraph.types import Command
@@ -8,6 +9,9 @@ from langgraph.types import Command
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.history import compact_if_needed
 from deepfocus.agent.state import ChatState
+from deepfocus.agent.task import TaskSpec
+from deepfocus.agent.task_init import build_task_spec
+from deepfocus.agent.taskplan import build_task_steps
 
 
 async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model"]]:
@@ -34,6 +38,28 @@ async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
     #   quiz_pushed —— 否则同一对话里第二轮的出题卡片永远不推（实测：AI 说"出了 1 道题"但没有卡片）
     #   quiz_feedback **不在这里清**：讲解轮就是靠它进图的（清掉的话讲解会退化成"又出题"）。
     #   普通聊天轮由 `chat_stream` 显式传空字典覆盖。
-    update = {"tool_rounds": 0, "cited_chunks": [], "quiz_pushed": False}
+    update = {
+        "tool_rounds": 0,
+        "cited_chunks": [],
+        "quiz_pushed": False,
+        "accept_round": 0,
+        "accept_failures": [],
+        "tool_signatures": [],
+        "task_started_at": time.time(),
+        "supervisor_failures": [],
+    }
+    # 任务合同：简单问答默认轻量合同；多步/写操作抽 TaskSpec。
+    # 抽失败在 build_task_spec 内部回退，不阻塞本轮。
+    task_spec = await build_task_spec(state, ctx)
+    # 讲评轮/旧路径返回 None：必须覆盖旧合同，否则上一轮任务会被误验收
+    update["task_spec"] = task_spec
+    if task_spec:
+        spec = TaskSpec.model_validate(task_spec)
+        update["task_steps"] = [s.model_dump() for s in build_task_steps(spec)]
+        runtime.stream_writer(
+            {"type": "task", "task": task_spec, "steps": update["task_steps"]}
+        )
+    else:
+        update["task_steps"] = []
     update.update(await compact_if_needed(state, ctx))
     return Command(update=update, goto="chat_model")

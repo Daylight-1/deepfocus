@@ -10,6 +10,8 @@ from langgraph.types import Command
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.nodes.common import CITE_TOOLS, MAX_TOOL_ROUNDS
 from deepfocus.agent.state import ChatState
+from deepfocus.agent.supervisor import append_signatures, supervisor_reasons
+from deepfocus.agent.taskplan import advance_steps, successful_tool_names
 
 
 def current_turn(messages: list) -> list:
@@ -86,10 +88,19 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     """
     rounds = state.get("tool_rounds", 0) + 1
     before = state.get("cited_chunks") or []
-    cited = merge_cited(before, current_turn(state["messages"]))
+    turn = current_turn(state["messages"])
+    cited = merge_cited(before, turn)
     # `quiz_feedback` **不在这里清**：讲解轮"先出题→再写讲解"，
     # 写讲解时 `write_answer` 还要用它。普通聊天轮由 `chat_stream` 显式传空覆盖。
     update = {"tool_rounds": rounds, "cited_chunks": cited}
+    signatures = append_signatures(state.get("tool_signatures") or [], turn)
+    update["tool_signatures"] = signatures
+    steps = state.get("task_steps") or []
+    if steps:
+        update["task_steps"] = advance_steps(steps, successful_tool_names(turn))
+        runtime.stream_writer(
+            {"type": "task", "task": state.get("task_spec"), "steps": update["task_steps"]}
+        )
 
     # 预算闸放到"推事件"之后：否则最后一轮出的题已经落库、模型也拿到了结果，
     # 却因为先去 fallback 而永远没有卡片（reviewer #16）
@@ -102,6 +113,10 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     if state["remaining_steps"] <= 2:
         return Command(update=update, goto="fallback")
     if rounds >= MAX_TOOL_ROUNDS:
+        return Command(update=update, goto="fallback")
+    reasons = supervisor_reasons({**state, "tool_signatures": signatures})
+    if reasons:
+        update["supervisor_failures"] = reasons
         return Command(update=update, goto="fallback")
 
     for msg in latest_tool_batch(state["messages"]):

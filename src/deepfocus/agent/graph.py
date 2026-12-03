@@ -4,17 +4,19 @@ from langgraph.prebuilt import ToolNode
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.middleware import make_fault_wrapper
 from deepfocus.agent.node_policies import LLM_RETRY
-from deepfocus.agent.nodes import after_tools, chat_model, dispatch, fallback, write_answer
+from deepfocus.agent.nodes import after_tools, accept, chat_model, dispatch, fallback, write_answer
 from deepfocus.agent.state import ChatState
 from deepfocus.agent.tools import ALL_TOOLS
 
 
 def build_graph(checkpoint):
-    """装配整张图：6 个节点、2 条静态边，其余全走 Command。
+    """装配整张图：7 个节点、2 条静态边，其余全走 Command。
 
         START → dispatch → chat_model ─┬→ tools → after_tools ─┬→ chat_model
                                        │                        └→ fallback → END
-                                       └→ write_answer → END
+                                       └→ write_answer → accept ─┬→ END
+                                                                  ├→ chat_model（修 1 次）
+                                                                  └→ fallback
 
     2026-11-27 两次改动：
       - 砍掉两个死节点（`plan_model` / `approval`）：前者因 `state.mode` 恒为 "chat" 从未执行，
@@ -30,6 +32,7 @@ def build_graph(checkpoint):
     builder.add_node("dispatch", dispatch)
     builder.add_node("chat_model", chat_model, retry_policy=LLM_RETRY)
     builder.add_node("write_answer", write_answer)
+    builder.add_node("accept", accept)
     builder.add_node("tools", ToolNode(ALL_TOOLS, awrap_tool_call=make_fault_wrapper()))
     builder.add_node("after_tools", after_tools)
     builder.add_node("fallback", fallback)

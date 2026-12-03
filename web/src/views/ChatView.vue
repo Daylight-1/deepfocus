@@ -575,6 +575,11 @@ function applyEvent(ev, m) {
     // 召回的资料：挂在当前这条助手消息上，正文里的 [n] 靠它变成角标
     m.sources = ev.items;
     scheduleRender();
+  } else if (ev.type === 'task') {
+    // 任务合同 / 执行步骤：渲染任务卡，不混进正文
+    m.task = ev.task;
+    m.steps = ev.steps || [];
+    scheduleRender();
   } else if (ev.type === 'quiz') {
     // AI 出题：聊天里直接渲染作答卡片（事件里没有答案）
     m.quiz = ev.items;
@@ -921,6 +926,30 @@ function onKeydown(e) {
                       <span class="when">{{ m.when || '' }}</span>
                     </div>
                     <!-- 降级说明：检索不可用时告知"这次没参考你的资料"，放在正文前 -->
+                    <!-- 任务合同 / 执行步骤：目标、约束、验收、进度 -->
+                    <div v-if="m.task" class="task-card">
+                      <div class="tc-hd">
+                        <span>任务合同</span>
+                        <span class="tc-status" :class="'is-' + (m.task.status || 'pending')">
+                          {{ m.task.status || 'pending' }}
+                        </span>
+                      </div>
+                      <div class="tc-obj">{{ m.task.objective }}</div>
+                      <div v-if="m.task.constraints?.length" class="tc-line">
+                        <b>约束</b>{{ m.task.constraints.join('；') }}
+                      </div>
+                      <div v-if="m.task.deliverables?.length" class="tc-line">
+                        <b>交付</b>{{ m.task.deliverables.map((d) => d.type + (d.title ? `《${d.title}》` : '')).join('；') }}
+                      </div>
+                      <ul v-if="m.steps?.length" class="tc-steps">
+                        <li v-for="s in m.steps" :key="s.id" :class="'step-' + s.status">
+                          <span class="tc-step-icon">
+                            {{ s.status === 'done' ? '✓' : s.status === 'failed' ? '✗' : '□' }}
+                          </span>
+                          <span>{{ s.title }}</span>
+                        </li>
+                      </ul>
+                    </div>
                     <!-- 过程区：每步一句"为什么这么做"（后端 step.thought） -->
                     <div v-if="m.thoughts?.length" class="thoughts">
                       <div class="th-hd">思考 · {{ m.thoughts.length }} 步</div>
@@ -1282,6 +1311,35 @@ html[data-scene="dark"] .cf-chip:hover { background: rgba(255, 255, 255, 0.07); 
 
 /* 流式光标已挪到全局 app.css（v-html 生成的内容不带 scope 属性，
    scoped 样式够不着里面的 ::after） */
+
+/* 任务卡：合同 / 约束 / 步骤（后端推 task 事件） */
+.task-card {
+  margin: 2px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.tc-hd {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12px; font-weight: 600; color: var(--ink-2);
+  margin-bottom: 6px;
+}
+.tc-status {
+  font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 999px;
+  color: var(--ink-3); background: var(--bg);
+}
+.tc-status.is-done { color: #137a4b; background: #e5f5ec; }
+.tc-status.is-failed { color: #a7352b; background: #fdebe8; }
+.tc-obj { font-size: 13px; color: var(--ink); line-height: 1.55; margin-bottom: 6px; }
+.tc-line { font-size: 12px; color: var(--ink-3); line-height: 1.65; }
+.tc-line b { color: var(--ink-2); font-weight: 500; margin-right: 6px; }
+.tc-steps { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 3px; }
+.tc-steps li { display: flex; gap: 7px; font-size: 12px; color: var(--ink-3); line-height: 1.6; }
+.tc-step-icon { width: 14px; flex: none; text-align: center; color: var(--ink-3); }
+.tc-steps .step-done { color: var(--ink-2); }
+.tc-steps .step-done .tc-step-icon { color: #137a4b; }
+.tc-steps .step-failed .tc-step-icon { color: #a7352b; }
 
 /* 过程区：决策层每步的"为什么"（后端推 thought 事件） */
 .thoughts {

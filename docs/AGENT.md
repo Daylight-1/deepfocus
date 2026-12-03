@@ -955,7 +955,7 @@ state = {"messages": [HumanMessage(content=content)], "mode": "chat",
 - **延迟**：1M prefill 再快也比 200K 慢，长历史会拖首字；
 - **质量**：上下文太长会稀释注意力，学习助手要的是答准，不是塞满。
 
-**实现位置**：`dispatch` 入口，**不新增节点**（图仍是 6 节点 / 2 条静态边）。
+**实现位置**：`dispatch` 入口建合同（不新增节点）；`accept` 是独立验收节点（图 7 节点 / 2 条静态边）。
 `state["messages"]` 超预算时：
 1. 只按 `HumanMessage` 边界切整轮，绝不动当前轮；
 2. 被切掉的旧轮 + 上一版摘要 → 调一次模型滚成新摘要（`history_summary`）；
