@@ -158,6 +158,13 @@ class ToolArgsInvalid(ToolError):
     http_status = 422
 
 
+class ReadOnlyMode(ToolError):
+    """只读模式（评测/演示）禁止写操作。不是参数错误，重试也没用。"""
+
+    code = "READ_ONLY"
+    http_status = 403
+
+
 class RetrievalDegraded(ToolError):
     """检索本身挂了（embedding 超时、精排 429）。可以重试一次。"""
 

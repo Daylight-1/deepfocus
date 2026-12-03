@@ -25,6 +25,9 @@ class QuizTools(BaseTools):
         count = max(1, min(int(count), MAX_QUESTIONS))
         types = list(types or ["single"])
         args = {"count": count, "topic": topic, "types": types, "subject_id": self._subject_id}
+        denied = await self._deny_if_read_only("create_questions", args, started)
+        if denied:
+            return denied
 
         if not self._space_id:
             result = _denied(ToolArgsInvalid("没有空间上下文，出不了题"))

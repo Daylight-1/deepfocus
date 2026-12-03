@@ -344,6 +344,9 @@ class NotesTools(BaseTools):
         """
         started = time.perf_counter()
         args = {"title": title, "chars": len(content or ""), "subject": subject}
+        denied = await self._deny_if_read_only("write_note", args, started)
+        if denied:
+            return denied
         try:
             source = self._source_of(title)
             if resolved is not None:
@@ -379,6 +382,9 @@ class NotesTools(BaseTools):
         """删除一篇笔记（文档 + 分块同事务）。"""
         started = time.perf_counter()
         args = {"title": title}
+        denied = await self._deny_if_read_only("delete_note", args, started)
+        if denied:
+            return denied
         try:
             source = self._source_of(title)
             async with self._session() as db:

@@ -23,3 +23,5 @@ class AgentContext:
     memory_block: str = ""
     # 本请求用的模型实例（BYOK：用户自己的 Key）；None = 用服务端默认
     llm: Any = None
+    # 只读模式（评测/演示）：ToolBox 层直接拒绝写操作，不碰用户真实数据
+    read_only: bool = False

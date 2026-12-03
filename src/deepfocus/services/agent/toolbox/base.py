@@ -18,7 +18,7 @@ from typing import Any, TypeAlias
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from deepfocus.core.exceptions import DomainError
+from deepfocus.core.exceptions import DomainError, ReadOnlyMode
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,7 @@ class BaseTools:
         space_id: int | None = None,
         subject_id: int | None = None,
         llm: Any = None,
+        read_only: bool = False,
     ) -> None:
         self._session_factory = session_factory
         self._user_id = user_id
@@ -117,6 +118,8 @@ class BaseTools:
         # BYOK：检索链（改写/精排）也要走用户自己的模型
         self._llm = llm
         self._telemetry = telemetry
+        # 只读模式（评测/演示）：写方法在入口直接 denied，不执行、不落库
+        self._read_only = read_only
         # ⭐ 本轮引用编号（2026-11-26）：模型要在正文里写 [n] 角标，就必须先有编号可抄。
         # 旧路径是代码把 `[i] 《文件》` 拼进 prompt，所以模型自然会写 [i]；
         # agent 模式下工具返回 JSON，没有编号，模型只能写"文件名+章节"，前端角标全失效。
@@ -146,6 +149,16 @@ class BaseTools:
     def reset_cites(self) -> None:
         """每轮开始时清零（由 `dispatch` 调）——上一轮的 [3] 不能和这一轮的 [3] 撞。"""
         self._cite = 0
+
+    async def _deny_if_read_only(
+        self, tool: str, args: dict, started: float
+    ) -> dict | None:
+        """只读模式：写方法入口统一拒绝；返回 None 表示可继续。"""
+        if not self._read_only:
+            return None
+        result = _denied(ReadOnlyMode("当前为只读评测模式，禁止写操作"))
+        await self._trace(tool, args, result, started)
+        return result
 
     async def _trace(self, tool: str, args: dict, result: dict, started: float) -> None:
         await trace_tool_call(self._telemetry, tool, args, result, started)

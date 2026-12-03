@@ -9,6 +9,7 @@
 """
 
 import json
+from datetime import date, timedelta
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -20,10 +21,11 @@ from langgraph.types import Command
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.tools import ALL_TOOLS
 
-WEEK_START = "2026-12-01"  # 起始日（按天算，不必是周一）
+WEEK_START = (date.today() + timedelta(days=1)).isoformat()  # 明天；避免跨天后变成“过去”
+NEXT_DAY = (date.today() + timedelta(days=2)).isoformat()
 DAYS = [
     {
-        "date": "2026-12-01",
+        "date": WEEK_START,
         "dow": "周一",
         "items": [{"subject": "LangGraph", "minutes": 90, "reason": "中断章掌握一般，补一次"}],
     }
@@ -199,7 +201,7 @@ async def test_save_plan_edit_writes_user_edited_days():
 
     edited = [
         {
-            "date": "2026-12-01",
+            "date": WEEK_START,
             "dow": "周一",
             "items": [{"subject": "LangGraph", "minutes": 30, "reason": "用户压到 30 分钟"}],
         }
@@ -220,7 +222,7 @@ async def test_save_plan_edit_rejects_over_480_minutes():
 
     too_long = [
         {
-            "date": "2026-12-01",
+            "date": WEEK_START,
             "dow": "周一",
             # 每项 200 分钟（单项上限 240）→ 3 项合计 600 > 480，卡在"单日合计"那道闸
             "items": [
@@ -260,7 +262,7 @@ async def test_save_plan_rejects_empty_items():
     box = FakeToolBox()
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
-    empty = [{"date": "2026-12-01", "dow": "周一", "items": []}]
+    empty = [{"date": WEEK_START, "dow": "周一", "items": []}]
 
     cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": empty}), "wr-8")
     body = _last_tool_payload(await _resume(g, cfg, ctx, {"decision": "approve"}))
@@ -275,13 +277,13 @@ async def test_save_plan_rejects_partially_empty_days():
     box = FakeToolBox()
     g = _graph()
     ctx = AgentContext(user_id=1, toolbox=box)
-    days = DAYS + [{"date": "2026-12-02", "dow": "周二", "items": []}]
+    days = DAYS + [{"date": NEXT_DAY, "dow": "周二", "items": []}]
 
     cfg, _ = await _run_until_pause(g, ctx, _ai("save_plan", {"start_date": WEEK_START, "days": days}), "wr-9")
     body = _last_tool_payload(await _resume(g, cfg, ctx, {"decision": "approve"}))
 
     assert body["status"] == "denied"
-    assert "2026-12-02" in body["error"]["message"], f"要指出是哪一天空了：{body}"
+    assert NEXT_DAY in body["error"]["message"], f"要指出是哪一天空了：{body}"
     assert box.calls == []
 
 

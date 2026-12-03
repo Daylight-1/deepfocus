@@ -29,6 +29,11 @@ class MemoryTools(BaseTools):
             result = _degraded(ToolArgsInvalid("记忆内容不能为空"))
             await self._trace(tool, {"content": content}, result, started)
             return result
+        denied = await self._deny_if_read_only(
+            tool, {"content": content, "scope": scope}, started
+        )
+        if denied:
+            return denied
         try:
             async with self._session() as db:
                 out = await remember_memory(

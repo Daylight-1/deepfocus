@@ -83,6 +83,9 @@ class PlanTools(BaseTools):
         """
         started = time.perf_counter()
         args = {"start_date": start_date, "days": days, "note": note}
+        denied = await self._deny_if_read_only("save_plan", args, started)
+        if denied:
+            return denied
 
         try:
             week = _parse_start_date(start_date)
@@ -164,6 +167,9 @@ class PlanTools(BaseTools):
     async def delete_plan(self, plan_id: int) -> dict:
         started = time.perf_counter()
         args = {"plan_id": plan_id}
+        denied = await self._deny_if_read_only("delete_plan", args, started)
+        if denied:
+            return denied
         try:
             # 查和删在一个 session 里：否则"查到之后被别的请求删掉"的窗口会漏
             async with self._session() as db:

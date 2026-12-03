@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import re
 import time
 
@@ -45,12 +46,16 @@ def _agent_ctx(
     subject_id: int | None = None,
     llm=None,
     conversation_id: int | None = None,
+    read_only: bool | None = None,
 ) -> AgentContext:
     """每请求造一次：工具箱持 session 工厂（每个工具调用自己开 session）。
 
     space_id 是**记忆边界**：检索、计划、统计都只在这个空间内；None = 还没空间化完的旧调用。
     conversation_id 只用于工具留痕（评测把工具调用串回会话），不影响工具行为。
+    read_only=True 时工具箱在入口拒绝写操作；默认读 `EVAL_READ_ONLY` 环境变量（评测/演示用）。
     """
+    if read_only is None:
+        read_only = os.getenv("EVAL_READ_ONLY") == "1"
     return AgentContext(
         user_id=user_id,
         toolbox=ToolBox(
@@ -59,10 +64,12 @@ def _agent_ctx(
             telemetry=make_tool_trace_writer(user_id, conversation_id),
             space_id=space_id,
             llm=llm,
+            read_only=read_only,
         ),
         tool_mode=tool_mode,
         space_id=space_id,
         llm=llm,
+        read_only=read_only,
     )
 
 
