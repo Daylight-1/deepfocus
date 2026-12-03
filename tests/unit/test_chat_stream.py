@@ -117,6 +117,8 @@ async def test_prepass_still_emits_sources(wired, monkeypatch):
     """旧路径（RAG_PREPASS=1）必须仍然"先推 sources 再出正文"，否则引用展示就丢了。"""
     monkeypatch.setattr(cs, "get_rag_settings", lambda: SimpleNamespace(prepass=True))
     monkeypatch.setattr(cs, "SECTION_EXPAND_ENABLED", False)
+    # 本地 .env 默认开 rerank，CI 默认关；测试要固定走 search_reranked 这条假路径。
+    monkeypatch.setattr(cs, "RERANK_ENABLED", True)
 
     async def fake_search(db, user_id, content, **kw):
         return [{"chunk_id": 1, "source_name": "a.md", "heading": "h", "score": 0.9, "content": "正文"}]
