@@ -14,6 +14,16 @@ branch_labels = None
 depends_on = None
 
 
+def _checkpoint_tables() -> list[str]:
+    """LangGraph 的 checkpointer 表是运行时建的；全新库迁移时可能还不存在。"""
+    inspector = sa.inspect(op.get_bind())
+    return [
+        table
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
+        if inspector.has_table(table)
+    ]
+
+
 def upgrade() -> None:
     op.add_column("df_conversation", sa.Column("thread_id", sa.String(length=64), nullable=True))
     # 旧数据每个会话生成一个 UUID hex；不用扩展，md5 足够
@@ -22,8 +32,9 @@ def upgrade() -> None:
         "SET thread_id = md5(random()::text || clock_timestamp()::text || id::text) "
         "WHERE thread_id IS NULL"
     )
-    # 把现有 checkpoint 的 thread_id 从旧的自增 id 映射到新 UUID，保留会话历史
-    for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+    # 把现有 checkpoint 的 thread_id 从旧的自增 id 映射到新 UUID，保留会话历史。
+    # ⚠️ 全新库还没有 checkpointer 表：跳过，等应用启动时按新 UUID 建表。
+    for table in _checkpoint_tables():
         op.execute(
             f"UPDATE {table} t SET thread_id = c.thread_id "
             f"FROM df_conversation c WHERE t.thread_id = c.id::text"
@@ -38,7 +49,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # 先把 checkpoint 映射回旧 id，再删列（否则旧代码找不到历史）
-    for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+    for table in _checkpoint_tables():
         op.execute(
             f"UPDATE {table} t SET thread_id = c.id::text "
             f"FROM df_conversation c WHERE t.thread_id = c.thread_id"
