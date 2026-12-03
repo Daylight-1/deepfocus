@@ -39,6 +39,8 @@ SUITE_FILES = {
     "full": ["golden-v1.jsonl", "regression-v1.jsonl", "challenge-v1.jsonl"],
     "v2": ["capability-v2.jsonl"],
     "fault": ["fault-v1.jsonl"],
+    "personal": ["personal-v2.jsonl"],
+    "personal1": ["personal-v1.jsonl"],
 }
 
 FIXTURE_NOTES = [
@@ -274,6 +276,21 @@ async def clear_test_memories(conn: asyncpg.Connection, space_id: int) -> None:
     await conn.execute("delete from df_memory where space_id = $1", space_id)
 
 
+async def build_case_source_context(api: Api, case: dict) -> str:
+    """个人集按 source_doc_ids 拉真实笔记原文；仓库里只存 id，不存用户正文。"""
+    doc_ids = case.get("source_doc_ids") or []
+    if not doc_ids:
+        return case.get("source_context") or ""
+    parts: list[str] = []
+    for doc_id in doc_ids:
+        try:
+            doc = await api.get(f"/documents/{doc_id}")
+            parts.append(f"《{doc.get('source_name') or doc_id}》\n{doc.get('raw_text') or ''}")
+        except Exception:  # noqa: BLE001
+            continue
+    return "\n\n".join(parts) or case.get("source_context") or ""
+
+
 async def fetch_tool_names(conn: asyncpg.Connection, conversation_id: int) -> list[str]:
     rows = await conn.fetch(
         """
@@ -375,7 +392,8 @@ async def main(args: argparse.Namespace) -> int:
             await ensure_fixtures(api, space_id, subjects)
 
         conn = await asyncpg.connect(dsn)
-        await clear_test_memories(conn, space_id)
+        if not args.preserve_memory:
+            await clear_test_memories(conn, space_id)
         results = []
         for idx, case in enumerate(cases, 1):
             case_id = case["id"]
@@ -453,10 +471,15 @@ async def main(args: argparse.Namespace) -> int:
 
                 judge = None
                 if not args.no_judge and case.get("judge") and judged["answer"].strip():
+                    source_context = await build_case_source_context(api, case)
+                    if not source_context:
+                        source_context = (
+                            SOURCE_CONTEXT if case.get("grounded", True) else ""
+                        )
                     judge = await judge_answer(
                         case,
                         judged["answer"],
-                        source_context=SOURCE_CONTEXT if case.get("grounded", True) else "",
+                        source_context=source_context,
                     )
                     min_score = case.get("judge_min_score")
                     if "score" in judge and min_score is not None:
@@ -479,7 +502,8 @@ async def main(args: argparse.Namespace) -> int:
 
                 if not args.keep:
                     try:
-                        await clear_test_memories(conn, space_id)
+                        if not args.preserve_memory:
+                            await clear_test_memories(conn, space_id)
                     except Exception:  # noqa: BLE001
                         pass
                     try:
@@ -496,7 +520,7 @@ async def main(args: argparse.Namespace) -> int:
                     "actual_tools": actual_tools,
                     "approvals": approvals,
                     "latency_ms": elapsed_ms,
-                    "answer": judged["answer"],
+                    "answer": judged.get("answer_preview") or judged["answer"][:600],
                     "judge": judge,
                     "errors": judged["errors"],
                     "tags": case.get("tags") or [],
@@ -606,6 +630,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--space-name", default="评测空间", help="独立测试空间名，不要用默认空间")
     parser.add_argument("--keep", action="store_true", help="保留对话和写入的笔记，便于排查")
     parser.add_argument("--no-fixtures", action="store_true", help="跳过合成笔记准备")
+    parser.add_argument(
+        "--preserve-memory",
+        action="store_true",
+        help="不清理该空间的记忆（在真实空间只读评测时必须加）",
+    )
     parser.add_argument("--no-judge", action="store_true", help="不调 LLM 裁判")
     return parser
 

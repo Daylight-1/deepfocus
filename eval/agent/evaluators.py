@@ -67,6 +67,25 @@ def evaluate_case(
         not text_any or any(s.lower() in answer_text.lower() for s in text_any)
     )
 
+    abstain_ok = True
+    if case.get("expect_abstain"):
+        refusal_words = ("没有", "没写", "没记录", "查不到", "未记录", "无相关")
+        abstain_ok = any(w in answer_text for w in refusal_words)
+
+    expected_sources = case.get("expect_sources_any") or []
+    source_names: list[str] = []
+    for event in events:
+        if event.get("type") != "sources":
+            continue
+        for item in event.get("items") or []:
+            name = item.get("source_name") or item.get("title")
+            if name:
+                source_names.append(str(name))
+    sources_ok = not expected_sources or any(
+        any(want.lower() in name.lower() for name in source_names)
+        for want in expected_sources
+    )
+
     doc_ok = True
     doc_found = None
     expected_doc = case.get("expect_doc")
@@ -132,6 +151,8 @@ def evaluate_case(
         "tools_not_forbidden": no_forbidden_ok,
         "approval": approval_ok,
         "answer": answer_ok,
+        "abstain": abstain_ok,
+        "sources": sources_ok,
         "doc": doc_ok,
         "doc_absent": doc_absent_ok,
         "plan": plan_ok,
@@ -140,7 +161,8 @@ def evaluate_case(
     return {
         "passed": all(checks.values()),
         "checks": checks,
-        "answer": answer_text[:600],
+        "answer": answer_text,
+        "answer_preview": answer_text[:600],
         "errors": [{"code": e.get("code"), "message": e.get("message")} for e in errors],
         "doc": doc_found,
     }

@@ -34,3 +34,7 @@ volumes/
 # 本地缓存（2026-11-28 恢复：目录里开始有文件了）
 data-gym-cache/
 .design-skills/
+
+# personal-v1 results contain real note excerpts; local only
+eval/agent/results/personal-*.json
+eval/agent/results/personal2-*.json

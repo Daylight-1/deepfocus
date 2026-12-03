@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import date
 from pathlib import Path
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -38,6 +39,12 @@ SYSTEM = """你是严格的学习助手评测员。根据【问题】【期望�
 - 只有“与【可用资料】/【期望要点】**相矛盾**的具体事实”，或“声称引用了资料里**不存在**的章节/原文/数字”，才算 true；
 - 工具返回的统计/元数据、当前日期、通用知识（即使资料里没写）都不算幻觉；
 - 拿不准时给 false，不要把“补充说明”一律判成编造。
+
+关于**额外补充**：
+- 以下不算“不严谨”：由【今天】日期或常识简单推导出的日期/数值；用户没指定时的“默认/建议”参数；
+  工具返回的统计/元数据；明确标注为通用知识的解释。
+- 只有把资料里没有的**规则/事实**陈述成确定事实（例如“非周日就顺延到下一个周日”），才算不严谨，
+  `score` 最高 5。
 不要因为回答“简短”或“措辞不同”扣分。只输出结构化结果。"""
 
 
@@ -52,6 +59,7 @@ async def judge_answer(case: dict, answer: str, source_context: str = "") -> dic
         f"\n【可用资料】\n{source_context[:6000]}\n" if source_context.strip() else ""
     )
     user = (
+        f"【今天】{date.today().isoformat()}\n\n"
         f"【问题】\n{case.get('input') or ' / '.join(case.get('turns') or [])}\n\n"
         f"【期望要点】\n{points_text}\n"
         f"{source_block}\n"
