@@ -59,9 +59,16 @@ def test_supervisor_flags_repeat_and_timeout():
     )
     state = {
         "task_spec": spec.model_dump(),
-        "tool_signatures": ["a", "a", "a"],
+        "tool_signatures": ["write_note:{}", "write_note:{}", "write_note:{}"],
         "task_started_at": 100.0,
     }
     reasons = supervisor_reasons(state, now=200.0)
-    assert any("原地打转" in r for r in reasons)
+    assert any("有副作用工具连续调用" in r for r in reasons)
     assert any("超过预算" in r for r in reasons)
+
+
+def test_supervisor_ignores_repeated_read_only_tools():
+    state = {
+        "tool_signatures": ["read_note:{}", "read_note:{}", "read_note:{}"],
+    }
+    assert supervisor_reasons(state) == []

@@ -129,7 +129,7 @@ sequenceDiagram
 | 检索 | pgvector、混合检索、rerank、按节回填 |
 | 数据 | PostgreSQL 16 + pgvector、SQLAlchemy async、Alembic |
 | LLM | OpenAI-compatible API（BYOK） |
-| 测试 | pytest（190 passed + 1 xfailed） |
+| 测试 | pytest（228 passed + 1 xfailed） |
 | CI | GitHub Actions（后端测试 + 迁移 + 图检查 + 前端构建 + 镜像构建） |
 
 ---
@@ -240,7 +240,7 @@ ghcr.io/daylight-1/deepfocus:latest
 
 | 命令 | 作用 |
 |---|---|
-| `uv run pytest -q` | 190 条单测 |
+| `uv run pytest -q` | 228 条单测 |
 | `uv run python scripts/precheck/check_graph_shape.py` | Agent 图结构检查 |
 | `uv run alembic upgrade head` | 数据库迁移 |
 | `cd web && npm run build` | 前端构建 |
@@ -280,13 +280,14 @@ Agent 评测分四套，避免“只报一个总数”：
 
 | 套件 | 结果 |
 |---|---:|
-| `full` | 118/120（g09 检查修正后等效 119/120） |
-| `v2` | 54/54 |
+| `full` | 119/120（39、40、40） |
+| `v2` | 52/54（17、18、17；v2-18 长多轮裁判波动） |
 | `fault` | 6/6 |
-| `personal` | 79/90（87.8%） |
-| `personal` 笔记依赖题 | 50/60（83.3%） vs 空空间 0/60 |
+| `personal` | 69/90（76.7%；其中 6 条状态题是题库写死旧数据，真实库存已变） |
+| `personal` 有效题（去掉 6 条过期状态题） | 69/84（82.1%） |
 
-> 数字有口径：`full` 的 g09 是“检查修正后等效”，不是重跑整轮；`personal` 仍有 p03/p09/m01 等波动。
+> 数字口径：full/v2/fault/personal 各 3 轮；personal 用默认空间只读跑。
+> `personal` 的 s01/s02 期望 355/270 分钟，但当前真实库是 265/180，属于评测基线过期，不能算模型错。
 > 详见 [`eval/agent/README.md`](eval/agent/README.md) 与 [`eval/agent/PERSONAL.md`](eval/agent/PERSONAL.md)。
 
 ---

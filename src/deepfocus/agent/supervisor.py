@@ -18,6 +18,18 @@ from deepfocus.agent.task import Budget, TaskSpec
 
 REPEAT_LIMIT = 3
 
+# 只对有副作用的工具做“原地打转”检测；只读工具重复查由 8 轮预算兜底。
+# 只读重复虽然浪费，但直接 fallback 会破坏“查不到也要解释”的答案质量。
+SIDE_EFFECT_TOOLS = {
+    "write_note",
+    "delete_note",
+    "save_plan",
+    "delete_plan",
+    "create_questions",
+    "remember_global",
+    "remember_space",
+}
+
 
 def call_signatures(turn_messages: list) -> list[str]:
     """从最近一条带 tool_calls 的 AIMessage 提取签名。"""
@@ -55,8 +67,12 @@ def budget_seconds(state: ChatState) -> int:
 def supervisor_reasons(state: ChatState, now: float | None = None) -> list[str]:
     reasons: list[str] = []
     signatures = state.get("tool_signatures") or []
-    if repeated_call(signatures):
-        reasons.append(f"同一工具+参数连续调用 {REPEAT_LIMIT} 次，判定为原地打转")
+    side_effects = [
+        s for s in signatures
+        if s.split(":", 1)[0] in SIDE_EFFECT_TOOLS
+    ]
+    if repeated_call(side_effects):
+        reasons.append(f"有副作用工具连续调用 {REPEAT_LIMIT} 次，判定为原地打转")
 
     started = state.get("task_started_at")
     if started:

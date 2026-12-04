@@ -44,7 +44,7 @@ def test_valid_note_plan_contract():
     spec = _note_plan_spec()
     assert spec.task_id
     assert spec.status == "pending"
-    assert spec.budget.max_seconds == 120
+    assert spec.budget.max_seconds == 300
     assert len(spec.deliverables) == 2
 
 

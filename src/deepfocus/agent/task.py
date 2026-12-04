@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 # 系统硬上限：合同不能把预算调到无限大
 MAX_TOOL_CALLS = 8
-MAX_SECONDS = 120
+MAX_SECONDS = 300
 
 DeliverableType = Literal["note", "plan", "answer"]
 AcceptanceKind = Literal[
@@ -144,6 +144,26 @@ def _inferred_note_title(text: str) -> str:
     return "学习笔记"
 
 
+# 只有这些“写/建/整理”句式才补 note；避免把「笔记里…是怎么写的？」误判成写操作。
+_NOTE_WRITE_RE = re.compile(
+    r"(写|创建|新建|整理|合并|保存|更新)(一篇|一个|个)?[^。；\n]{0,30}笔记"
+    r"|把[^。；\n]{0,40}(整理|合并|总结)[^。；\n]{0,10}(成|为)[^。；\n]{0,10}笔记"
+)
+
+
+def _has_note_write_intent(text: str) -> bool:
+    return bool(_NOTE_WRITE_RE.search(text or ""))
+
+
+_NOTE_FORBIDDEN_RE = re.compile(
+    r"(不要|别|无需|不能).{0,10}(写|查|读|看|动|保存|更新).{0,8}(笔记|资料库)"
+)
+
+
+def _note_forbidden(text: str) -> bool:
+    return bool(_NOTE_FORBIDDEN_RE.search(text or ""))
+
+
 def spec_from_draft(draft: TaskSpecDraft, fallback_text: str = "") -> TaskSpec:
     """把草稿归一化成合法合同：丢弃非法项，缺省补 answer + answer_nonempty。"""
     objective = (draft.objective or fallback_text or "完成用户任务").strip()[:500]
@@ -164,12 +184,17 @@ def spec_from_draft(draft: TaskSpecDraft, fallback_text: str = "") -> TaskSpec:
     if not deliverables:
         deliverables = [Deliverable(type="answer")]
 
+    # “不要写/不要查笔记”是硬约束：即使模型抽了 note，也要移除，避免弹写确认卡。
+    if _note_forbidden(fallback_text):
+        deliverables = [d for d in deliverables if d.type != "note"]
+        if not deliverables:
+            deliverables = [Deliverable(type="answer")]
+
     # 确定性兜底：模型有时把“写笔记”抽成 answer，导致合同不检查笔记。
-    # 用户明确有写/建/整理/合并动作 + “笔记”时，补一个 note 交付物。
-    action_words = ("写", "创建", "新建", "整理", "合并", "保存", "更新")
+    # 只在明确写/建/整理笔记时补，避免“笔记里是怎么写的”这种查询被误判。
     if (
-        "笔记" in (fallback_text or "")
-        and any(word in (fallback_text or "") for word in action_words)
+        _has_note_write_intent(fallback_text)
+        and not _note_forbidden(fallback_text)
         and not any(d.type == "note" for d in deliverables)
     ):
         deliverables.append(Deliverable(type="note", title=_inferred_note_title(fallback_text)))

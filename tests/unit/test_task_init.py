@@ -118,6 +118,37 @@ async def test_note_intent_is_inferred_when_model_returns_only_answer():
     assert "note_exists" in {c.kind for c in spec.acceptance}
 
 
+@pytest.mark.asyncio
+async def test_read_question_is_not_inferred_as_note_write():
+    draft = TaskSpecDraft(
+        objective="回答笔记里的内容",
+        deliverables=[DeliverableDraft(type="answer")],
+        acceptance=[],
+    )
+    result = await build_task_spec(
+        _state("我的笔记里动能定理是怎么写的？"),
+        _ctx(_Structured(draft)),
+    )
+    spec = TaskSpec.model_validate(result)
+    assert all(d.type != "note" for d in spec.deliverables)
+
+
+@pytest.mark.asyncio
+async def test_note_is_removed_when_user_forbids_note_access():
+    draft = TaskSpecDraft(
+        objective="总结三点",
+        deliverables=[DeliverableDraft(type="note", title="总结")],
+        acceptance=[AcceptanceDraft(kind="note_exists", params={"title": "总结"})],
+    )
+    result = await build_task_spec(
+        _state("把这段总结成三点，不要查笔记"),
+        _ctx(_Structured(draft)),
+    )
+    spec = TaskSpec.model_validate(result)
+    assert all(d.type != "note" for d in spec.deliverables)
+    assert "note_exists" not in {c.kind for c in spec.acceptance}
+
+
 def test_react_system_injects_task_contract():
     spec = TaskSpec(
         objective="写《LangGraph 复习》",
