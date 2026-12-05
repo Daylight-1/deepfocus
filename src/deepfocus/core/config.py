@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     # 演示/多用户时用 ALLOW_SIGNUP=true 打开（注意同时要考虑限流）。
     allow_signup: bool = False
 
+    # MCP 只读工具层（2026-12-05）：关闭时不改变现有行为
+    mcp_enabled: bool = False
+    # 不要在代码里写死 localhost：本地/容器/远程不同环境由 MCP_URL 提供
+    mcp_url: str | None = None
+    mcp_timeout_seconds: float = 5.0
+    mcp_fallback: bool = True
+
     @model_validator(mode="after")
     def _fill_judge_defaults(self) -> "Settings":
         if not (self.judge_model or "").strip():

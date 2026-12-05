@@ -196,6 +196,42 @@ class NotesTools(BaseTools):
             raise ToolArgsInvalid("标题不能为空")
         return name if name.lower().endswith(".md") else f"{name[:200]}.md"
 
+    @staticmethod
+    def _matching_sources(title: str, sources: list[str]) -> list[str]:
+        """完整路径 / basename / 唯一后缀都可以匹配；歧义交给调用方报错。"""
+        raw = (title or "").strip().replace("\\", "/")
+        wanted = raw.removesuffix(".md").casefold()
+        if not wanted:
+            return []
+        exact = f"{wanted}.md"
+        out: list[str] = []
+        for source in sources:
+            norm = source.replace("\\", "/")
+            low = norm.casefold()
+            base = low.rsplit("/", 1)[-1]
+            base_no_ext = base.removesuffix(".md")
+            path_no_ext = low.removesuffix(".md")
+            if low == exact or base_no_ext == wanted or path_no_ext.endswith("/" + wanted):
+                out.append(norm)
+        return sorted(set(out))
+
+    async def _resolve_source(self, title: str) -> str:
+        """把短标题解析成 source_name；找不到时返回原值，让调用方给 empty。"""
+        exact = self._source_of(title)
+        async with self._session() as db:
+            docs = await document_repo.list_by_user(db, self._user_id, space_id=self._space_id)
+        sources = [d.source_name for d in docs]
+        if exact in sources:
+            return exact
+        matches = self._matching_sources(title, sources)
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ToolArgsInvalid(
+                "标题不唯一，请写完整路径：" + "；".join(matches[:5])
+            )
+        return exact
+
     async def list_notes(self, limit: int = 20) -> dict:
         """列当前空间的笔记（标题 / 块数 / 更新时间）。只读，不等价于检索。"""
         started = time.perf_counter()
@@ -233,7 +269,7 @@ class NotesTools(BaseTools):
         max_chars = max(500, min(int(max_chars), 12000))
         args = {"title": title, "max_chars": max_chars}
         try:
-            source = self._source_of(title)
+            source = await self._resolve_source(title)
         except ToolArgsInvalid as exc:
             result = _denied(exc)
             await self._trace("read_note", args, result, started)
@@ -271,7 +307,7 @@ class NotesTools(BaseTools):
     async def note_meta(self, title: str) -> dict:
         """写/删之前的现状：存不存在、多少块、多少字。给确认卡用。"""
         try:
-            source = self._source_of(title)
+            source = await self._resolve_source(title)
         except ToolArgsInvalid:
             return {"exists": False, "chunks": 0, "chars": 0, "source_name": ""}
         async with self._session() as db:

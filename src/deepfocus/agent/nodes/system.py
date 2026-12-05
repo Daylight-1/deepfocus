@@ -20,24 +20,22 @@ from deepfocus.agent.taskplan import render_task_steps
 from deepfocus.agent.tools import ALL_TOOLS
 
 
-def tool_catalog() -> str:
+def tool_catalog(tools=None) -> str:
     """把工具清单压成模型能读的文本。
 
-    从 ALL_TOOLS 生成，**不手写第二份** —— 手写必漂（我们刚因为"文档写 7 个、实际 10 个"吃过亏）。
-
-    ⚠️ 用 `t.args`（LangChain 已经给好的 JSON-schema 片段），**不要**用
-    `t.args_schema.model_json_schema()`：工具声明里带 `ToolRuntime` 注入参数，
-    自己生成 schema 会抛 `PydanticInvalidForJsonSchema: CallableSchema`（2026-11-27 踩过）。
+    从传入工具（MCP `tools/list` 或本地 ALL_TOOLS）生成，**不手写第二份**。
+    MCP 的 `ToolSpec.args` 与 LangChain 的 `t.args` 都是 JSON-schema 片段，
+    这里统一按同一格式渲染。
     """
     lines = []
-    for t in ALL_TOOLS:
-        props = t.args or {}
+    for t in tools or ALL_TOOLS:
+        props = getattr(t, "args", None) or {}
         params = ", ".join(
             f"{k}: {v.get('type', 'any')}"
             + (f" = {v['default']!r}" if "default" in v else "")
             for k, v in props.items()
         )
-        desc = (t.description or "").strip().splitlines()[0] if t.description else ""
+        desc = (getattr(t, "description", "") or "").strip().splitlines()[0]
         lines.append(f"- {t.name}({params})  {desc}")
     return "\n".join(lines)
 
@@ -84,7 +82,7 @@ def react_system(state: ChatState, ctx: AgentContext) -> str:
         f"{SYSTEM_PROMPT}\n\n"
         f"{AGENT_PROMPT}\n\n"
         f"{REACT_SYSTEM_PROMPT}\n\n"
-        + f"可用工具：\n{tool_catalog()}"
+        + f"可用工具：\n{tool_catalog(getattr(ctx, 'tools', None))}"
     )
 
 

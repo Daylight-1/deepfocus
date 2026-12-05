@@ -79,3 +79,46 @@ def decode_token(token: str) -> dict | None:
         )
     except InvalidTokenError:
         return None
+
+
+MCP_AUDIENCE = "deepfocus-mcp"
+MCP_SCOPES = ("notes:read", "plans:read", "stats:read")
+
+
+def create_mcp_token(
+    user_id: int,
+    space_id: int | None,
+    *,
+    expires_seconds: int = 300,
+    scopes: tuple[str, ...] = MCP_SCOPES,
+) -> str:
+    """给 MCP server 的短期上下文凭证；身份不能由模型参数传入。"""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "aud": MCP_AUDIENCE,
+        "space_id": space_id,
+        "scope": list(scopes),
+        "iat": now,
+        "exp": now + timedelta(seconds=expires_seconds),
+    }
+    return jwt.encode(payload, settings.jwt_secret.get_secret_value(), algorithm=ALGORITHM)
+
+
+def decode_mcp_token(token: str) -> dict | None:
+    """校验 MCP 上下文 token；任何异常都返回 None。"""
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret.get_secret_value(),
+            algorithms=[ALGORITHM],
+            audience=MCP_AUDIENCE,
+            options={"require": ["exp", "sub", "aud"]},
+        )
+    except InvalidTokenError:
+        return None
+    if not set(payload.get("scope") or []).issubset(set(MCP_SCOPES)):
+        return None
+    return payload

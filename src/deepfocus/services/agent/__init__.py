@@ -22,6 +22,22 @@
 """
 
 from deepfocus.services.agent.tool_trace import make_tool_trace_writer, write_tool_trace
-from deepfocus.services.agent.toolbox import TelemetryWriter, ToolBox
+from deepfocus.services.agent.toolbox import (
+    TelemetryWriter,
+    ToolBox,
+    ToolSpec,
+    build_mcp_proxy_tools,
+    load_tool_specs,
+    wrap_toolbox,
+)
 
-__all__ = ["TelemetryWriter", "ToolBox", "make_tool_trace_writer", "write_tool_trace"]
+__all__ = [
+    "TelemetryWriter",
+    "ToolBox",
+    "ToolSpec",
+    "build_mcp_proxy_tools",
+    "load_tool_specs",
+    "make_tool_trace_writer",
+    "wrap_toolbox",
+    "write_tool_trace",
+]

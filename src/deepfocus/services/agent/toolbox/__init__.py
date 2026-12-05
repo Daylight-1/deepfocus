@@ -30,6 +30,13 @@ from deepfocus.services.agent.toolbox.base import (
     trace_tool_call,
 )
 from deepfocus.services.agent.toolbox.memory import MemoryTools
+from deepfocus.services.agent.toolbox.mcp import (
+    McpToolBox,
+    ToolSpec,
+    build_mcp_proxy_tools,
+    load_tool_specs,
+    wrap_toolbox,
+)
 from deepfocus.services.agent.toolbox.notes import NotesTools
 from deepfocus.services.agent.toolbox.plan import PlanTools
 from deepfocus.services.agent.toolbox.quiz import QuizTools
@@ -41,13 +48,18 @@ __all__ = [
     "STATS_BY_DATE_DAYS",
     "BaseTools",
     "MemoryTools",
+    "McpToolBox",
     "NotesTools",
+    "ToolSpec",
+    "build_mcp_proxy_tools",
+    "load_tool_specs",
     "QuizTools",
     "PlanTools",
     "StudyTools",
     "TelemetryWriter",
     "ToolBox",
     "trace_tool_call",
+    "wrap_toolbox",
 ]
 
 

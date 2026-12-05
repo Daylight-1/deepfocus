@@ -57,15 +57,17 @@ async def test_create_questions_is_denied_in_read_only():
     assert result["error"]["code"] == "READ_ONLY"
 
 
-def test_agent_ctx_reads_eval_read_only_env(monkeypatch):
+@pytest.mark.asyncio
+async def test_agent_ctx_reads_eval_read_only_env(monkeypatch):
     monkeypatch.setenv("EVAL_READ_ONLY", "1")
-    ctx = _agent_ctx(user_id=1, space_id=1)
+    ctx = await _agent_ctx(user_id=1, space_id=1)
     assert ctx.read_only is True
     assert ctx.toolbox._read_only is True
 
 
-def test_agent_ctx_defaults_to_writable(monkeypatch):
+@pytest.mark.asyncio
+async def test_agent_ctx_defaults_to_writable(monkeypatch):
     monkeypatch.delenv("EVAL_READ_ONLY", raising=False)
-    ctx = _agent_ctx(user_id=1, space_id=1)
+    ctx = await _agent_ctx(user_id=1, space_id=1)
     assert ctx.read_only is False
     assert ctx.toolbox._read_only is False

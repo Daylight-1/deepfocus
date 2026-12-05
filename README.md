@@ -134,6 +134,67 @@ sequenceDiagram
 
 ---
 
+## MCP 只读工具层
+
+DeepFocus 有一个独立 MCP Server，先只暴露 5 个只读工具：
+
+![MCP 拓扑](docs/images/mcp-architecture.svg)
+
+```text
+search_notes
+read_note
+list_plans
+get_study_stats
+get_note_metadata   # MCP-only，本地 ALL_TOOLS 没有
+```
+
+```text
+Agent → McpToolBox（client proxy）→ MCP Server → PostgreSQL
+                    └──────────────→ 本地 ToolBox（fallback）
+```
+
+模型看到的只读工具描述来自 MCP `tools/list`；本地其余工具（写笔记、计划、出题、记忆等）继续保留。`get_note_metadata` 只存在于 MCP，用来验证动态工具执行。
+
+详细设计、JWT 边界、动态图和 title resolver：见 [`docs/MCP.md`](docs/MCP.md)。
+
+默认关闭，不影响现有行为：
+
+```dotenv
+MCP_ENABLED=false
+MCP_URL=http://127.0.0.1:8765/mcp
+MCP_TIMEOUT_SECONDS=5
+MCP_FALLBACK=true
+```
+
+本地启动：
+
+```bash
+# 终端 1：MCP Server
+uv run python -m deepfocus.mcp.server
+
+# 终端 2：把后端切到 MCP 模式
+$env:MCP_ENABLED="true"
+$env:MCP_URL="http://127.0.0.1:8765/mcp"
+uv run python run.py
+```
+
+安全边界：
+
+- 工具参数里没有 `user_id` / `space_id`；
+- 身份来自后端签发的短期 MCP JWT；
+- 只读 scope：`notes:read` / `plans:read` / `stats:read`；
+- 不暴露写/删/计划保存工具，写操作仍走本地确认卡；
+- MCP 超时/断开且 `MCP_FALLBACK=true` 时回退本地 ToolBox。
+
+Docker：
+
+```bash
+docker compose up -d mcp
+MCP_ENABLED=true docker compose up -d app
+```
+
+---
+
 ## 快速开始
 
 ### 前置
@@ -341,17 +402,23 @@ deepfocus/
 
 ## Roadmap
 
-- [ ] TaskSpec（目标 / 约束 / 验收 / 预算）持久化
-- [ ] Acceptance Gate：收工前自检，不通过不硬交
+- [x] TaskSpec（目标 / 约束 / 验收 / 预算）持久化
+- [x] Acceptance Gate：收工前自检，不通过不硬交
 - [ ] 上传异步化 + 状态机
-- [ ] Playwright 浏览器冒烟
+- [x] Playwright 浏览器冒烟
 - [ ] 部署与可观测性补全
+- [x] MCP tool server（notes / search / plan）+ MCP client
+- [x] MCP-only 工具动态执行（`get_note_metadata`）
+- [ ] Skill 包：`study-plan`、`note-review`，带工具清单和验收标准
+- [ ] 多智能体：planner → executor → reviewer，有界 handoff
+- [ ] 子图：research / quiz 独立编译
 
 ---
 
 ## 文档
 
 - [架构](docs/ARCH.md)
+- [MCP 工具层](docs/MCP.md)
 - [API](docs/API.md)
 - [Agent 设计](docs/AGENT.md)
 - [Agent 评测](eval/agent/README.md)

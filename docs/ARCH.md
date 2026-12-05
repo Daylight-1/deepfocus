@@ -4,8 +4,8 @@
 >
 > 每条决策都说清“为什么”，不写“就是这么规定”。
 >
-> **最近更新：2026-11-26**（Agent 阶段落地后整体核对；检索已进图、工具 10 个、
-> 空间成为记忆边界、BYOK 上线）。**当前实施状态与已知缺口以 §11.4 为准。**
+> **最近更新：2026-12-05**（MCP 只读工具层 + 动态工具目录/执行；
+> 原 2026-11-26 的 Agent 阶段说明保留）。**当前实施状态与已知缺口以 §11.4 为准。**
 
 ---
 
@@ -149,12 +149,17 @@ E:\DeepFocus\
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
 │   │   ├── graph.py                  ⭐ 编译：7 节点、只有 2 条静态边，其余全走 Command
 │   │   ├── middleware.py             评测用工具故障注入（生产默认 no-op）
-│   │   ├── runtime.py                checkpointer 生命周期
-│   │   └── tools\                    ⭐ 10 个工具的 schema 合同（本包不许 import sqlalchemy）
+│   │   ├── runtime.py                checkpointer 生命周期 + graph_for(tools) 缓存
+│   │   └── tools\                    ⭐ 15 个本地工具 schema（本包不许 import sqlalchemy）
 │   │       ├── notes.py              search_notes / fetch_chunk_context
 │   │       ├── study.py              get_study_stats / list_spaces
 │   │       ├── plan.py               save_plan / list_plans / delete_plan（改删都 interrupt）
 │   │       └── memory.py             remember_space / remember_global / recall_memory
+│   ├── mcp\                          ⭐ MCP 只读工具服务（独立进程）
+│   │   ├── server.py                 FastMCP /mcp + 5 个只读工具
+│   │   ├── auth.py                   MCP JWT audience/scope 中间件
+│   │   ├── context.py                从 token 取 user/space
+│   │   └── tools.py                  ToolBox 只读封装
 │   └── deps.py                       FastAPI Depends 集合
 ├── migrations\                       Alembic 版本（当前单头 d1e2f3a4b5c6）
 ├── tests\
@@ -832,9 +837,9 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### 11.4 Agent 阶段现状与缺口（2026-11-27 更新）
 
-> 📌 **图**：`docs/agent-graph.png`（2026-11-30 重绘，含题库子图；主图由脚本按
+> 📌 **图**：`docs/agent-graph.mmd`（主图 + 题库子图；主图按
 > `build_graph().get_graph()` 的拓扑维护，子图按 `agent/subgraphs/quiz/graph.py` 单独绘制，
-> 不硬造"子图是聊天节点"的假边）。可编辑版本：`docs/agent-graph.mmd`（mermaid）。
+> 不硬造"子图是聊天节点"的假边）。
 >
 > ```
 >                      START
@@ -845,16 +850,16 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 >                        │                                     │
 >                   收工 / 讲评轮                          继续查 ⤴ / 超预算 ▼
 >                        ▼                                     ▼
->                  write_answer                             fallback
->                        ▼                                     ▼
->                       END                                   END
+>                  write_answer ──► accept ──通过──► END
+>                                      ├──失败，修 1 次──► chat_model
+>                                      └──仍失败──► fallback ──► END
 >
 > 题库子图（独立编译，不是主图节点）：
 >   create_questions 工具 / HTTP → question_service
 >       → START → plan →(Send 按题型)→ generate_type → validate → END
 > ```
 >
-> 现在是 **6 个节点 / 10 条边 / 2 条静态边**（`START→dispatch`、`tools→after_tools`，其余全 `Command`）。
+> 现在是 **7 个节点 / 12 条边 / 2 条静态边**（`START→dispatch`、`tools→after_tools`，其余全 `Command`；`accept` 连接 END / chat_model / fallback）。
 > 题库子图单独编译，由 `question_service.generate_questions` 调用；它不在主图节点里，
 > 但图底部单独画出来（`plan → generate_type → validate`），避免以后误以为题库是"聊天图里的一个节点"。
 >
@@ -880,7 +885,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 | 项 | 证据 |
 |---|---|
-| 图：**7 节点** / 10 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
+| 图：**7 节点** / 12 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
 | **决策层 = 结构化一步**（`thought` + 动作/收工），动作合成 `tool_calls` 交给原 `ToolNode` | `agent/react/{schema,step}.py`、`nodes.py::_model_step` |
 | **过程可见**：每步推 SSE `thought`；收工由 `write_answer` 节点流式写正文 | `nodes/common.py::emit_thought`、`nodes/write_answer.py`；`API.md` §4.8 |
 | 工具 15 个（检索 2 + 笔记 CRUD 4 + 统计 2 + 计划 3 + 记忆 3 + 出题 1） | `agent/tools/__init__.py::ALL_TOOLS` |
@@ -1144,3 +1149,23 @@ $env:PORT="8000"; uv run python run.py
 uv run --with httpx python -c "import httpx; r=httpx.post('http://127.0.0.1:8000/api/v1/auth/login', json={'username':'xiaoxin'}); print(r.json()['error']['request_id'])"
 # 到服务端窗口 grep 这个 id，应能命中一行 WARNING
 ```
+
+## 14. MCP 只读工具层（2026-12-05）
+
+目标：把笔记 / 计划 / 统计的只读能力从 Agent 进程拆出去，同时保持现有图、确认卡、评测不变。
+
+```text
+Agent → McpToolBox → MCP Server → PostgreSQL
+                  └→ 本地 ToolBox（fallback）
+```
+
+- MCP Server：`src/deepfocus/mcp/`，5 个只读工具；
+- 动态目录：`tools/list` → `ToolSpec` → LangChain proxy tools；
+- 动态执行：`build_graph(checkpoint, tools)` + `Runtime.graph_for(tools)`；
+- 身份：5 分钟 MCP JWT（`aud=deepfocus-mcp`，只读 scope）；
+- 同空间解析：`read_note` / `note_meta` 支持完整路径 / basename / 短标题；
+- 默认 `MCP_ENABLED=false`，失败可回退本地。
+
+详细设计、图、配置与限制见 [`docs/MCP.md`](MCP.md)。
+
+![MCP 拓扑](images/mcp-architecture.svg)

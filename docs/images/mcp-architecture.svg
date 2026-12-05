@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="560" viewBox="0 0 1180 560">
+<rect width="1180" height="560" fill="#fbfaff"/>
+<text x="40" y="48" font-family="Microsoft YaHei, sans-serif" font-size="24" font-weight="700" fill="#1c1b22">DeepFocus MCP 拓扑</text>
+<text x="40" y="76" font-family="Microsoft YaHei, sans-serif" font-size="14" fill="#6b6a78">只读工具独立进程；MCP 失败回退本地 ToolBox</text>
+<defs><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#7c6cf0"/></marker></defs>
+<g font-family="Microsoft YaHei, sans-serif" font-size="15" text-anchor="middle">
+<rect x="40" y="130" width="150" height="70" rx="12" fill="#f2f0ff" stroke="#7c6cf0" stroke-width="2"/><text x="115" y="171" fill="#1c1b22">Vue 前端</text>
+<rect x="250" y="130" width="170" height="70" rx="12" fill="#f2f0ff" stroke="#7c6cf0" stroke-width="2"/><text x="335" y="171" fill="#1c1b22">FastAPI</text>
+<rect x="480" y="130" width="220" height="70" rx="12" fill="#f2f0ff" stroke="#7c6cf0" stroke-width="2"/><text x="590" y="163" fill="#1c1b22">LangGraph Agent</text><text x="590" y="185" font-size="12" fill="#6b6a78">动态 proxy tools</text>
+<rect x="760" y="130" width="170" height="70" rx="12" fill="#e8e3ff" stroke="#7c6cf0" stroke-width="2"/><text x="845" y="171" fill="#1c1b22">McpToolBox</text>
+<rect x="760" y="270" width="170" height="70" rx="12" fill="#fff4e5" stroke="#d98b2b" stroke-width="2"/><text x="845" y="303" fill="#1c1b22">MCP Server</text><text x="845" y="325" font-size="12" fill="#6b6a78">:8765 /mcp</text>
+<rect x="1000" y="130" width="140" height="70" rx="12" fill="#e8f7ef" stroke="#1f6f43" stroke-width="2"/><text x="1070" y="163" fill="#1c1b22">本地</text><text x="1070" y="185" font-size="12" fill="#6b6a78">ToolBox fallback</text>
+<rect x="480" y="410" width="220" height="70" rx="12" fill="#f2f0ff" stroke="#7c6cf0" stroke-width="2"/><text x="590" y="451" fill="#1c1b22">PostgreSQL + pgvector</text>
+</g>
+<g stroke="#7c6cf0" stroke-width="3" fill="none" marker-end="url(#a)">
+<path d="M190 165 L245 165"/><path d="M420 165 L475 165"/><path d="M700 165 L755 165"/><path d="M930 165 L995 165"/>
+<path d="M845 200 L845 265"/><path d="M760 305 L700 305 L700 405"/>
+<path d="M590 200 L590 405"/><path d="M1000 200 L1000 440 L700 440"/>
+</g>
+<g font-family="Microsoft YaHei, sans-serif" font-size="12" fill="#6b6a78">
+<text x="970" y="120">JWT: user / space / scope</text>
+<text x="880" y="255">tools/list + tools/call</text>
+<text x="45" y="510">安全边界：模型只传 query/title/limit；user_id / space_id 只从 5 分钟 MCP JWT 读取。</text>
+</g>
+</svg>

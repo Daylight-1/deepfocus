@@ -31,18 +31,9 @@ def test_every_tool_has_description():
     assert not missing, f"这些工具缺 description：{missing}"
 
 
-def test_tool_name_literal_matches_all_tools():
-    """`react/schema.py` 的 ToolName 必须覆盖全部工具。
+def test_action_step_accepts_dynamic_tool_names():
+    """MCP-only 工具是运行时发现的，ActionStep 不能再把工具名锁死成静态 Literal。"""
+    from deepfocus.agent.react.schema import ActionStep
 
-    2026-11-28 踩过：它曾是手写的 10 个名字，新加的工具模型**选不出来**
-    （表现成"我没有写笔记的工具"）。
-    """
-    from typing import get_args
-
-    from deepfocus.agent.react.schema import ToolName
-
-    names = set(get_args(ToolName))
-    assert names == {t.name for t in ALL_TOOLS}, (
-        f"ToolName 与 ALL_TOOLS 不一致：多 {names - {t.name for t in ALL_TOOLS}}，"
-        f"少 {{t.name for t in ALL_TOOLS}} - {names}"
-    )
+    step = ActionStep(thought="查元数据", tool="get_note_metadata", args={"title": "X"})
+    assert step.tool == "get_note_metadata"

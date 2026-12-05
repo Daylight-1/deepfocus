@@ -9,8 +9,8 @@ from deepfocus.agent.state import ChatState
 from deepfocus.agent.tools import ALL_TOOLS
 
 
-def build_graph(checkpoint):
-    """装配整张图：7 个节点、2 条静态边，其余全走 Command。
+def build_graph(checkpoint, tools=None):
+    """装配整张图；tools 为空时用本地 ALL_TOOLS（向后兼容测试/旧调用）。
 
         START → dispatch → chat_model ─┬→ tools → after_tools ─┬→ chat_model
                                        │                        └→ fallback → END
@@ -33,7 +33,7 @@ def build_graph(checkpoint):
     builder.add_node("chat_model", chat_model, retry_policy=LLM_RETRY)
     builder.add_node("write_answer", write_answer)
     builder.add_node("accept", accept)
-    builder.add_node("tools", ToolNode(ALL_TOOLS, awrap_tool_call=make_fault_wrapper()))
+    builder.add_node("tools", ToolNode(tools or ALL_TOOLS, awrap_tool_call=make_fault_wrapper()))
     builder.add_node("after_tools", after_tools)
     builder.add_node("fallback", fallback)
 

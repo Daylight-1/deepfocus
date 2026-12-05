@@ -15,6 +15,7 @@ from deepfocus.agent.nodes.system import chat_system, react_system
 from deepfocus.agent.react.schema import ActionStep, FinalStep
 from deepfocus.agent.react.step import next_step
 from deepfocus.agent.state import ChatState
+from deepfocus.agent.tools import ALL_TOOLS
 
 
 async def _decide(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
@@ -28,6 +29,14 @@ async def _decide(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
 
     # 要在分叉之前推：最后那步"为什么可以回答了"也要让用户看见
     emit_thought(runtime, step.thought, state.get("tool_rounds", 0) + 1)
+
+    if isinstance(step, ActionStep):
+        allowed = {t.name for t in (getattr(runtime.context, "tools", None) or ALL_TOOLS)}
+        if step.tool not in allowed:
+            return Command(
+                update={"accept_failures": [f"模型选择了不存在的工具：{step.tool}"]},
+                goto="fallback",
+            )
 
     if isinstance(step, FinalStep):
         # 收工：只把"要点"写进 state，交给 write_answer 节点流式成文

@@ -14,12 +14,9 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, Field, model_validator
 
-from deepfocus.agent.tools import ALL_TOOLS
-
-# 工具名**从 ALL_TOOLS 生成**（2026-11-28 修）：
-# 之前这里是手写的 10 个名字，加 `write_note` 等 4 个工具后忘了同步 ——
-# 模型被 schema 的 Literal 卡住，只能从旧 10 个里选，表现成"我没有写笔记的工具"（PITFALLS #62）。
-ToolName = Literal[tuple(t.name for t in ALL_TOOLS)]
+# 工具名不能再用静态 Literal：MCP 工具是运行时发现的。
+# 真正的越权/不存在校验在 chat_model 里按当前 ctx.tools 做。
+ToolName = str
 
 
 class ActionStep(BaseModel):
@@ -27,7 +24,7 @@ class ActionStep(BaseModel):
 
     kind: Literal["action"] = "action"
     thought: str = Field(max_length=200, description="为什么调这个工具，一句话；不要复述用户的问题")
-    tool: ToolName
+    tool: ToolName = Field(min_length=1, description="工具名，必须来自当前可用工具目录")
     args: dict = Field(default_factory=dict, description="工具参数，键名见工具说明")
 
 

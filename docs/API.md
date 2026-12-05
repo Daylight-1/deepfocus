@@ -7,6 +7,8 @@
 > ⚠️ 标题下带「状态：未实现」横幅的小节是**设计留档**，别照着接（§2.2 / §2.3）。
 > 当前后端真实路由共 **39 条**（以 `src/deepfocus/api/v1/*.py` 的 `@router` 为准），
 > 早先"28 条"的口径是漏数（漏了 checkins / 全局 documents / `GET /memories` / `POST /plans`）。
+>
+> **MCP 不在本文件范围内**：MCP 是 Agent 工具协议，不是 HTTP API；见 `docs/MCP.md`。
 
 ---
 

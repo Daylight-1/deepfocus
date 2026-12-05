@@ -27,9 +27,30 @@ services:
     environment:
       # ⭐ 关键：把 localhost 换成服务名 postgres
       DATABASE_URL: postgresql+asyncpg://lguser:lgpass123@postgres:5432/deepfocus
+      MCP_ENABLED: "${MCP_ENABLED:-false}"
+      MCP_URL: "http://mcp:8765/mcp"
     volumes:
       # 密钥不进镜像，运行时挂载进去
       - ./.env:/app/.env:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+
+  mcp:
+    build: .
+    container_name: deepfocus-mcp
+    restart: unless-stopped
+    command: ["uv", "run", "python", "-m", "deepfocus.mcp.server"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://lguser:lgpass123@postgres:5432/deepfocus
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8765"
+    volumes:
+      - ./.env:/app/.env:ro
+    ports:
+      - "8765:8765"
     depends_on:
       postgres:
         condition: service_healthy   # 等数据库"活着"再起自己

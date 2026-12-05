@@ -13,6 +13,8 @@ class AgentContext:
     # 为什么只有一个 toolbox、不再有 plan_tools：多一个字段就多一处"装配时忘传"，
     # 实测踩过（resume 没传 context → runtime.context 为 None → 整轮失败）。
     toolbox: Any
+    # MCP tools/list 得到的动态工具目录；None = 用本地 ALL_TOOLS
+    tools: list[Any] | None = None
     tool_mode: bool = True
     # 空间是记忆边界：检索/计划/统计都只在这个空间内（None = 还没空间化完的旧调用）
     space_id: int | None = None

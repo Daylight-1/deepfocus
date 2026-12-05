@@ -30,7 +30,13 @@ from deepfocus.repositories import (
     trace_repo,
 )
 from deepfocus.services import user_setting_service
-from deepfocus.services.agent import ToolBox, make_tool_trace_writer
+from deepfocus.services.agent import (
+    ToolBox,
+    build_mcp_proxy_tools,
+    load_tool_specs,
+    make_tool_trace_writer,
+    wrap_toolbox,
+)
 from deepfocus.services.memory import build_context as build_memory_context
 from deepfocus.services.rag.rerank import RERANK_ENABLED, search_reranked
 from deepfocus.services.rag.retrieval import SECTION_EXPAND_ENABLED, backfill_sections
@@ -39,7 +45,7 @@ from deepfocus.services.rag.rewrite import search_with_rewrite
 logger = logging.getLogger(__name__)
 
 
-def _agent_ctx(
+async def _agent_ctx(
     user_id: int,
     tool_mode: bool = True,
     space_id: int | None = None,
@@ -56,16 +62,28 @@ def _agent_ctx(
     """
     if read_only is None:
         read_only = os.getenv("EVAL_READ_ONLY") == "1"
+    local = ToolBox(
+        SessionLocal,
+        user_id,
+        telemetry=make_tool_trace_writer(user_id, conversation_id),
+        space_id=space_id,
+        llm=llm,
+        read_only=read_only,
+    )
+    mcp_specs = await load_tool_specs(user_id, space_id)
+    tools = None
+    if mcp_specs:
+        # MCP proxy tools 执行时从当前 ctx 取 token；本地同名工具被替换，
+        # 其余本地写/出题/记忆工具保留。
+        from deepfocus.agent.tools import ALL_TOOLS
+
+        mcp_tools = build_mcp_proxy_tools(mcp_specs)
+        mcp_names = {t.name for t in mcp_tools}
+        tools = mcp_tools + [t for t in ALL_TOOLS if t.name not in mcp_names]
     return AgentContext(
         user_id=user_id,
-        toolbox=ToolBox(
-            SessionLocal,
-            user_id,
-            telemetry=make_tool_trace_writer(user_id, conversation_id),
-            space_id=space_id,
-            llm=llm,
-            read_only=read_only,
-        ),
+        toolbox=wrap_toolbox(local, user_id=user_id, space_id=space_id),
+        tools=tools,
         tool_mode=tool_mode,
         space_id=space_id,
         llm=llm,
@@ -165,9 +183,10 @@ def _strip_think(text: str) -> str:
 async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id: int):
     """把图的事件翻成 (kind, data) —— chat 和 resume 共用同一套输出契约。"""
     pushed, interrupted, streamed = False, None, False
+    graph = runtime.graph_for(getattr(ctx, "tools", None))
     # 流式开头缓冲：攒够 200 字（或流结束）后清洗一次 think 前缀，再逐块推
     pending, flushed = "", False
-    async for mode, payload in runtime.graph.astream(
+    async for mode, payload in graph.astream(
         inputs, config, context=ctx, stream_mode=["messages", "custom", "updates"]
     ):
         if mode == "messages":
@@ -239,7 +258,7 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
     if interrupted is not None:
         yield "approval", {**interrupted, "thread_id": config["configurable"]["thread_id"]}
     elif not pushed:
-        snap = await runtime.graph.aget_state(config)
+        snap = await graph.aget_state(config)
         cited = snap.values.get("cited_chunks") or []
         if cited:
             yield "sources", cited
@@ -318,7 +337,7 @@ async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
     space_id = await _conversation_space_id(conversation_id)
     subject_id = await _conversation_subject_id(conversation_id)
     user_llm = await _user_llm(user_id)
-    ctx = _agent_ctx(
+    ctx = await _agent_ctx(
         user_id, tool_mode, space_id=space_id, subject_id=subject_id,
         llm=user_llm, conversation_id=conversation_id,
     )
@@ -449,7 +468,7 @@ async def _resume_stream_impl(
     space_id = await _conversation_space_id(conversation_id)
     subject_id = await _conversation_subject_id(conversation_id)
     user_llm = await _user_llm(user_id)
-    ctx = _agent_ctx(
+    ctx = await _agent_ctx(
         user_id, space_id=space_id, subject_id=subject_id,
         llm=user_llm, conversation_id=conversation_id,
     )
@@ -615,7 +634,7 @@ async def quiz_followup_stream(
         raise ToolArgsInvalid("讲评功能需要 agent 模式（RAG_PREPASS=0）")
     space_id = await _conversation_space_id(conversation_id)
     subject_id = await _conversation_subject_id(conversation_id)
-    ctx = _agent_ctx(
+    ctx = await _agent_ctx(
         user_id, tool_mode, space_id=space_id, subject_id=subject_id,
         llm=await _user_llm(user_id), conversation_id=conversation_id,
     )
