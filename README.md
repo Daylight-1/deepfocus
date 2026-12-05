@@ -317,8 +317,9 @@ ghcr.io/daylight-1/deepfocus:latest
 
 1. **backend**：起 `pgvector/pgvector:pg16` → 装依赖 → 迁移 → pytest → 图检查；
 2. **frontend**：Node 20 → `npm install` → `npm run build`；
-3. **docker**：下载前端产物 → `docker build` 验证镜像；
-4. **publish**：打 `v*` tag 时构建并推送到 GHCR。
+3. **docker**：下载前端产物 → `docker build` 验证镜像。
+
+镜像发布是独立 workflow：[`.github/workflows/publish.yml`](.github/workflows/publish.yml)，只在 `v*` tag 时构建前端并推 GHCR。这样 main 的 CI 不会因为一个 `if` 跳过的 publish job 变成 pending。
 
 **CI 不跑真实 LLM 评测**：需要 Key、会产生费用，也会随模型波动；评测单独在本地跑，见 [`eval/agent/README.md`](eval/agent/README.md)。
 
