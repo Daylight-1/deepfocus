@@ -4,7 +4,7 @@
  * 交互：点卡片 = 选中（右侧看属性）；点「阅读」才进全文。
  * 数据：GET /spaces/{id}/documents（只列当前空间）
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import SubjectRail from '../components/SubjectRail.vue';
 import DocReader from '../components/DocReader.vue';
@@ -218,9 +218,11 @@ async function submitNote() {
   }
 }
 
-async function load() {
-  loading.value = true;
-  error.value = '';
+async function load({ silent = false } = {}) {
+  if (!silent) {
+    loading.value = true;
+    error.value = '';
+  }
   try {
     await loadSubjectOverview();
   const data = await docsApi.list(app.openSpaceId);
@@ -228,9 +230,63 @@ async function load() {
     summary.value = data.summary || { documents: 0, chunks: 0, tokens: 0 };
     if (selected.value) selected.value = docs.value.find((d) => d.id === selected.value.id) || null;
   } catch (e) {
-    error.value = e.message || '资料加载失败';
+    if (!silent) error.value = e.message || '资料加载失败';
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
+    ensurePolling();
+  }
+}
+
+/* —— 异步入库（2026-12-08）——
+ * 上传接口只"收下"，解析/向量化在后台跑；这里靠 2 秒轮询看状态。
+ * 只在这一批文档里还有 pending/processing 时才轮询，全部就绪就自动停 —— 别让页面一直空转。 */
+const POLL_MS = 2000;
+let pollTimer = null;
+
+function hasOpenDocs() {
+  return (docs.value || []).some((d) => d.status === 'pending' || d.status === 'processing');
+}
+
+function ensurePolling() {
+  if (hasOpenDocs()) {
+    if (!pollTimer) pollTimer = setInterval(() => load({ silent: true }), POLL_MS);
+  } else if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/* 状态徽标文案：处理中要能看到"卡在哪一步" */
+function stateOf(d) {
+  const s = d.status || 'done';
+  if (s === 'pending') return { cls: 'is-pending', text: '排队中' };
+  if (s === 'processing') {
+    const p = d.progress || {};
+    if (p.stage === 'embedding' && p.chunks) {
+      return { cls: 'is-processing', text: `向量化 ${p.done || 0}/${p.chunks}` };
+    }
+    return { cls: 'is-processing', text: p.stage === 'parsing' ? '解析中…' : '处理中…' };
+  }
+  if (s === 'failed') return { cls: 'is-failed', text: '处理失败' };
+  return null;
+}
+
+async function retryDoc(d, evt) {
+  evt && evt.stopPropagation();
+  actionError.value = '';
+  try {
+    await docsApi.retry(d.id);
+    await load({ silent: true });
+    ensurePolling();
+  } catch (e) {
+    actionError.value = e.message || '重试失败';
   }
 }
 
@@ -239,6 +295,7 @@ async function upload(file) {
   uploading.value = true;
   actionError.value = '';
   try {
+    // 接口现在立刻返回 pending（后台处理），所以这里只是"收下"
     await docsApi.upload(file, app.openSpaceId, currentSubjectId.value);
     keyword.value = '';
     await load();
@@ -306,6 +363,7 @@ async function doRemove() {
 }
 
 onMounted(load);
+onBeforeUnmount(stopPolling);   // 定时器一定要清，否则切走页面还在后台轮询
 watch(() => app.openSpaceId, load);
 </script>
 
@@ -375,7 +433,7 @@ watch(() => app.openSpaceId, load);
         @drop.prevent="onDrop"
       >
         <span class="dz-plus"><Icon name="plus" :size="14" /></span>
-        <span class="dz-t">{{ uploading ? '正在解析并入库…' : '上传资料' }}</span>
+        <span class="dz-t">{{ uploading ? '正在上传…' : '上传资料' }}</span>
         <span class="dz-s">拖入文件，或点击选择 · Markdown / PDF / DOCX / PPTX · 20 MB</span>
         <input ref="fileInput" type="file" hidden accept=".md,.markdown,.pdf,.docx,.pptx" @change="onPick" />
       </div>
@@ -431,10 +489,18 @@ watch(() => app.openSpaceId, load);
             >
               <div class="dc-top">
                 <span class="dc-ext" :class="extClass(d)">{{ badgeOf(d) }}</span>
-                <span class="dc-chunk">{{ d.chunk_count }} 块</span>
+                <!-- 入库状态（2026-12-08）：排队 / 处理中（带向量化进度）/ 失败 -->
+                <span v-if="stateOf(d)" class="dc-state" :class="stateOf(d).cls">
+                  {{ stateOf(d).text }}
+                </span>
+                <span v-else class="dc-chunk">{{ d.chunk_count }} 块</span>
               </div>
               <h3 class="dc-nm">{{ nameOf(d) }}</h3>
               <p class="dc-meta">{{ dirOf(d) || '根目录' }}</p>
+              <div v-if="d.status === 'failed'" class="dc-fail" @click.stop>
+                <span class="dc-fail-msg" :title="d.error_message">{{ d.error_message || '处理失败' }}</span>
+                <button class="dc-retry" @click="retryDoc(d, $event)">重试</button>
+              </div>
               <!-- 悬浮提示：不点也能看到关键信息 -->
               <div class="dc-tip">
                 <b>{{ nameOf(d) }}</b>
@@ -574,6 +640,31 @@ html[data-scene="dark"] .doc-card { background: rgba(255, 255, 255, 0.05); }
 .dc-ext.pp { background: var(--peach); }
 .dc-ext.other { background: var(--lilac); }
 .dc-chunk { font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+/* 入库状态徽标（2026-12-08 异步入库）：排队 / 处理中 / 失败 */
+.dc-state {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.dc-state.is-pending { color: var(--ink-3); background: rgba(20, 22, 26, 0.06); }
+.dc-state.is-processing { color: #1c5fa8; background: #e3eefc; }
+.dc-state.is-failed { color: #a7352b; background: #fdebe8; }
+html[data-scene="dark"] .dc-state.is-pending { background: rgba(255, 255, 255, 0.08); }
+
+/* 失败那一行：原因（截断）+ 重试，不展开成一大块 */
+.dc-fail {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 4px; font-size: 10.5px;
+}
+.dc-fail-msg {
+  flex: 1; min-width: 0; color: #a7352b;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dc-retry {
+  flex: none; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #f0c9c3; background: #fff; color: #a7352b; font-size: 10.5px;
+}
+.dc-retry:hover { background: #fdebe8; }
 .dc-nm {
   font-size: 12.5px; font-weight: 600; line-height: 1.45; letter-spacing: -0.01em;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

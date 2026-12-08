@@ -407,7 +407,7 @@ deepfocus/
 
 - [x] TaskSpec（目标 / 约束 / 验收 / 预算）持久化
 - [x] Acceptance Gate：收工前自检，不通过不硬交
-- [ ] 上传异步化 + 状态机
+- [x] 上传异步化 + 状态机（`pending → processing → done/failed` + 失败重试 + 启动恢复）
 - [x] Playwright 浏览器冒烟
 - [ ] 部署与可观测性补全
 - [x] MCP tool server（notes / search / plan）+ MCP client

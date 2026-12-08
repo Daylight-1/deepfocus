@@ -40,19 +40,38 @@ async def _read_limited(file: UploadFile, limit: int) -> bytes:
 async def get_documents(db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):
     return await document_service.list_documents(db, user_id)
 
-@router.post("", status_code=201, response_model=DocumentOut)
+@router.post("", status_code=202, response_model=DocumentOut)
 async def upload_document(
     file: UploadFile = File(..., description="要上传的文件"),
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
+    """收下文件 → 立刻返回 `pending`（2026-12-08 起异步处理）。
+
+    真正的解析/切分/向量化在后台 worker 里跑；前端靠列表里的 `status` 看进度。
+    这样 20 MB 的 PDF 不会把请求挂住，也不会因为网关超时把整次上传废掉。
+    """
     limit = document_service.MAX_UPLOAD_BYTES
     # 先按声明大小拦一次，正常上传能省掉一次完整读取
     if file.size and file.size > limit:
         raise FileTooLarge(f"文件超过 {limit // 1024 // 1024} MB")
     # 再按实际读取量兜底：file.size 可能是 None，那时只能靠边读边数
     file_content = await _read_limited(file, limit)
-    return await document_service.upload_documents(db, user_id, Path(file.filename or "").name, file_content)
+    doc = await document_service.accept_upload(
+        db, user_id, Path(file.filename or "").name, file_content
+    )
+    return document_service._document_out(doc)
+
+
+@router.post("/{id}/retry", status_code=202, response_model=DocumentOut)
+async def retry_document(
+    id: int,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """把一份 `failed` 的资料重新排队（原文件还在 uploads/ 里）。"""
+    doc = await document_service.retry_document(db, user_id, id)
+    return document_service._document_out(doc)
 
 @router.get("/{id}", response_model=DocumentDetailsOut)
 async def get_document(id: int, db: AsyncSession=Depends(get_db), user_id: int=Depends(get_current_user_id)):

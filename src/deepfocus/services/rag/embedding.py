@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from functools import lru_cache
 
 from openai import AsyncOpenAI
@@ -20,12 +21,18 @@ def get_embed_client() -> AsyncOpenAI:
 
 
 async def embed_texts(
-    texts: list[str], settings: RagSettings | None = None
+    texts: list[str],
+    settings: RagSettings | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[list[list[float]], int]:
     """批量转向量，按返回 index 保证向量顺序与输入一致。
 
     settings 可注入：单测时传一个 RagSettings(embedding_model=...) 就能绕开 .env，
     和 split_document 的接口保持一致。
+
+    `on_progress(done_batches, total_batches)`：每批完成后同步回调一次
+    （2026-12-08，异步上传的进度显示用）。回调里只该做"记个数"这种轻活；
+    它在事件循环线程里跑，别在里面 await。
     """
     if not texts:
         return [], 0
@@ -37,8 +44,13 @@ async def embed_texts(
         texts[i : i + EMBED_API_MAX_BATCH_SIZE]
         for i in range(0, len(texts), EMBED_API_MAX_BATCH_SIZE)
     ]
+    finished = 0
+    if on_progress is not None:
+        # 先报一次 0/N：界面第一眼就能看到"总共有几批"，而不是盯着"处理中…"猜
+        on_progress(finished, len(batches))
 
     async def run_batch(batch: list[str]) -> tuple[list[list[float]], int]:
+        nonlocal finished
         async with semaphore:
             last_err: Exception | None = None
             for attempt in range(rag_settings.embed_max_attempts):
@@ -47,6 +59,10 @@ async def embed_texts(
                         model=rag_settings.embedding_model, input=batch
                     )
                     rows = sorted(response.data, key=lambda row: row.index)
+                    if on_progress is not None:
+                        # 并发完成的顺序不定，但"已完成几批"这个计数是单调的，够前端用
+                        finished += 1
+                        on_progress(finished, len(batches))
                     return (
                         [row.embedding for row in rows],
                         response.usage.total_tokens,

@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,16 +23,22 @@ async def ingest_text(
     text: str,
     origin_filename: str | None = None,
     subject_id: int | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[Document, int]:
     """一篇文本 → 切分、向量化、入库。上传和离线灌库共用这一条链。
 
     事务由调用方管：这里只往 db 里写，不 begin、不 commit。
 
+    `on_progress(done_batches, total_batches)`：向量化的批次进度回调（2026-12-08 加）。
+    异步上传要让界面看到"卡在哪一步"，又不值得为它改表 —— 回调比轮询 DB 便宜。
+
     返回 (文档行, API 真实 token 数)。token 数给批量脚本统计成本用，
     它和 document.token_count 不是一个东西——后者是 cl100k 估算，比真实用量高约 9%。
     """
     chunks = split_document(text, source_name)
-    vectors, tokens = await embed_texts([c["content"] for c in chunks])
+    vectors, tokens = await embed_texts(
+        [c["content"] for c in chunks], on_progress=on_progress
+    )
     await ingest_document(
         db,
         user_id,

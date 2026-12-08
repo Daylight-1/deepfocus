@@ -42,6 +42,9 @@ data-gym-cache/
 pytest-of-*/
 _df_course_sample.pptx
 
+# 异步入库期间的原文件（2026-12-08）：处理完就删，但服务崩了会残留
+uploads/
+
 # personal-v1 results contain real note excerpts; local only
 eval/agent/results/personal-*.json
 eval/agent/results/personal2-*.json

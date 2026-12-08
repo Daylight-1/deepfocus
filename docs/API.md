@@ -1041,7 +1041,9 @@ data: {"type":"end"}
 
 ### 4.11 POST /documents
 
-上传一份资料并立即入库（解析 → 切分 → 向量化 → 写两张表）。**同步执行**，请求会阻塞到入库完成。
+> ⚠️ **2026-12-08 起改为异步（v3.45）**：上传只"收下"（落盘 + 建 `pending` 行 + 入队），
+> 解析 / 切分 / 向量化在后台 worker 里跑，接口**立刻返回 `202`**。
+> 下面的同步契约保留作为历史记录；当前行为以本节顶部 + §4.11.1 为准。
 
 **请求 `multipart/form-data`**
 
@@ -1049,44 +1051,70 @@ data: {"type":"end"}
 |---|---|---|---|
 | `file` | 文件 | 是 | `.md` / `.markdown` / `.pdf` / `.docx` / `.pptx`，单文件 ≤ 20 MB |
 
-**响应 `201 application/json`**（形状同 §4.10 的列表项，前端可直接插进列表）
+**响应 `202 application/json`**（同步版本是 `201` + 完整统计；现在这时刻还没处理）
 
 ```json
 {
   "id": 260,
   "source_name": "第 3 讲 状态管理.pptx",
-  "chunk_count": 24,
-  "token_count": 3812,
-  "updated_at": "2026-11-17T19:40:00+08:00"
+  "chunk_count": 0,
+  "token_count": 0,
+  "updated_at": "2026-12-08T22:32:05+08:00",
+  "status": "pending",
+  "error_message": null,
+  "progress": null
 }
 ```
 
-**错误**
+| 字段 | 说明 |
+|---|---|
+| `status` | `pending`（排队）/ `processing`（处理中）/ `done` / `failed` |
+| `error_message` | 失败原因，如 `ParseFailed: 解析不出文字，可能是扫描版 PDF` |
+| `progress` | **不落库**，处理中才有：`{"stage":"embedding","done":2,"chunks":30}`；重启后归零（任务本身会重新排队） |
+
+**怎么知道处理完没有**：轮询 §4.10 的列表（或 `GET /documents/{id}`），
+`status` 变成 `done`/`failed` 就停。前端只在还有 `pending`/`processing` 时轮询（2 秒一次）。
+
+**错误**（都在"收下"这一步，处理阶段的失败进 `status='failed'`，不是 HTTP 错误）
 
 | 场景 | 状态码 | code | 说明 |
 |---|---|---|---|
 | 没传文件 | 422 | `INVALID_INPUT` | FastAPI 自动拦截 |
 | 扩展名不支持 | 400 | `UNSUPPORTED_FORMAT` | `message` 里列出允许的后缀 |
 | 超过 20 MB | 413 | `FILE_TOO_LARGE` | |
-| 解析不出文字 | 400 | `PARSE_FAILED` | 如扫描版 PDF。**同步版不写 `status='failed'` 行**（当场 400 即可），转异步才写 |
+| ~~解析不出文字~~ | — | — | **不再当场 400**：后台处理时置 `failed` + `error_message`（扫描版 PDF 也是这条路） |
+
+#### 4.11.1 POST /documents/{document_id}/retry（2026-12-08 新增）
+
+把一份 `failed` 的资料重新排队。
+
+- **成功**：`202` + `{"id":…, "status":"pending", …}`（形状同 §4.11 响应）
+- **当前不是 failed**：`422 INVALID_INPUT`（"只有处理失败的资料可以重试"）
+- **状态已变**（别人刚点过 / 已完成）：`422 INVALID_INPUT`（"状态已变化，请刷新后再试"）
+
+⚠️ 重试依赖**原文件还在服务端**（`uploads/`，由 `(space_id, source_name)` 决定路径）。
+处理失败时文件会保留就是为了这个；成功或删除资料时文件会被清理。
 
 ⭐ **同名文件是覆盖，不是新增**。`source_name` 取上传的文件名，`(user_id, space_id, source_name)` 是唯一键。
 同一个文件在**同一个空间**传两次，第二次替换第一次的 chunk 和文档行——这是幂等，不是 bug。
+⚠️ **同名文件正在排队/处理中时再传一次，会直接返回那一行、不再起第二个任务**
+（否则同一篇被两个 worker 同时 embedding：既费钱又可能写乱 chunk）。
 ⚠️ **不同空间可以各存一份同名文件**（空间化之后唯一键才带上 `space_id`）；`/documents` 这条全局路径因为落的是默认空间，同名覆盖也就发生在那一个空间里。
 
 ⭐ **`source_name` 必须用 `Path(filename).name` 取最后一段**。客户端可能传 `../../.env` 这种名字，直接拼到磁盘路径上会写到目录外面去。
 
 ⭐ **`content_hash` 存的是解析后文本的 sha256**（不是文件字节的 md5）。同一份 PDF 换个阅读器重新导出，字节全变、文本没变，按文件哈希判断会误判成"内容变了"。现在只存不用，将来做增量更新时才读它。
 
-⭐ **为什么先做同步**（不是忘了异步）：实测 16 KB / 40 分块的 md 全流程 **0.77 秒**（含 4 次 embedding 请求）；20 MB 上限下最坏十几秒。同步的额外好处是响应体里**直接带 `chunk_count`**，前端不用再查一次。详细决策见 `ARCH.md` ADR-009。
+> 📌 **历史：为什么当时先做同步**（2026-11-17 的判断，v3.45 已改异步，保留以便理解取舍）
+> 实测 16 KB / 40 分块的 md 全流程 **0.77 秒**（含 4 次 embedding 请求）；20 MB 上限下最坏十几秒。
+> 同步的额外好处是响应体里直接带 `chunk_count`，前端不用再查一次。详细决策见 `ARCH.md` ADR-009。
+> **当时自己写下的触发条件**："单次处理超过 60 秒就必须转异步"。
+> 2026-12-08 转异步的**真实理由不是撞了 60 秒**，而是：① 请求被占住时用户没有任何进度可看；
+> ② 失败只能整段重传、重传要重新付一遍 embedding；③ `status` 列早就存在却没被使用，长任务能力是缺口。
 
-**硬边界：单次处理超过 60 秒就必须转异步**（nginx 默认超时，超了用户看到网关超时、任务却还在跑，状态对不上）。换成实际文件大概是 PDF 超 100 页或文件几十 MB——现在的 20 MB 限制正好压在这条线下面。
+#### 4.11.2 同步实现的历史限制（v3.45 已解决，留档）
 
-转异步时要一起改的三处：`status` 走 `pending → processing → done/failed`、新增 `GET /documents/{id}` 轮询状态、前端上传后改轮询而不是等响应。
-
-⚠️ **同步实现的四条已知限制**（现在接受，后面才治）：
-
-1. 大 PDF 解析 + 向量化要几十秒，部署在 nginx 后面会撞 60 秒超时 → 将来改异步任务 + 前端轮询状态
+1. 大 PDF 解析 + 向量化要几十秒，部署在 nginx 后面会撞 60 秒超时 → **已改异步 + 前端轮询**（v3.45）
 2. ~~没有 `DELETE /documents/{id}`，传错了只能跑脚本清库~~ → **已补上**（§4.13，2026-11-18）
 3. 不做重名确认，直接覆盖
 4. **markitdown 对损坏文件不抛异常**：实测把乱写的 `.docx` 解析成 `'this is not a real docx'`（原始字节当文本返回）。这类垃圾会进库变成能检索到的脏数据。正常笔记/课件不受影响，只在文件本身损坏时出现；`load_documents` 的 `skip_errors` 挡不住它（因为没抛异常）
@@ -1292,7 +1320,7 @@ data: {"type":"end"}
 | 接口 | 说明 |
 |---|---|
 | `GET /spaces/{space_id}/documents` | 响应同 §4.10 的 `DocumentListOut`，只列这个空间的文档 |
-| `POST /spaces/{space_id}/documents` | `multipart/form-data`，字段/限制/错误码同 §4.11；响应 `201 DocumentOut` |
+| `POST /spaces/{space_id}/documents` | `multipart/form-data`，字段/限制/错误码同 §4.11；**响应 `202 DocumentOut`（`status=pending`，2026-12-08 起异步）** |
 
 ⚠️ 两者都先校验空间归属，查不到 → `404 SPACE_NOT_FOUND`（不是空列表：空列表会让"空间不是你的"看起来像"这个空间没资料"）。
 ⭐ 前端 `docsApi.list(spaceId)` / `docsApi.upload(file, spaceId)` 传了空间就走这两个接口，不传走 §4.10 / §4.11 的全局接口。
@@ -1866,3 +1894,4 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 | v3.43 | 2026-11-30 | **计算题 + SymPy 校验**：出题 `types` 增加 `calc`；`answer` 存 `final_answer`（多结果用 `;`）；作答 body 用 `{text, final}`；final 先过 SymPy 等价校验（支持 `x**2`、分数/小数、多结果），不等价直接判错；`AnswerOut/attempt` 增加 `final_ok`；前端题库/练习/聊天卡片支持计算题过程 + 最终答案 |
 | v3.44 | 2026-12-01 | **review 修复 + `thread_id` 解耦**：`df_conversation.thread_id`（UUID hex，迁移 `a7b8c9d0e1f2`）取代 `str(conversation_id)`，checkpoint 清理按 UUID；SSE `error` 事件（chat / resume 整轮兜底，带 `code`）；`write_note` 支持 `subject`（只在当前空间内解析，确认卡带目标科目；确认期间科目被删 → `denied`，不是 FK 500）；新笔记先写 `df_document` 再写 chunk（修复合外键违约）；资料 PATCH 不带 `subject_id` 时不再把科目清空 |
 | v3.45 | 2026-12-01 | **`df_trace.conversation_id`（迁移 `b8c9d0e1f2a3`）**：工具/检索留痕带上会话 id，Agent 评测按 `conversation_id` 精确关联工具调用；运维聚合接口不变。另：`eval/agent/` 40 条评测（20/12/8 三层）上线，`PlanTools.list_plans/delete_plan` 补空间过滤 |
+| v3.46 | 2026-12-08 | **上传改异步 + 状态机（§4.11 / §4.11.1 / §4.17）**：`POST /documents` 与 `POST /spaces/{id}/documents` 只"收下"（落盘 + 建 `pending` 行 + 入队），返回 **`202`**，`DocumentOut` 补 `status` / `error_message` / `progress`；解析失败不再当场 400，改为后台置 `failed` + 原因；新增 `POST /documents/{id}/retry`（只能对 `failed`）；同名文件已在排队/处理中时复用原行、不重复起任务。**不加迁移**：`status` / `error_message` 两列早已存在，这次才真正用起来。技能层另见 `docs/SKILL.md`（`GET /skills`、SSE `skill` 事件、`df_message.meta.skill`） |

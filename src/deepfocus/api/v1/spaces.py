@@ -77,7 +77,7 @@ async def list_space_documents(
     return await document_service.list_documents(db, user_id, space_id=space_id)
 
 
-@router.post("/{space_id}/documents", status_code=201, response_model=DocumentOut)
+@router.post("/{space_id}/documents", status_code=202, response_model=DocumentOut)
 async def upload_space_document(
     space_id: int,
     file: UploadFile = File(..., description="要上传的文件"),
@@ -85,15 +85,17 @@ async def upload_space_document(
     db: AsyncSession = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
+    """收下文件 → 202 + `pending`；解析/向量化在后台（见 `services/ingest_queue.py`）。"""
     await _require_space(db, user_id, space_id)
     limit = document_service.MAX_UPLOAD_BYTES
     if file.size and file.size > limit:
         raise FileTooLarge(f"文件超过 {limit // 1024 // 1024} MB")
     content = await _read_limited(file, limit)
-    return await document_service.upload_documents(
+    doc = await document_service.accept_upload(
         db, user_id, Path(file.filename or "").name, content,
         space_id=space_id, subject_id=subject_id,
     )
+    return document_service._document_out(doc)
 
 
 @router.post("/{space_id}/notes", status_code=201, response_model=DocumentOut)

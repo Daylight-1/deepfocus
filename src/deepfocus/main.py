@@ -8,6 +8,7 @@ from deepfocus.agent.runtime import runtime
 from deepfocus.api.router import router
 from deepfocus.core.db import engine
 from deepfocus.core.middleware import register_exception_handlers, register_middlewares
+from deepfocus.services import ingest_queue
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 WEB_DIST = BASE_DIR / "web" / "dist"
@@ -16,7 +17,11 @@ WEB_DIST = BASE_DIR / "web" / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await runtime.start()
+    # 入库后台队列（2026-12-08）：先起 worker，再把"上次没跑完"的任务捡回来
+    await ingest_queue.start()
+    await ingest_queue.recover()
     yield
+    await ingest_queue.stop()
     await runtime.stop()
     await engine.dispose()
 

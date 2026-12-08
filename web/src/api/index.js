@@ -109,6 +109,8 @@ export const checkinsApi = {
 export const docsApi = {
   list: (spaceId) => request(spaceId ? `/spaces/${spaceId}/documents` : '/documents'),
   detail: (id) => request(`/documents/${id}`),
+  /* 处理失败的资料重新排队（2026-12-08 异步入库）：原文件还在服务端 uploads/ 里 */
+  retry: (id) => request(`/documents/${id}/retry`, { method: 'POST' }),
   remove: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
   update: (id, content) =>
     request(`/documents/${id}`, { method: 'PATCH', body: { content } }),

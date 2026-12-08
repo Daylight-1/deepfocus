@@ -10,6 +10,12 @@ class DocumentOut(BaseModel):
     token_count: int
     updated_at: datetime
     subject_id: int | None = None
+    # 入库状态（2026-12-08 异步化开始真正使用）：pending / processing / done / failed
+    status: str = "done"
+    # 失败原因（扫描版 PDF、embedding 超时…）；成功后为 None
+    error_message: str | None = None
+    # 处理进度：{"stage": "embedding", "done": 2, "chunks": 8}；不落库，进程内计数
+    progress: dict | None = None
     model_config = ConfigDict(from_attributes=True)
 
 class DocumentUpdate(BaseModel):
