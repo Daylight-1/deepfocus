@@ -5,6 +5,7 @@
 """
 
 from deepfocus.agent.context import AgentContext
+from deepfocus.agent.multi_agent import render_plan, render_review_issues
 from deepfocus.agent.nodes.common import today_line
 from deepfocus.agent.prompts import (
     AGENT_PROMPT,
@@ -52,7 +53,7 @@ def _task_block(state: ChatState) -> str:
 
 
 def _prefix(ctx: AgentContext, state: ChatState) -> str:
-    """今天 + 历史摘要 + 记忆块 + 任务合同（记忆/合同由服务层/初始化备好）。"""
+    """今天 + 历史摘要 + 记忆块 + 任务合同 + 执行计划 + 打回理由（都由服务层/初始化备好）。"""
     parts = [today_line()]
     summary = (state.get("history_summary") or "").strip()
     if summary:
@@ -66,6 +67,16 @@ def _prefix(ctx: AgentContext, state: ChatState) -> str:
     steps = render_task_steps(state.get("task_steps") or [])
     if steps:
         parts.append(steps)
+    # 多智能体（2026-12-08）：planner 排的顺序、reviewer 打回的理由，都必须让执行者看见，
+    # 否则"计划"和"打回"只是内部记账，模型照样按自己的意思写
+    plan = render_plan(state.get("plan_goal") or "", state.get("plan_steps") or [])
+    if plan:
+        parts.append(plan)
+    issues = render_review_issues(
+        state.get("review_issues") or [], state.get("review_hint") or ""
+    )
+    if issues:
+        parts.append(issues)
     failures = [str(x) for x in (state.get("accept_failures") or []) if str(x).strip()]
     if failures:
         parts.append("【上次验收未通过】\n" + "\n".join(f"- {x}" for x in failures[:5]))

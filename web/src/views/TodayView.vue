@@ -18,6 +18,7 @@ const todayMin = ref(0);
 const toastText = ref('');
 let toastTimer = null;
 let tickId = null;
+let clockId = null;
 let wakeLock = null;
 
 /* —— 科目 —— */
@@ -81,6 +82,38 @@ const clock = computed(() => {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(ss)}` : `${pad(m)}:${pad(ss)}`;
 });
 
+/* —— 表盘（2026-12-08）：60 格刻度 + 30 分钟目标弧 ——
+ * 为什么用 SVG 而不是 CSS conic-gradient：刻度要"像钟"，conic 画不出径向短线；
+ * 而且 SVG 的 dasharray 让进度弧的端点干净（conic 的接缝在深色底上会露白边）。 */
+const DIAL_R = 96;
+const DIAL_C = 2 * Math.PI * DIAL_R;
+
+const ticks = Array.from({ length: 60 }, (_, i) => {
+  const angle = (i / 60) * Math.PI * 2 - Math.PI / 2;
+  const major = i % 5 === 0;
+  const r1 = major ? 82 : 88;
+  const r2 = 94;
+  return {
+    x1: 120 + r1 * Math.cos(angle),
+    y1: 120 + r1 * Math.sin(angle),
+    x2: 120 + r2 * Math.cos(angle),
+    y2: 120 + r2 * Math.sin(angle),
+    major,
+  };
+});
+
+const progress = computed(() => Math.min(1, sec.value / MIN_SAVE));
+const arcOffset = computed(() => DIAL_C * (1 - progress.value));
+const reached = computed(() => sec.value >= MIN_SAVE);
+
+/* 现在的真实时间（专注时抬头就能看见"几点了"，不用去摸手机） */
+const now = ref(new Date());
+const nowLabel = computed(() => {
+  const d = now.value;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+});
+
 const hint = computed(() => {
   if (!subject.value) return '先在下面新建一个科目，再开始计时';
   if (running.value) {
@@ -117,6 +150,7 @@ function startFocus() {
   clearInterval(tickId);
   tickId = setInterval(() => {
     sec.value++;
+    now.value = new Date();
   }, 1000);
 }
 
@@ -196,6 +230,10 @@ onMounted(async () => {
   todayMin.value = todayFromApi.value;
   buildHeat();
   document.addEventListener('visibilitychange', onVisibility);
+  // 没在计时时也每分钟刷一次"现在几点"
+  clockId = setInterval(() => {
+    if (!running.value) now.value = new Date();
+  }, 30_000);
 });
 
 watch(() => app.openSpaceId, async (id) => {
@@ -207,6 +245,7 @@ watch(() => app.openSpaceId, async (id) => {
 
 onBeforeUnmount(() => {
   clearInterval(tickId);
+  clearInterval(clockId);
   clearTimeout(toastTimer);
   releaseWake();
   document.removeEventListener('visibilitychange', onVisibility);
@@ -244,18 +283,76 @@ onBeforeUnmount(() => {
     </section>
 
     <div class="today-grid">
-      <section class="timer-card" :class="{ running }">
-        <div class="timer-top">
-          <span class="timer-kicker">{{ running ? `正在专注 · ${subject}` : '准备开始' }}</span>
-          <span class="timer-dot" :class="{ on: running }"></span>
+      <section class="timer-card" :class="{ running, reached }">
+        <!-- 动态背景（2026-12-08）：两团缓慢漂移的极光 + 细网格，参考 GitHub 首页那种"安静但有呼吸"的底 -->
+        <div class="aurora" aria-hidden="true">
+          <i class="a1"></i><i class="a2"></i><i class="a3"></i>
+          <span class="grid"></span>
         </div>
 
-        <div class="timer-big" :class="{ running }">{{ clock }}</div>
+        <div class="timer-top">
+          <span class="timer-kicker">{{ running ? `正在专注 · ${subject}` : '准备开始' }}</span>
+          <span class="timer-clock">
+            <Icon name="clock" :size="13" />{{ nowLabel }}
+          </span>
+        </div>
+
+        <!-- 表盘：60 格刻度 + 30 分钟目标弧 -->
+        <div class="dial-wrap">
+          <svg class="dial" viewBox="0 0 240 240" role="img" aria-label="专注计时表盘">
+            <defs>
+              <linearGradient id="arcGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#7c6cf0" />
+                <stop offset="60%" stop-color="#4fa8d8" />
+                <stop offset="100%" stop-color="#2fbf71" />
+              </linearGradient>
+              <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="3" result="b" />
+                <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+              </filter>
+            </defs>
+
+            <g class="ticks">
+              <line
+                v-for="(t, i) in ticks"
+                :key="i"
+                :x1="t.x1" :y1="t.y1" :x2="t.x2" :y2="t.y2"
+                :class="{ major: t.major }"
+              />
+            </g>
+
+            <circle class="track" cx="120" cy="120" :r="DIAL_R" />
+            <circle
+              class="arc"
+              cx="120" cy="120" :r="DIAL_R"
+              :stroke-dasharray="DIAL_C"
+              :stroke-dashoffset="arcOffset"
+              transform="rotate(-90 120 120)"
+            />
+            <!-- 进度端点的小圆点：让"现在走到哪"看得见 -->
+            <circle
+              class="tip-dot"
+              :cx="120 + DIAL_R * Math.cos(progress * 2 * Math.PI - Math.PI / 2)"
+              :cy="120 + DIAL_R * Math.sin(progress * 2 * Math.PI - Math.PI / 2)"
+              r="4"
+            />
+          </svg>
+
+          <div class="dial-center">
+            <div class="dial-time">{{ clock }}</div>
+            <div class="dial-sub" :class="{ ok: reached }">
+              {{ reached ? '已达成 30 分钟' : running ? `目标 ${MIN_SAVE / 60} 分钟` : '点开始' }}
+            </div>
+          </div>
+        </div>
+
         <div class="timer-hint" :class="{ warn: !running && sec > 0 && sec < MIN_SAVE }">{{ hint }}</div>
 
         <div class="timer-actions">
           <template v-if="!running">
-            <button class="timer-btn" :disabled="!subject" @click="startFocus">开始专注</button>
+            <button class="timer-btn" :disabled="!subject" @click="startFocus">
+              <Icon name="spark" :size="15" />开始专注
+            </button>
           </template>
           <template v-else>
             <button class="timer-btn stop" @click="stopFocus(true)">结束</button>
@@ -359,11 +456,39 @@ onBeforeUnmount(() => {
 .subj-add:hover { color: var(--ink); border-color: rgba(20, 22, 26, 0.34); background: rgba(255, 255, 255, 0.6); }
 .subj-err { font-size: 11.5px; color: var(--danger); }
 
+/* 暗色下的科目胶囊（2026-12-08）：原来选中态是 `--accent-solid`（暗色接近白）→ 白底黑字的刺眼块，
+   未选中态是中灰底 + 灰字，像禁用。统一到「低底 + 亮字，选中才提一档」的规则（与首页模式按钮一致）。 */
+html[data-scene="dark"] .subj-chip {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.10);
+  color: var(--ink-2);
+}
+html[data-scene="dark"] .subj-chip:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--ink);
+}
+html[data-scene="dark"] .subj-chip.on {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+html[data-scene="dark"] .subj-add {
+  color: var(--ink-2);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+html[data-scene="dark"] .subj-add:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: var(--ink);
+}
+
 .today-grid { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 16px; margin-bottom: 16px; }
 
 .timer-card {
   position: relative;
-  padding: 30px 28px 26px;
+  isolation: isolate;
+  padding: 24px 28px 22px;
   border-radius: var(--r-xl);
   background: rgba(255, 255, 255, 0.62);
   border: 1px solid var(--glass-border);
@@ -371,21 +496,106 @@ onBeforeUnmount(() => {
   text-align: center;
   overflow: hidden;
 }
-html[data-scene="dark"] .timer-card { background: rgba(255, 255, 255, 0.06); }
+html[data-scene="dark"] .timer-card { background: rgba(255, 255, 255, 0.055); }
 .timer-card.running { box-shadow: var(--shadow-layer); }
-.timer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+
+/* —— 动态背景（2026-12-08）——
+   参考 GitHub 首页那种"安静但有呼吸"的底：两团缓慢漂移的极光 + 一层细网格，
+   网格用径向遮罩收边，避免卡片四角出现"格子贴纸"的廉价感。
+   全部纯 CSS，不加载图片；prefers-reduced-motion 时静止。 */
+.aurora {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  border-radius: inherit; overflow: hidden;
+}
+.aurora i {
+  position: absolute; display: block; border-radius: 50%;
+  filter: blur(34px); opacity: 0.55;
+}
+.a1 {
+  width: 340px; height: 340px; left: -60px; top: -90px;
+  background: radial-gradient(circle at 30% 30%, rgba(124, 108, 240, 0.55), transparent 68%);
+  animation: drift-a 18s ease-in-out infinite alternate;
+}
+.a2 {
+  width: 380px; height: 380px; right: -110px; bottom: -140px;
+  background: radial-gradient(circle at 60% 40%, rgba(47, 191, 113, 0.45), transparent 70%);
+  animation: drift-b 24s ease-in-out infinite alternate;
+}
+.a3 {
+  width: 260px; height: 260px; right: 22%; top: -120px;
+  background: radial-gradient(circle at 50% 50%, rgba(120, 180, 255, 0.4), transparent 70%);
+  animation: drift-c 30s ease-in-out infinite alternate;
+}
+.grid {
+  position: absolute; inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(20, 22, 26, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 22, 26, 0.055) 1px, transparent 1px);
+  background-size: 26px 26px;
+  mask-image: radial-gradient(120% 90% at 50% 30%, #000 20%, transparent 75%);
+  -webkit-mask-image: radial-gradient(120% 90% at 50% 30%, #000 20%, transparent 75%);
+}
+html[data-scene="dark"] .grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+}
+@keyframes drift-a { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(46px, 26px, 0) scale(1.12); } }
+@keyframes drift-b { from { transform: translate3d(0, 0, 0) scale(1.05); } to { transform: translate3d(-40px, -30px, 0) scale(1); } }
+@keyframes drift-c { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(-26px, 34px, 0); } }
+
+.timer-top {
+  position: relative; z-index: 1;
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;
+}
 .timer-kicker { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
-.timer-dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(20, 22, 26, 0.18); transition: background 200ms; }
-.timer-dot.on { background: #2fbf71; box-shadow: 0 0 0 4px rgba(47, 191, 113, 0.16); }
-.timer-big {
+/* 真实时间：专注时抬头就能看见几点，不用摸手机 */
+.timer-clock {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--font-mono); font-size: 12px; color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* —— 表盘 —— */
+.dial-wrap {
+  position: relative; z-index: 1;
+  width: 300px; height: 300px; margin: 4px auto 0;
+}
+.dial { width: 100%; height: 100%; display: block; }
+.ticks line { stroke: rgba(20, 22, 26, 0.14); stroke-width: 1.4; stroke-linecap: round; }
+.ticks line.major { stroke: rgba(20, 22, 26, 0.3); stroke-width: 2.2; }
+html[data-scene="dark"] .ticks line { stroke: rgba(255, 255, 255, 0.14); }
+html[data-scene="dark"] .ticks line.major { stroke: rgba(255, 255, 255, 0.3); }
+
+.track { fill: none; stroke: rgba(20, 22, 26, 0.07); stroke-width: 9; }
+html[data-scene="dark"] .track { stroke: rgba(255, 255, 255, 0.09); }
+.arc {
+  fill: none; stroke: url(#arcGrad); stroke-width: 9; stroke-linecap: round;
+  transition: stroke-dashoffset 0.9s linear;
+  filter: drop-shadow(0 0 6px rgba(124, 108, 240, 0.35));
+}
+.timer-card.reached .arc { stroke: #2fbf71; filter: drop-shadow(0 0 8px rgba(47, 191, 113, 0.45)); }
+.tip-dot { fill: #2fbf71; filter: url(#glow); opacity: 0; transition: opacity 200ms; }
+.timer-card.running .tip-dot { opacity: 1; }
+
+.dial-center {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  pointer-events: none;
+}
+.dial-time {
   font-family: var(--font-mono);
-  font-size: 76px; font-weight: 500; letter-spacing: -0.04em; line-height: 1.05;
+  font-size: 44px; font-weight: 500; letter-spacing: -0.035em; line-height: 1;
   color: var(--ink); font-variant-numeric: tabular-nums;
 }
-.timer-hint { margin-top: 10px; font-size: 12.5px; color: var(--ink-3); }
+.dial-sub { font-size: 11.5px; color: var(--ink-3); }
+.dial-sub.ok { color: #2c8a5f; font-weight: 550; }
+
+.timer-hint { position: relative; z-index: 1; margin-top: 8px; font-size: 12.5px; color: var(--ink-3); }
 .timer-hint.warn { color: #b7791f; }
-.timer-actions { display: flex; justify-content: center; gap: 10px; margin-top: 26px; }
+.timer-actions { position: relative; z-index: 1; display: flex; justify-content: center; gap: 10px; margin-top: 18px; }
 .timer-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 44px; min-width: 148px; padding: 0 26px;
   border-radius: var(--r-pill); border: 1px solid transparent;
   background: var(--accent-solid); color: var(--ink-invert);
@@ -400,7 +610,12 @@ html[data-scene="dark"] .timer-card { background: rgba(255, 255, 255, 0.06); }
 .timer-btn.ghost { background: transparent; border-color: var(--glass-line); color: var(--ink-2); }
 .timer-btn.ghost:hover { background: rgba(20, 22, 26, 0.05); color: var(--ink); }
 html[data-scene="dark"] .timer-btn.ghost:hover { background: rgba(255, 255, 255, 0.07); }
-.timer-tip { margin: 14px 0 0; font-size: 11.5px; color: var(--ink-3); }
+.timer-tip { position: relative; z-index: 1; margin: 12px 0 0; font-size: 11.5px; color: var(--ink-3); }
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora i { animation: none; }
+  .arc { transition: none; }
+}
 
 .side-col { display: flex; flex-direction: column; gap: 12px; }
 .stat-card {
@@ -441,6 +656,7 @@ html[data-scene="dark"] .hc { background: rgba(255, 255, 255, 0.07); }
   .today-grid { grid-template-columns: 1fr; }
   .side-col { flex-direction: row; }
   .stat-card { flex: 1; }
-  .timer-big { font-size: 56px; }
+  .dial-wrap { width: 240px; height: 240px; }
+  .dial-time { font-size: 36px; }
 }
 </style>

@@ -100,6 +100,32 @@ const quickQuestions = [
   '把今天的笔记整理成复习清单',
 ];
 
+/* —— 首页三个模式（2026-12-08）——
+ * 之前它们是**纯装饰**：写死 `class="ce-mode on"`、没有任何 @click，点了没反应（用户报"根本点不了"）。
+ * 现在做成"预填一句意图，让用户自己按回车"——比点一下就直接发消息安全（不会误触发起一轮模型调用）。 */
+const mode = ref('ask');
+
+function currentSubjectName() {
+  const hit = (subjectOverview.value || []).find((s) => s.id === activeSubjectId.value);
+  return hit ? hit.name : '';
+}
+
+function pickMode(key) {
+  mode.value = key;
+  if (key === 'ask') {
+    input.value = '';
+  } else if (key === 'quiz') {
+    const name = currentSubjectName();
+    input.value = `帮我出 3 道${name ? name + '的' : ''}练习题`;
+  } else if (key === 'review') {
+    input.value = '/mistake-review 帮我看看错题里先练哪个知识点';
+  }
+  nextTick(() => {
+    document.querySelector('#input')?.focus();
+    resetInputHeight();
+  });
+}
+
 function onDocClick(e) {
   if (!e.target.closest('.space-sel-row')) spaceMenuOpen.value = false;
   if (!e.target.closest('.cite-pop')) citePop.value = null;
@@ -961,9 +987,14 @@ function onKeydown(e) {
               <div class="ch-inner">
                 <h2 class="ce-greet">DeepFocus，今天要学习的任务是什么？</h2>
                 <div class="ce-modes">
-                  <button class="ce-mode on">提问</button>
-                  <button class="ce-mode">出题</button>
-                  <button class="ce-mode">复盘</button>
+                  <button
+                    v-for="m in [{ k: 'ask', t: '提问' }, { k: 'quiz', t: '出题' }, { k: 'review', t: '复盘' }]"
+                    :key="m.k"
+                    class="ce-mode"
+                    :class="{ on: mode === m.k }"
+                    :aria-pressed="mode === m.k"
+                    @click="pickMode(m.k)"
+                  >{{ m.t }}</button>
                 </div>
                 <div class="ce-quick">
                   <button v-for="q in quickQuestions" :key="q" class="chip" @click="input = q">{{ q }}</button>
@@ -1574,13 +1605,16 @@ html[data-scene="dark"] .thoughts {
   border:1px solid var(--surface-card-border);background:transparent;color:var(--text-heading-muted)}
 .ac-edit:hover{color:var(--text-heading);border-color:var(--border)}
 
-/* 科目分组（2026-11-28）：侧栏按科目折叠 */
-.sb-group{margin:.1rem 0 .35rem}
+/* 科目分组（2026-11-28）：侧栏按科目折叠
+   ⚠️ 2026-12-08 调层级：外层目录（科目）必须比内层条目（对话）**大一号、亮一档**。
+   之前的写法是组名 .86rem + `--text-heading-muted`（灰），而对话项选中时是粗体亮字，
+   视觉上"内层压过外层"，看着别扭。现在：组名 .92rem / 650 / `--text-heading`。 */
+.sb-group{margin:.5rem 0 .22rem}
 .sb-ghd{display:flex;align-items:center;gap:.25rem}
 .sb-gname{
-  flex:1;min-width:0;display:flex;align-items:center;gap:.4rem;padding:.45rem .5rem;
-  border:none;background:transparent;color:var(--text-heading-muted);font-size:.86rem;
-  font-weight:600;cursor:pointer;border-radius:.5rem;text-align:left;
+  flex:1;min-width:0;display:flex;align-items:center;gap:.4rem;padding:.42rem .5rem;
+  border:none;background:transparent;color:var(--text-heading);font-size:.92rem;
+  font-weight:650;letter-spacing:-.01em;cursor:pointer;border-radius:.5rem;text-align:left;
 }
 .sb-gname:hover{background:var(--surface-2);color:var(--text-heading)}
 .sb-caret{width:.7rem;flex:none;opacity:.7}

@@ -11,7 +11,7 @@
  *   - 图标 rail 只留图标，省出 200px 给内容。
  */
 import { computed, onMounted, ref } from 'vue';
-import { app, loadSpaces, setScene } from './store/app';
+import { app, loadSpaces, openConversation, setScene } from './store/app';
 import Icon from './components/Icon.vue';
 import SpaceBar from './components/SpaceBar.vue';
 import SideNav from './components/SideNav.vue';
@@ -28,22 +28,78 @@ import SettingsView from './views/SettingsView.vue';
 import ProfileView from './views/ProfileView.vue';
 import LoginView from './views/LoginView.vue';
 import { clearToken, getToken } from './api/token';
+import { docsApi } from './api';
 
-const paletteItems = [
-  { key: 'today', label: '今天', hint: '计时 · 打卡', icon: 'clock', kbd: 'T' },
-  { key: 'chat', label: '对话', hint: '问 AI · 让 AI 排计划', icon: 'chat', kbd: 'C' },
-  { key: 'plan', label: '计划', hint: '本周计划 · 彩色周视图', icon: 'check', kbd: 'P' },
-  { key: 'docs', label: '资料', hint: '上传资料 · 写笔记', icon: 'folder', kbd: 'D' },
-  { key: 'memory', label: '记忆', hint: '全局 / 本空间记忆', icon: 'spark', kbd: 'M' },
-  { key: 'stats', label: '统计', hint: '近 14 天节奏与科目', icon: 'insight', kbd: 'S' },
-  { key: 'bank', label: '题库', hint: '原型页', icon: 'book', kbd: 'B' },
-  { key: 'ops', label: '运维', hint: '检索指标', icon: 'gear', kbd: 'O' },
-  { key: 'theme', label: '切换亮/暗主题', hint: '当前：跟随设置', icon: 'spark' },
+const PAGES = [
+  { kind: 'page', key: 'today', label: '今天', hint: '计时 · 打卡', icon: 'clock', kbd: 'T' },
+  { kind: 'page', key: 'chat', label: '对话', hint: '问 AI · 让 AI 排计划', icon: 'chat', kbd: 'C' },
+  { kind: 'page', key: 'plan', label: '计划', hint: '本周计划 · 彩色周视图', icon: 'check', kbd: 'P' },
+  { kind: 'page', key: 'docs', label: '资料', hint: '上传资料 · 写笔记', icon: 'folder', kbd: 'D' },
+  { kind: 'page', key: 'memory', label: '记忆', hint: '全局 / 本空间记忆', icon: 'spark', kbd: 'M' },
+  { kind: 'page', key: 'stats', label: '统计', hint: '近 14 天节奏与科目', icon: 'insight', kbd: 'S' },
+  { kind: 'page', key: 'bank', label: '题库', hint: '出题 · 错题本', icon: 'book', kbd: 'B' },
+  { kind: 'page', key: 'ops', label: '运维', hint: '检索与工具指标', icon: 'gear', kbd: 'O' },
+  { kind: 'theme', key: 'theme', label: '切换亮/暗主题', hint: '当前：跟随设置', icon: 'spark' },
 ];
+
+/* 面板除了跳页面，还搜**当前空间的对话和资料**（2026-12-08）——
+ * 原来只列 9 个页面，顶栏却写着"搜索"，点开发现只能跳转，等于挂错招牌。
+ * 资料名要异步取（打开面板时拉一次，不阻塞打开），对话直接用 store 里的缓存。 */
+const paletteDocs = ref([]);
+
+async function loadPaletteDocs() {
+  if (!app.openSpaceId) return;
+  try {
+    const data = await docsApi.list(app.openSpaceId);
+    paletteDocs.value = data.documents || [];
+  } catch (e) {
+    paletteDocs.value = [];
+  }
+}
+
+const paletteItems = computed(() => {
+  // ⚠️ 必须做 Array.isArray 防御：`convsBySpace[spaceId]` 在"还没加载过 / 接口返回了非数组"时
+  // 不是数组，而 computed 里抛错会**整页白屏**（2026-12-08 实测：mock 少配一个接口就炸了）。
+  const rawConvs = app.convsBySpace[app.openSpaceId];
+  const convs = (Array.isArray(rawConvs) ? rawConvs : []).slice(0, 20).map((c) => ({
+    kind: 'conv',
+    key: `conv-${c.id}`,
+    convId: c.id,
+    label: c.title || '未命名对话',
+    hint: '打开这段对话',
+    icon: 'chat',
+  }));
+  const rawDocs = Array.isArray(paletteDocs.value) ? paletteDocs.value : [];
+  const docs = rawDocs.slice(0, 20).map((d) => ({
+    kind: 'doc',
+    key: `doc-${d.id}`,
+    label: d.origin_filename || d.source_name,
+    hint: `资料 · ${d.chunk_count} 块${d.status && d.status !== 'done' ? ` · ${d.status}` : ''}`,
+    icon: 'file',
+  }));
+  return [...PAGES, ...convs, ...docs];
+});
+
+const palette = ref(null);
+
+function openPalette() {
+  // ?. 兜底：组件没暴露 show 时不要再把整个界面炸掉（之前就是这么弹"界面出错了"的）
+  palette.value?.show?.();
+  loadPaletteDocs();
+}
 
 function onPalettePick(it) {
   if (!it) return;
-  if (it.key === 'theme') return toggleScene();
+  if (it.kind === 'theme') return toggleScene();
+  if (it.kind === 'conv') {
+    go('chat');
+    openConversation(app.openSpaceId, it.convId);
+    return;
+  }
+  if (it.kind === 'doc') {
+    go('docs');
+    return;
+  }
   go(it.key);
 }
 
@@ -168,7 +224,7 @@ onMounted(() => {
           <b>{{ currentLabel }}</b>
         </div>
         <div class="df-top-actions">
-          <button class="df-kbd" title="打开命令面板" @click="$refs.palette.show()">
+          <button class="df-kbd" title="搜索页面 / 对话 / 资料（⌘K）" @click="openPalette">
             <span>搜索</span><kbd>⌘K</kbd>
           </button>
           <button class="btn-ghost" style="height:28px;padding:0 12px" @click="go('chat')">

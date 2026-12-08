@@ -26,6 +26,8 @@ from deepfocus.agent.nodes.common import (
 )
 from deepfocus.agent.nodes.dispatch import dispatch
 from deepfocus.agent.nodes.fallback import fallback
+from deepfocus.agent.nodes.planner import planner
+from deepfocus.agent.nodes.reviewer import reviewer
 from deepfocus.agent.nodes.system import chat_system, react_system, tool_catalog
 from deepfocus.agent.nodes.write_answer import write_answer
 
@@ -42,7 +44,9 @@ __all__ = [
     "emit_thought",
     "fallback",
     "merge_cited",
+    "planner",
     "react_system",
+    "reviewer",
     "today_line",
     "tool_catalog",
     "write_answer",

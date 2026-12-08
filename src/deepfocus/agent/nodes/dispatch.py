@@ -14,7 +14,7 @@ from deepfocus.agent.task_init import build_task_spec
 from deepfocus.agent.taskplan import build_task_steps
 
 
-async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model"]]:
+async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["planner"]]:
     """校验 context 注入、清本轮计数、超预算压缩历史，然后去调模型。
 
     为什么清零必须放在一个地方：`state["messages"]` 跨轮累积（checkpoint 一直活着），
@@ -47,6 +47,13 @@ async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
         "tool_signatures": [],
         "task_started_at": time.time(),
         "supervisor_failures": [],
+        # 多智能体（2026-12-08）：计划和打回理由都是"本轮"语义，必须每轮清，
+        # 否则上一轮的计划会指挥这一轮（checkpoint 一直活着）
+        "plan_goal": "",
+        "plan_steps": [],
+        "review_issues": [],
+        "review_hint": "",
+        "review_rounds": 0,
     }
     # 任务合同：简单问答默认轻量合同；多步/写操作抽 TaskSpec。
     # 抽失败在 build_task_spec 内部回退，不阻塞本轮。
@@ -62,4 +69,4 @@ async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
     else:
         update["task_steps"] = []
     update.update(await compact_if_needed(state, ctx))
-    return Command(update=update, goto="chat_model")
+    return Command(update=update, goto="planner")

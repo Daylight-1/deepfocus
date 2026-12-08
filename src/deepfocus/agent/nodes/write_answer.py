@@ -20,7 +20,7 @@ from deepfocus.agent.prompts import FINAL_SYSTEM, HISTORY_CONTEXT, QUIZ_EXPLAIN_
 from deepfocus.agent.state import ChatState
 
 
-async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["accept"]]:
+async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["reviewer"]]:
     """按 `state["final_outline"]` 写正文，追加进 messages 后结束。
 
     token 由 LangGraph 的 `messages` 模式自动捕获推给前端（不用手工 emit）。
@@ -52,4 +52,6 @@ async def write_answer(state: ChatState, runtime: Runtime[AgentContext]) -> Comm
             parts.append(ch.content)
 
     text = "".join(parts) or outline      # 空流兜底：宁可返回要点，也不给用户空白
-    return Command(update={"messages": [AIMessage(content=text)]}, goto="accept")
+    # 写完先进 reviewer（2026-12-08）：它审不过会带着理由回 chat_model 重来；
+    # flag 关时 reviewer 立刻放行到 accept，单 Agent 路径不受影响。
+    return Command(update={"messages": [AIMessage(content=text)]}, goto="reviewer")

@@ -1,4 +1,4 @@
-﻿/* 从 legacy index.html 原样迁移的全局样式（含主题变量与所有组件类） */
+/* 从 legacy index.html 原样迁移的全局样式（含主题变量与所有组件类） */
 /* ════════════════════════════════════════════════════════════════
    照 summer-checkin 的 globals.css 复刻
    深色场景底 + 白色 12% 玻璃卡 + 亮色主色 + 悬浮胶囊导航
@@ -96,28 +96,28 @@ html{scrollbar-gutter:stable}   /* 悬浮球等 50% 定位不随滚动条出现/
 
 /* ── 场景 2：暗色（中性黑白） ── */
 [data-scene="dark"]{
-  --background:#0d0f0e;--foreground:#f2f3f1;
-  --card:rgba(255,255,255,.10);
-  --primary:#ffffff;--primary-fg:#0d0f0e;
-  --muted:rgba(255,255,255,.06);--muted-fg:#8f9491;
-  --accent:rgba(255,255,255,.10);--border:rgba(255,255,255,.14);
-  --glass:rgba(18,20,19,.55);--glass-border:rgba(255,255,255,.12);
-  --input:rgba(255,255,255,.06);--input-border:rgba(255,255,255,.13);
-  --nav-bg:rgba(14,16,15,.82);--nav-hover-border:rgba(255,255,255,.28);
+  --background:#0e1116;--foreground:#f2f3f1;
+  --card:rgba(255,255,255,.06);
+  --primary:#ffffff;--primary-fg:#0e1116;
+  --muted:rgba(255,255,255,.07);--muted-fg:rgba(255,255,255,.64);
+  --accent:rgba(255,255,255,.10);--border:rgba(255,255,255,.12);
+  --glass:rgba(22,25,31,.62);--glass-border:rgba(255,255,255,.13);
+  --input:rgba(255,255,255,.09);--input-border:rgba(255,255,255,.15);
+  --nav-bg:rgba(16,19,24,.86);--nav-hover-border:rgba(255,255,255,.28);
   --eyebrow:#ffffff;--title:#ffffff;
-  --sub:rgba(255,255,255,.50);--heading:rgba(255,255,255,.92);
-  --dim:rgba(255,255,255,.38);--label:rgba(255,255,255,.62);
+  --sub:rgba(255,255,255,.62);--heading:rgba(255,255,255,.92);
+  --dim:rgba(255,255,255,.48);--label:rgba(255,255,255,.68);
   --glow-a:rgba(255,255,255,.05);--glow-b:rgba(255,255,255,.03);
   --overlay:linear-gradient(180deg,rgba(0,0,0,.30),rgba(0,0,0,.55));
   --fx1:255,255,255;--fx2:160,164,161;--fx3:210,212,210;
   --surface-card-border:rgba(255,255,255,.12);
-  --surface-nav-bg:rgba(14,16,15,.82);
-  --surface-nav-hover-bg:rgba(18,20,19,.96);
+  --surface-nav-bg:rgba(16,19,24,.86);
+  --surface-nav-hover-bg:rgba(22,25,31,.96);
   --surface-nav-hover-border:rgba(255,255,255,.28);
-  --surface-product-border:rgba(255,255,255,.10);
+  --surface-product-border:rgba(255,255,255,.12);
   --text-title:#ffffff;--text-heading:rgba(255,255,255,.92);
-  --text-heading-muted:rgba(255,255,255,.45);--text-subtitle:rgba(255,255,255,.5);
-  --text-eyebrow:#ffffff;--text-field-label:rgba(255,255,255,.6);
+  --text-heading-muted:rgba(255,255,255,.58);--text-subtitle:rgba(255,255,255,.62);
+  --text-eyebrow:#ffffff;--text-field-label:rgba(255,255,255,.66);
 }
 [data-scene="dark"] .bg-video{
   background-image:none !important;
@@ -1245,16 +1245,38 @@ body.fs .product-page{max-width:none;padding-left:clamp(1.5rem,4vw,4rem);padding
   display:inline-flex;align-items:center;gap:.35rem;
   padding:.4rem 1rem;border-radius:999px;
   border:1px solid var(--surface-card-border);background:var(--glass);
-  font:inherit;font-size:.82rem;color:var(--text-heading-muted);cursor:pointer;transition:.18s;
+  font:inherit;font-size:.82rem;color:var(--label);cursor:pointer;transition:.18s;
 }
 .ce-mode:hover{color:var(--foreground);border-color:var(--surface-nav-hover-border)}
 .ce-mode.on{background:color-mix(in srgb,var(--primary) 12%,transparent);color:var(--primary);font-weight:600;border-color:transparent}
 .ce-quick{display:flex;flex-wrap:wrap;gap:.45rem;justify-content:center;margin-bottom:1rem}
 .ce-quick button{
   padding:.42rem .95rem;border-radius:999px;border:1px solid var(--surface-card-border);
-  background:var(--glass);font:inherit;font-size:.8rem;color:var(--text-heading-muted);cursor:pointer;transition:.18s;
+  background:var(--glass);font:inherit;font-size:.8rem;color:var(--label);cursor:pointer;transition:.18s;
 }
 .ce-quick button:hover{color:var(--foreground);border-color:var(--surface-nav-hover-border)}
+
+/* —— 暗色下首页这两排小胶囊单独收一遍（2026-12-08）——
+   问题：`--glass` 在暗色是 22,25,31@.62，叠在 #0e1116 上仍是一圈"中灰胶囊"，
+   三个模式 + 三个快捷问题一共 6 个灰块，比背景亮太多、字又不够亮 → 整块看着发脏。
+   目标：底几乎融进背景（4.5%），靠**细边框 + 亮文字**表示"可点"，选中才提亮一档。 */
+html[data-scene="dark"] .ce-mode,
+html[data-scene="dark"] .ce-quick button {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.10);
+  color: var(--ink-2);
+}
+html[data-scene="dark"] .ce-mode:hover,
+html[data-scene="dark"] .ce-quick button:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--ink);
+}
+html[data-scene="dark"] .ce-mode.on {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
 .home-slot{width:100%}
 .ce-cards{width:100%;max-width:34rem;margin-top:1.6rem;display:flex;flex-direction:column;gap:.55rem;align-items:flex-start}
 .ce-cards button{

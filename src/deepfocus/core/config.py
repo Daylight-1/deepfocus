@@ -121,6 +121,13 @@ class AgentSettings(BaseSettings):
     # 摘要本身的上限：摘要会跨轮滚动，不封顶会越滚越长，等于换个地方膨胀。
     history_summary_max_chars: int = Field(default=1200, ge=200)
 
+    # —— 多智能体最小版（2026-12-08）——
+    # 默认关闭：打开后图里多走 planner / reviewer 两个节点（节点始终注册，flag 只决定是否空转）。
+    # 关着的时候是"单 Agent 原样"，用来做 A/B 与"不回归"的对照。
+    multi_agent_enabled: bool = Field(default=False)
+    # reviewer 打回后最多再修几次。1 = 只修一轮，避免"改-审-改"无限循环。
+    review_max_rounds: int = Field(default=1, ge=0, le=2)
+
 
 @lru_cache
 def get_settings() -> Settings:

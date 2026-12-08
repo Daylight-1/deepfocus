@@ -77,17 +77,22 @@ flowchart LR
 
 ### Agent 图
 
-主图 7 个节点，只有 2 条静态边，其余全走 `Command`：
+主图 **8 个节点**，只有 2 条静态边，其余全走 `Command`：
 
 | 节点 | 做什么 |
 |---|---|
 | `dispatch` | 入口：校验 context、清零计数、建 TaskSpec、处理历史压缩 |
+| `planner` | **多智能体（默认关）**：开干前把请求拆成 2~4 步，注入系统提示；flag 关时零模型调用放行 |
 | `chat_model` | 结构化决策：`thought + (action \| final)` |
 | `tools` | 执行 16 个工具；写操作走 `interrupt` 确认 |
 | `after_tools` | 工具回写、预算/终止判断 |
 | `write_answer` | 把最终要点写成正文，SSE 流式输出 |
+| `reviewer` | **多智能体（默认关）**：写完查四件事（答非所问/没依据/合同没兑现/硬伤），打回最多 1 轮 |
 | `accept` | 按 TaskSpec 验收；失败最多修 1 次，再失败 fallback |
 | `fallback` | 超预算/验收失败时给可解释的收尾，不硬交 |
+
+> `planner` / `reviewer` **始终注册在图里**，`AGENT_MULTI_AGENT_ENABLED=false`（默认）时只做一次判断就放行 ——
+> 所以形状恒定、没有不可达节点，flag 关时行为等同单 Agent。见 [`docs/AGENT.md` §5.13](docs/AGENT.md)。
 
 ### 一条消息的生命周期
 
@@ -415,7 +420,7 @@ deepfocus/
 - [x] Skill 包：`study-plan`（`SKILL.md` + 工具白名单 + 加载/生效链）
 - [x] Skill 包：`mistake-review`（错题聚类 → 重练顺序；配套新工具 `review_mistakes`）
 - [x] 错题按知识点聚类 + 重练顺序（`review_mistakes`，确定性算法，非 LLM 聚类）
-- [ ] 多智能体：planner → executor → reviewer，有界 handoff
+- [x] 多智能体最小版：planner → executor → reviewer（`AGENT_MULTI_AGENT_ENABLED` 默认关；打回最多 1 轮）
 - [ ] 子图：research / quiz 独立编译
 
 ---

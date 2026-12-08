@@ -41,6 +41,7 @@ from deepfocus.agent.prompts.quiz import (
     SHORT_JUDGE_USER,
 )
 from deepfocus.agent.prompts.retrieval import RERANK_PROMPT, REWRITE_PROMPT
+from deepfocus.agent.prompts.multi_agent import PLANNER_SYSTEM, REVIEWER_SYSTEM
 from deepfocus.agent.prompts.task import TASK_SPEC_SYSTEM
 
 __all__ = [

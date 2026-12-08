@@ -124,11 +124,14 @@ async def _thread_id(conversation_id: int) -> str:
 
 
 async def _agent_config(conversation_id: int) -> dict:
-    # 36 = 每轮工具约 3 个 superstep × MAX_TOOL_ROUNDS(8) + dispatch + write_answer + 余量。
-    # 2026-11-28：22 → 30 → 36（轮次上限涨到 8 后，30 步仍会在第 7~8 轮撞上限）。
+    # 步数算术（2026-12-08 加 planner / reviewer 后重算）：
+    #   dispatch(1) + planner(1) + 每轮工具循环 3 步 × 8 轮(24) + write_answer(1) + reviewer(1) + accept(1) = 29
+    #   + reviewer 打回一轮(chat_model + write_answer + reviewer = 3) = 32
+    #   + accept 验收失败修一次(chat_model…+ write_answer + reviewer + accept ≈ 4~8) = 36~40
+    # 取 44 留一档余量：36 在"既打回又验收失败"时会贴边，撞 `GraphRecursionError` 比走 fallback 难查。
     return {
         "configurable": {"thread_id": await _thread_id(conversation_id)},
-        "recursion_limit": 36,
+        "recursion_limit": 44,
     }
 
 

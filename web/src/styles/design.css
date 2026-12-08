@@ -112,8 +112,8 @@ html[data-scene="dark"] {
   --glow-2: rgba(126, 96, 184, 0.12);
 
   --ink: #f2f4f7;
-  --ink-2: #c5cad3;
-  --ink-3: #8d94a0;
+  --ink-2: #cdd3dc;
+  --ink-3: #9aa2ae;
   --ink-invert: #101216;
 
   --accent-solid: #f2f4f7;
@@ -527,12 +527,12 @@ html[data-scene="dark"] .mem-empty { background: rgba(255, 255, 255, 0.04); }
 html[data-scene="dark"] .space-side { background: rgba(255, 255, 255, 0.05); }
 .ss-hd { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); padding: 2px 4px; }
 .ss-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
-.cv-row { display: flex; align-items: center; gap: 2px; border-radius: var(--r-sm); }
+.cv-row { display: flex; align-items: center; gap: 2px; border-radius: var(--r-sm); margin-left: 0.85rem; }
 .cv-row:hover { background: rgba(255, 255, 255, 0.72); }
 .cv-row.on { background: var(--accent-solid); box-shadow: var(--shadow-soft); }
 .cv-btn {
   flex: 1; min-width: 0; text-align: left; background: none; border: none; cursor: pointer;
-  padding: 8px 10px; font-size: 12.5px; color: var(--ink-2); border-radius: var(--r-sm);
+  padding: 7px 9px; font-size: 12px; color: var(--ink-2); border-radius: var(--r-sm);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cv-row.on .cv-btn { color: var(--ink-invert); font-weight: 550; }
@@ -623,6 +623,10 @@ html[data-scene="dark"] .turn .tbody { background: rgba(255, 255, 255, 0.05); }
   transition: background 160ms, box-shadow 160ms;
 }
 .df-kbd:hover { background: #fff; color: var(--ink); box-shadow: var(--shadow-soft); }
+/* 暗色下必须覆盖：上面两处是写死的白底（浅色主题的意图），不覆盖就是暗底上的一个白色方块 */
+html[data-scene="dark"] .df-kbd { background: rgba(255, 255, 255, 0.07); color: var(--ink-2); border-color: rgba(255, 255, 255, 0.14); }
+html[data-scene="dark"] .df-kbd:hover { background: rgba(255, 255, 255, 0.14); color: var(--ink); }
+html[data-scene="dark"] .df-kbd kbd { background: rgba(255, 255, 255, 0.1); color: var(--ink-2); border-color: rgba(255, 255, 255, 0.16); }
 .df-kbd kbd {
   font-family: var(--font-sans); font-size: 10.5px;
   padding: 2px 6px; border-radius: 6px;
@@ -761,3 +765,43 @@ html[data-scene="dark"] .seg-item.on { background: rgba(255, 255, 255, 0.16); co
 }
 .btn-primary:hover { filter: brightness(1.06); }
 .btn-primary:disabled { opacity: .6; cursor: default; }
+
+/* ---------------------------------------------------------------- 暗色下的「选中态」统一收口（2026-12-08）
+   背景：这一层的选中态原来一律用 `--accent-solid` + 反色字（浅色主题下是"深底白字"）。
+   但 `--accent-solid` 在暗色主题里是 #f2f4f7（近白），于是：
+     .cv-row.on          → 白底 + 深字，聊天列表里一条刺眼的白块（用户截图）
+     .rail-item.on       → 白底 + #fff 白字，左侧导航选中项直接看不见文字
+     .turn-hd .who.me    → 白底 + 深字，用户消息上的小块
+   ⚠️ 不能直接把 --accent-solid 改暗：主按钮（开始专注 / 确认保存）靠它做"醒目",
+      改成灰底会连主按钮一起变弱。所以这里是**逐个覆盖**，只覆盖"列表选中态"这一类。 */
+html[data-scene="dark"] .cv-row:hover { background: rgba(255, 255, 255, 0.07); }
+html[data-scene="dark"] .cv-row.on {
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: none;
+}
+html[data-scene="dark"] .cv-row.on .cv-btn { color: var(--ink); }
+html[data-scene="dark"] .cv-row.on .cv-del { color: rgba(255, 255, 255, 0.6); }
+
+html[data-scene="dark"] .rail-item.on {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--ink);
+}
+html[data-scene="dark"] .rail-item.on svg { color: var(--ink); }
+
+html[data-scene="dark"] .turn-hd .who.me {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+/* 暗色下的"用户气泡"（2026-12-08）
+   根因：`.turn.me .tbody` 用 `--accent-solid` + `--ink-invert`（浅色主题下是深底白字，正确），
+   但 `html[data-scene="dark"] .turn .tbody` 的特异性更高，把背景改成了 5% 白，
+   而文字仍是 `--ink-invert`（暗色下是 #101216 深色）→ **深底深字，自己发的消息几乎看不见**（用户截图）。
+   修法：暗色下用户气泡用 10% 白底（比助手气泡的 5% 亮一档，区分"我说的/它说的"）+ 亮字。 */
+html[data-scene="dark"] .turn.me .tbody {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: var(--ink);
+}
+html[data-scene="dark"] .turn.me .tbody .md-in,
+html[data-scene="dark"] .turn.me .tbody .md-in * { color: var(--ink) !important; }

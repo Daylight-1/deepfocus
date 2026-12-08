@@ -22,7 +22,10 @@ const filtered = computed(() => {
   const k = q.value.trim().toLowerCase();
   if (!k) return props.items;
   return props.items.filter(
-    (it) => it.label.toLowerCase().includes(k) || (it.hint || '').toLowerCase().includes(k) || it.key.includes(k)
+    (it) =>
+      it.label.toLowerCase().includes(k) ||
+      (it.hint || '').toLowerCase().includes(k) ||
+      String(it.key).toLowerCase().includes(k)
   );
 });
 
@@ -39,6 +42,11 @@ async function show() {
 function hide() {
   open.value = false;
 }
+
+/* ⚠️ 必须显式暴露：`<script setup>` 组件默认是封闭的，父组件通过 ref 拿到的是空代理。
+   少了这行，`$refs.palette.show()` 会抛 "show is not a function"，
+   被全局错误处理器接住 → 页面左下角弹"界面出错了"（2026-12-08 用户实际踩到）。 */
+defineExpose({ show, hide });
 
 function run(it) {
   if (!it) return;
@@ -80,7 +88,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <input
             ref="inputEl"
             v-model="q"
-            placeholder="跳转到…  输入页面名或关键词"
+            placeholder="搜页面 / 对话 / 资料…"
             @keydown.esc.prevent="hide"
           />
           <span class="cp-esc">esc</span>
@@ -102,7 +110,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             </span>
             <span v-if="it.kbd" class="cp-kbd">{{ it.kbd }}</span>
           </button>
-          <p v-if="!filtered.length" class="cp-none">没有匹配的页面</p>
+          <p v-if="!filtered.length" class="cp-none">没有匹配的页面、对话或资料</p>
         </div>
 
         <div class="cp-foot">

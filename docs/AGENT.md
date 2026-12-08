@@ -1004,6 +1004,63 @@ state = {"messages": [HumanMessage(content=content)], "mode": "chat",
 
 ---
 
+### 5.13 多智能体最小版：planner + reviewer（2026-12-08）
+
+> 一句话：**加两个"位置"，不加两个"会聊天的 Agent"**。
+> 系统里已经有 TaskSpec（合同）/ taskplan（步骤）/ accept（程序验收）/ supervisor（管控），
+> 再加三个自由对话的角色只会把同一条链讲两遍。缺的是两个具体位置：
+> **开干之前有人排顺序**（planner）、**写完之后有人换个视角看一遍**（reviewer）。
+
+**图（8 节点 / 2 条静态边，形状恒定）**
+
+```
+dispatch → planner → chat_model ─┬→ tools → after_tools ─┬→ chat_model
+                                 │                        └→ fallback → END
+                                 └→ write_answer → reviewer ─┬→ accept ─┬→ END
+                                                             │          ├→ chat_model（验收失败修 1 次）
+                                                             │          └→ fallback
+                                                             └→ chat_model（打回重写，最多 1 次）
+```
+
+**为什么两个节点"始终注册、flag 只决定是否空转"**
+
+| 方案 | 形状 | 死节点 | 单 Agent 路径 |
+|---|---|---|---|
+| 按 flag 建两张图 | 变 | 无 | 行为不同（分叉） |
+| 按 flag 决定接不接线 | 不定 | 有（不可达） | 取决于接线，容易漏 |
+| **节点常驻 + flag 早退**（采用） | **恒定 8 节点** | **无** | **完全相同（只多一次判断）** |
+
+`AGENT_MULTI_AGENT_ENABLED=false`（默认）时：
+- `planner` 立刻 `goto="chat_model"`；`reviewer` 立刻 `goto="accept"`；
+- 两者**不调模型**（有单测钉着：`test_flag_off_planner_and_reviewer_do_not_call_model`）。
+
+**各自做什么**
+
+| 节点 | 何时干活 | 产物 | 失败怎么办 |
+|---|---|---|---|
+| `planner` | flag 开 + 非讲评轮 + `is_complex_task(用户话)` | `state["plan_goal"]` / `plan_steps`（2~4 步，含每步想用的工具）→ 注入系统提示 | 返回 None → 本轮不规划（规划是加分项） |
+| `reviewer` | flag 开 + 非讲评轮 + 正文 ≥40 字 | `ReviewVerdict{verdict, issues, fix_hint}` | 返回 None → 按通过处理（审查器不能变成新的故障源） |
+
+**reviewer 只查四件事**（写进 `prompts/multi_agent.py`）：答非所问、说了"查到"却没调工具、任务合同没兑现、
+硬伤（自相矛盾/编数字）。**不查**语气、长度、排版。
+
+**边界（面试问"为什么不做 swarm"就答这三条）**
+
+1. 角色固定两个，默认关；
+2. handoff 有界：打回最多 `AGENT_REVIEW_MAX_ROUNDS`（默认 1）次，到上限直接交给 `accept`，不再循环；
+3. 打回时清空 `final_outline` —— 重写必须重新决策，不许拿上一版要点再写一遍。
+
+**成本**：flag 开时复杂请求 +1 次模型调用（规划），长回答 +1 次（审阅），被打回再 +1 轮。
+A/B 对照：同一句"整理错题里最该先练的两个知识点"——
+flag 开：`planner: 3 步` → 决策 2 步 → `reviewer: pass`；flag 关：决策直接 2 步、无 planner/reviewer 日志。
+
+> ⚠️ **加节点的连带影响（已处理）**：`recursion_limit` 从 36 提到 **44**，
+> 因为"reviewer 打回 + accept 验收失败"同时发生时会贴边撞 `GraphRecursionError`；
+> `test_budget_gate` 里"收紧 limit 触发安全闸"的取值也随之从 24 改到 22（实测扫描得出：16 在第 4 轮触发、
+> 22 在第 6 轮、28 起由产品闸接管；18/20/24/26 会先撞限）。
+
+---
+
 ## 6. 工具调用的留痕与降级
 
 ### 6.1 每次工具调用写一条 `df_trace(kind='tool')`
@@ -1363,6 +1420,7 @@ ODR 的 `Configuration.from_runnable_config` 同时读环境变量和 `config["c
 | v0.6.5 | 2026-11-28 | **聊天里出题 + 答后讲解**：① 工具 14→15（`create_questions(count, topic)`），`after_tools` 推 SSE `quiz`（不含答案）；② 答题讲解走 `POST /conversations/{id}/quiz-followup`，`state.quiz_feedback` 注入、**跳过决策层直接 write_answer**、讲解轮不带历史；③ `dispatch` 不再清 `quiz_feedback`（否则讲解退化成又出题），普通聊天轮由 service 显式传空；④ 讲解轮**一次回复**内先出 1 道同知识点新题（`quiz` 事件）再写讲解正文；⑤ 流式开头 `thinking` 清洗；`after_tools` 只看最近一批工具结果（否则会把上一轮的卡片再推一次）。reviewer 复审后修：讲评只存 `meta.explain`（防刷新重复展示）、按题目 id 定位卡片消息、讲评路由 `try/finally` 落库、讲评前 `_settle_pending`（防孤立 `tool_calls`）。验证：真机出题→作答→「讲解 + 新卡」**同一条消息**（讲解追加到上一条 assistant、刷新后仍是同一条）；讲解轮出过题就直奔 `write_answer`，不会连续出题 |
 | v0.6.6 | 2026-12-08 | **技能层（Skill）**：新增 `agent/skills/`（`spec` / `loader` / `registry` / `apply`）+ 仓库根 `skills/study-plan/SKILL.md`，格式对齐 agentskills.io。生效链：`chat_stream(skill=…)` 或正文 `/技能名` → `state["skill"]` → `react_system` 注入技能指令 + 按 `allowed-tools` 收窄工具目录 → `chat_model` 只在白名单内选工具（越界记 `accept_failures` 走 `fallback`）。**技能名存 state 不存 ctx**：`resume` 不经过 `dispatch`，存 ctx 会让白名单在确认卡之后失效。工具集仍是 15 个（技能只做收窄，不新增工具）；图仍是 6 节点 / 2 条静态边，未改形状。另有 `GET /skills`、`scripts/precheck/check_skills.py`（14 条）、`tests/unit/test_skill_loader.py` + `test_skill_runtime.py`（38 条）。详见 [`docs/SKILL.md`](SKILL.md) |
 | v0.6.7 | 2026-12-08 | **工具 15→16：`review_mistakes`（错题聚类 + 重练顺序）+ 第二个技能 `mistake-review`**。聚类用确定性算法（按 `knowledge_tags[0]` 分桶，priority 三项加权），不交给模型——同一份错题必须每次给同一分组。配套：`agent/tools/quiz.py` 加 schema、`toolbox/quiz.py::cluster_mistakes` 纯函数（8 条单测）、技能白名单把 `review_mistakes` 与出题/检索/计划串成"诊断→练→落计划"闭环。真机实测通过（见 §3.8 末尾）。同时前端技能按钮改为 **≥2 个技能才显示**（`/` 等入口不变） |
+| v0.6.8 | 2026-12-08 | **多智能体最小版（§5.13）**：新增 `planner`（开干前排 2~4 步，产出注入系统提示）与 `reviewer`（写完查四件事：答非所问/没依据/合同没兑现/硬伤；打回最多 1 轮）。图 6 → **8 节点 / 2 条静态边，形状恒定**：两个节点始终注册，`AGENT_MULTI_AGENT_ENABLED=false`（默认）时只做一次 flag 判断就放行、**不调模型**——不按 flag 建两张图、也不留不可达节点。连带：`recursion_limit` 36 → 44（打回+验收失败会贴边）、`test_budget_gate` 的紧 limit 取值 24 → 22（实测扫描）。验证：11 条新单测（flag 关零调用 / 规划落 state / 打回只修一轮 / 两节点失败不阻塞 / 短回答不审）；真机 A/B（flag 开：`planner: 3 步` → `reviewer: pass`；flag 关：无这两行、回答正常） |
 > 📌 **本表的读法**：v0.6.0 之前的行是**当时的事实记录**，里面的工具数（4 / 5 / 7 个）**故意不改**——
 > 改历史会让"什么时候变的、为什么变"断线。**现行数量以 v0.6.0 行和 §3 标题为准：10 个**；
 > **图结构以 v0.6.1 行为准：5 节点**。

@@ -116,11 +116,18 @@ async def test_budget_gate_stops_after_max_rounds():
 
 
 async def test_budget_gate_uses_remaining_steps_when_limit_is_tight():
-    """安全闸：把 recursion_limit 收紧到 24，应在更早轮次就 fallback（而不是抛异常）。"""
-    out = await _run(24)
+    """安全闸：收紧 recursion_limit，应在**产品闸（8 轮）之前**就 fallback，而不是抛异常。
+
+    ⚠️ 2026-12-08：24 → 26 → **22**。图里加了 `planner` 后每轮步数变了，
+    而且 `remaining_steps` 只在特定节点边界才落到阈值内 —— 实测扫描（12/14/16/18/20/22/24/26/28…）：
+    16 在第 4 轮触发、22 在第 6 轮触发、28 起就轮到产品闸（8 轮）；18/20/24/26 会先撞 `GraphRecursionError`。
+    取 22 = "明确早于产品闸、且安全闸确实接管"的那个值。
+    这条测试是"加节点要重算预算"的哨兵：以后再加节点，它会先红。
+    """
+    out = await _run(22)
 
     assert out["messages"][-1].content == FALLBACK_TEXT
-    assert out["tool_rounds"] <= MAX_TOOL_ROUNDS
+    assert out["tool_rounds"] < MAX_TOOL_ROUNDS, "应该是安全闸先接管，而不是跑满产品闸"
 
 
 @pytest.mark.xfail(
