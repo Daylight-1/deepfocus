@@ -65,11 +65,19 @@ async def chat(
     full=""
     quiz_items: list = []
     interrupted = False
+    skill_meta: str | None = None   # 本轮生效的技能（落进 assistant 的 meta，刷新后还能看到）
     # 必须在 try 之外先定义：没有召回时不会进 sources 分支，
     # 而 finally 里要用它 —— 定义在 try 内会 UnboundLocalError，把正常的流一起带崩
     sources_payload = None
     try:
-        async for kind,data in conversation_service.chat_stream(conversation_id, user_id,payload.content):
+        async for kind,data in conversation_service.chat_stream(
+            conversation_id, user_id, payload.content, payload.skill
+        ):
+            if kind == "skill":
+                # 技能生效（2026-12-08）：比正文更早到，前端据此在消息上标技能
+                skill_meta = (data or {}).get("name")
+                yield {"type": "skill", "conversation_id": conversation_id, **data}
+                continue
             if kind == "sources":
                 sources_payload = _map_sources(data)
                 yield {"type": "sources", "items": sources_payload}
@@ -134,6 +142,11 @@ async def chat(
     finally:
         # 只有卡片、没有正文时也要落库（否则卡片只在浏览器里，刷新即丢，reviewer #11）
         if full or quiz_items:
+            meta: dict = {}
+            if quiz_items:
+                meta["quiz"] = quiz_items
+            if skill_meta:
+                meta["skill"] = skill_meta
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(
                     conversation_service.save_assistant_message(
@@ -141,7 +154,7 @@ async def chat(
                         full,
                         interrupted,
                         sources_payload,
-                        meta={"quiz": quiz_items} if quiz_items else {},
+                        meta=meta,
                     )
                 )
 
@@ -242,10 +255,16 @@ async def resume(
     sources_payload = None
     quiz_items: list = []
     errored = False
+    skill_meta: str | None = None
     try:
         async for kind, data in conversation_service.resume_stream(
             conversation_id, user_id, payload.decision, payload.message or "", payload.days
         ):
+            if kind == "skill":
+                # 确认卡之后这一轮仍属于同一个技能（技能名在 checkpoint 的 state 里）
+                skill_meta = (data or {}).get("name")
+                yield {"type": "skill", "conversation_id": conversation_id, **data}
+                continue
             if kind == "sources":
                 sources_payload = _map_sources(data)
                 yield {"type": "sources", "items": sources_payload}
@@ -299,11 +318,15 @@ async def resume(
     finally:
         # 只有卡片、没有正文时也要落库（否则卡片只在浏览器里，刷新即丢，reviewer #11）
         if full or quiz_items:
+            meta: dict = {}
+            if quiz_items:
+                meta["quiz"] = quiz_items
+            if skill_meta:
+                meta["skill"] = skill_meta
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(
                     conversation_service.save_assistant_message(
-                        conversation_id, full, errored, sources_payload,
-                        meta={"quiz": quiz_items} if quiz_items else {},
+                        conversation_id, full, errored, sources_payload, meta=meta,
                     )
                 )
 

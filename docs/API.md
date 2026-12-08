@@ -661,6 +661,7 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 | `interrupted` | bool | 这条 assistant 消息是否被用户中断（流被 `close()` 打断时为 `true`），默认 `false` |
 | `content` | string | 消息正文 |
 | `sources` | array \| null | **v3.16 新增**：这条 assistant 消息当时引用的 chunk 明细，结构同 §4.8 `sources` 事件；`null` = 用户消息或无召回 |
+| `meta` | object | 前端附加数据（`df_message.meta`）：`quiz`（出题卡片）、`explain`（讲评）、**`skill`（2026-12-08 新增：这一轮加载的技能名，user 与 assistant 两侧都写）** |
 | `created_at` | string | 创建时间 |
 
 ⚠️ `404 CONVERSATION_NOT_FOUND`：对话不存在、不是你的，或所属空间不是你的（**连查两级：conversation → space → user**）。
@@ -870,12 +871,13 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 **请求 `application/json`**
 
 ```json
-{ "content": "检查点和 thread_id 什么关系？" }
+{ "content": "/study-plan 帮我排这周", "skill": "study-plan" }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `content` | string | ✅ | 用户消息正文，**1~2000 字**（超了 422 `INVALID_INPUT`） |
+| `skill` | string | — | **2026-12-08 新增**：本轮加载的技能名（≤64）。不传时按正文开头的 `/技能名` 解析；两边都没传 = 不加载技能。技能会**收窄可用工具**并把技能指令插进系统提示，见 [`SKILL.md`](SKILL.md)。未知技能名 → SSE `error`（`SKILL_NOT_FOUND`），**不会静默退化成"没有技能"** |
 
 **响应 `200 text/event-stream`**
 
@@ -891,6 +893,7 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 | `quiz` | `{"type":"quiz","conversation_id":93,"items":[{"id":12,"stem":"…","options":["…"]}]}` | **v3.34 新增**：AI 出题卡片；`items` 里没有 `answer_index`（防泄题），前端渲染成可直接作答的卡片 |
 | `pending_approval` | `{"action":"save_plan","week_start":"2026-11-30","question":"…","draft":{…},"thread_id":"8e8822c2369b3a5549229211dd92a123","type":"pending_approval"}` | **v3.25 新增**：模型要写库（存/删计划、写笔记）时图中断，推一次后这条流就结束（不再有正文）。`thread_id` 是 UUID hex，前端原样回传 |
 | `error` | `{"type":"error","conversation_id":93,"code":"DB_UNAVAILABLE","message":"本轮回答失败，请重试。"}` | **2026-12-01 新增**：服务层整轮兜底（setup / prepass / 图执行任一失败）。有半截正文时前端保留正文、追加失败标记；`code` 可能是业务错误码或异常类名 |
+| `skill` | `{"type":"skill","conversation_id":93,"name":"study-plan","description":"排学习计划…"}` | **2026-12-08 新增**：这一轮加载了技能，**比任何正文都早**推一次。前端据此在消息上标技能；`chat` 与 `resume` 两条流都会推（`resume` 从 checkpoint 的 `state.skill` 读）。没加载技能就**不推**这个事件 |
 | `end` | `{"type":"end"}` | 流结束，前端收到后关闭连接 |
 
 ⭐ **典型事件顺序（v3.27，一次"查资料"的提问）**：
@@ -898,6 +901,8 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 ```
 thought(step=1) → sources → thought(step=2) → delta × N → end
 ```
+
+> 2026-12-08 补：如果本轮加载了技能，`skill` 事件排在**最前面**（`skill → thought → …`）。
 
 说明：`thought` 是过程（决策理由），`delta` 是结果（正文）；两者**不能混** —— 把 `thought` 拼进正文会让用户看到"我先查一下"这类过程话术。
 
@@ -1367,6 +1372,26 @@ data: {"type":"end"}
 
 ⚠️ `N/A ≠ 0`：窗口内没有调用时，`latency_ms` 的分位数是 `null`，不是 `0`。
 ⚠️ 和 §4.18 一样：只按 token 里的 `user_id` 过滤，**每个人只能看到自己的工具调用**。
+
+### 4.19 技能目录（`GET /skills`，2026-12-08 新增）
+
+技能是**随代码分发的静态资产**（`skills/<名字>/SKILL.md`），不含用户数据，所以这个接口不需要鉴权也不分租户。
+
+**响应 `200 application/json`**
+
+```json
+{
+  "items": [{ "name": "study-plan", "description": "排学习计划（按天，1~31 天）…", "version": "0.1.0" }],
+  "errors": { "broken-skill": "frontmatter 缺 description" }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `items` | 可用技能：名字 / 描述 / 版本。**不含正文**（正文只在加载时进模型上下文） |
+| `errors` | 加载失败的技能及原因。`items` 里有、`errors` 里没有 = 健康；两边都空 = 这个部署没装技能 |
+
+⚠️ 前端用它渲染输入框的 `/` 菜单；**正文永不出口**，避免把提示词当接口数据。
 
 ---
 

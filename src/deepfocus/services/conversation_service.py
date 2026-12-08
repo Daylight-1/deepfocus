@@ -12,10 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.llm import build_chat_model
 from deepfocus.agent.runtime import runtime
+from deepfocus.agent.skills import get_skill, skill_from_content
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
 from deepfocus.core.exceptions import (
     ConversationNotFound,
+    SkillNotFound,
     SpaceNotFound,
     SubjectNotFound,
     ToolArgsInvalid,
@@ -324,12 +326,24 @@ async def list_messages(db:AsyncSession,user_id:int,conversation_id:int):
     await ensure_owner(db, user_id, conversation_id)
     return await message_repo.list_messages_by_conversation(db,conversation_id)
 
-async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
+async def _chat_stream_impl(
+    conversation_id: int, user_id: int, content: str, skill: str | None = None
+):
     status = "ok"
     primary_n = 0
     chunks: list[dict] = []
     error_note = None
     tool_mode = not get_rag_settings().prepass
+
+    # 技能（2026-12-08）：显式参数优先，其次认消息开头的 `/技能名`。
+    # 未知技能在**这里**就抛（变成 error 事件），不许静默回落到全量工具 ——
+    # 用户以为技能生效了、其实没有，是这类功能最典型的坑。
+    skill_name = (skill or "").strip() or skill_from_content(content)
+    skill_spec = get_skill(skill_name) if skill_name else None
+    if skill_spec is not None:
+        # 让前端知道"这一轮技能真的生效了"（2026-12-08）。放在最前面：
+        # 它比任何正文都早，界面可以立刻把技能标在消息上。
+        yield "skill", {"name": skill_spec.name, "description": skill_spec.description}
 
     # 工具箱只持 session 工厂：**每次工具调用自己开一个 session**。
     # 不能像以前那样把请求级 session 塞进去 —— ToolNode 会 gather 并发调多个工具，
@@ -341,6 +355,8 @@ async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
         user_id, tool_mode, space_id=space_id, subject_id=subject_id,
         llm=user_llm, conversation_id=conversation_id,
     )
+    if skill_spec is not None:
+        ctx.skill = skill_spec
     # 三层记忆（global / space / session）→ 一段文本；读不到就空串，不影响对话
     async with SessionLocal() as _mdb:
         ctx.memory_block = await build_memory_context(
@@ -410,6 +426,9 @@ async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
         "retrieved": chunks if not tool_mode else [],
         "tool_rounds": 0,
         "cited_chunks": [],
+        # 技能名跟着 state 走：resume（确认卡之后）不经过 dispatch，只有 checkpoint 里的
+        # state 能让"本轮只许用这些工具"继续成立（见 agent/skills/apply.py 的注释）。
+        "skill": skill_spec.name if skill_spec is not None else "",
     }
     config = await _agent_config(conversation_id)
 
@@ -421,10 +440,12 @@ async def _chat_stream_impl(conversation_id: int, user_id: int, content: str):
         yield kind, data
 
 
-async def chat_stream(conversation_id: int, user_id: int, content: str):
+async def chat_stream(
+    conversation_id: int, user_id: int, content: str, skill: str | None = None
+):
     """整轮兜底：setup / prepass / 中断收尾 / 图执行任一失败，都变成可见的 error 事件。"""
     try:
-        async for kind, data in _chat_stream_impl(conversation_id, user_id, content):
+        async for kind, data in _chat_stream_impl(conversation_id, user_id, content, skill):
             yield kind, data
     except asyncio.CancelledError:
         raise
@@ -478,6 +499,21 @@ async def _resume_stream_impl(
         )
     config = await _agent_config(conversation_id)
 
+    # 确认卡之后这一轮仍然属于"同一个技能"（技能名在 checkpoint 的 state 里，
+    # 见 agent/skills/apply.py）。从状态里读出来再推一次，前端才知道这轮也受白名单约束。
+    try:
+        snap = await runtime.graph.aget_state(config)
+        name = (snap.values or {}).get("skill") or ""
+        if name:
+            spec = get_skill(name)
+            yield "skill", {"name": spec.name, "description": spec.description}
+            ctx.skill = spec
+    except SkillNotFound:
+        # 技能在部署中被删了：不让整个恢复流程失败，白名单退化成全量
+        logger.warning("恢复时技能已不存在 name=%s", name, exc_info=True)
+    except Exception:  # noqa: BLE001 —— 读状态失败不该阻断恢复
+        logger.warning("恢复时读取技能失败", exc_info=True)
+
     payload: dict = {"decision": decision}
     if message:
         payload["message"] = message
@@ -510,9 +546,13 @@ async def resume_stream(
         yield "error", {"message": error_message, "code": code}
 
 
-async def save_user_message(db, conversation_id, content) -> None:
-    """用请求级 session，在流开始前调用"""
-    await message_repo.create(db, conversation_id, "user", content)
+async def save_user_message(db, conversation_id, content, meta=None) -> None:
+    """用请求级 session，在流开始前调用。
+
+    `meta` 目前只放技能标记（2026-12-08）：`{"skill": "study-plan"}`，
+    刷新后前端靠它显示"这条消息用了哪个技能"。
+    """
+    await message_repo.create(db, conversation_id, "user", content, meta=meta or {})
     await db.commit()
 
 
@@ -536,13 +576,19 @@ async def save_assistant_message(
         )
         await db.commit()
 
-async def begin_chat_turn(db, user_id, conversation_id, content) -> str | None:
+async def begin_chat_turn(db, user_id, conversation_id, content, skill: str | None = None) -> str | None:
     conversation = await ensure_owner(db, user_id, conversation_id)   # 记得让它 return 对象
     new_title = None
     if conversation.title in (None, "", "新对话"):
         new_title = content[:14]
         conversation.title = new_title
-    await save_user_message(db, conversation_id, content)   # 内部 commit
+    # 技能标记跟着用户消息一起落库（2026-12-08）：显式参数优先，其次认正文 `/技能名`。
+    # ⚠️ 这里**不校验**技能是否存在（校验在 chat_stream，未知技能要变成可见的 error 事件）；
+    # 名字先记下来，前端至少能显示"你点名了哪个技能"。
+    used = (skill or "").strip() or skill_from_content(content)
+    await save_user_message(       # 内部 commit
+        db, conversation_id, content, meta={"skill": used} if used else None
+    )
     return new_title
 
 async def move_conversation(db: AsyncSession, conversation, subject_id: int | None) -> None:

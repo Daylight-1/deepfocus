@@ -44,12 +44,13 @@ DeepFocus 的做法不是“写一个更长的 prompt”，而是把 **检索、
 |---|---|
 | 学习空间 / 科目 | 多空间隔离；笔记、计划、打卡、记忆都带 `space_id` |
 | 笔记与 RAG | Markdown/PDF 等上传、切分、pgvector 检索、混合检索 + rerank、引用来源 |
-| 聊天 Agent | LangGraph 7 节点；15 个工具；结构化决策 + 独立写作 + 验收 |
+| 聊天 Agent | LangGraph 7 节点；16 个工具；结构化决策 + 独立写作 + 验收 |
 | 人工确认（HITL） | 写笔记、删笔记、存计划前弹确认卡；拒绝不落库 |
 | 计划 | 按天排、约束校验、确认卡、编辑、拒绝、历史版本 |
 | 题库 / 错题 | 六题型、AI 出题、判分、错题本、间隔复习 |
 | 记忆 | 全局 / 空间 / 会话三层；可主动记，但写入后告知用户 |
 | 长任务控制 | **TaskSpec 合同 + Todo 步骤 + accept 验收 + supervisor 管控**；失败最多修 1 次 |
+| 技能（Skill） | `SKILL.md` 定义的按需指令 + 工具白名单；内置 `study-plan` / `mistake-review`；`/技能名` 触发，未知技能直接报错 |
 | 可观测 | 检索与工具调用 P50/P95；`df_trace` 记录每次工具调用 |
 | 评测 | 回归 40 + 能力 18 + 故障 2 + 真实笔记 30；程序检查 + LLM 裁判 |
 
@@ -82,7 +83,7 @@ flowchart LR
 |---|---|
 | `dispatch` | 入口：校验 context、清零计数、建 TaskSpec、处理历史压缩 |
 | `chat_model` | 结构化决策：`thought + (action \| final)` |
-| `tools` | 执行 15 个工具；写操作走 `interrupt` 确认 |
+| `tools` | 执行 16 个工具；写操作走 `interrupt` 确认 |
 | `after_tools` | 工具回写、预算/终止判断 |
 | `write_answer` | 把最终要点写成正文，SSE 流式输出 |
 | `accept` | 按 TaskSpec 验收；失败最多修 1 次，再失败 fallback |
@@ -369,8 +370,9 @@ deepfocus/
 ├── migrations/           # Alembic
 ├── tests/                # pytest
 ├── eval/agent/           # Agent 评测 harness / 数据集 / 结果
+├── skills/               # 技能资产（<名字>/SKILL.md）
 ├── web/                  # Vue 3 + Vite
-├── docs/                 # API / ARCH / AGENT / RAG 设计文档
+├── docs/                 # API / ARCH / AGENT / SKILL / RAG 设计文档
 ├── scripts/              # 运维 / 检查 / 图导出
 ├── Dockerfile
 └── docker-compose.yml
@@ -410,7 +412,9 @@ deepfocus/
 - [ ] 部署与可观测性补全
 - [x] MCP tool server（notes / search / plan）+ MCP client
 - [x] MCP-only 工具动态执行（`get_note_metadata`）
-- [ ] Skill 包：`study-plan`、`note-review`，带工具清单和验收标准
+- [x] Skill 包：`study-plan`（`SKILL.md` + 工具白名单 + 加载/生效链）
+- [x] Skill 包：`mistake-review`（错题聚类 → 重练顺序；配套新工具 `review_mistakes`）
+- [x] 错题按知识点聚类 + 重练顺序（`review_mistakes`，确定性算法，非 LLM 聚类）
 - [ ] 多智能体：planner → executor → reviewer，有界 handoff
 - [ ] 子图：research / quiz 独立编译
 
@@ -422,6 +426,7 @@ deepfocus/
 - [MCP 工具层](docs/MCP.md)
 - [API](docs/API.md)
 - [Agent 设计](docs/AGENT.md)
+- [技能（Skill）](docs/SKILL.md)
 - [Agent 评测](eval/agent/README.md)
 - [真实笔记评测](eval/agent/PERSONAL.md)
 

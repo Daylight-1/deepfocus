@@ -37,6 +37,11 @@ web/playwright-report/
 data-gym-cache/
 .design-skills/
 
+# 测试 / precheck 的临时产物（2026-12-08：本机沙箱里 tempfile.gettempdir() 会回退到 cwd，
+# 于是 pytest 的 basetemp 与 check_multiformat 的样本 pptx 落到了仓库根）
+pytest-of-*/
+_df_course_sample.pptx
+
 # personal-v1 results contain real note excerpts; local only
 eval/agent/results/personal-*.json
 eval/agent/results/personal2-*.json

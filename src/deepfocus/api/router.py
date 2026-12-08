@@ -10,6 +10,7 @@ from deepfocus.api.v1 import (
     plans,
     questions,
     settings,
+    skills,
     spaces,
 )
 from deepfocus.api.v1.health import router as health_router
@@ -29,3 +30,5 @@ router.include_router(memories.router, prefix="/memories", tags=["memories"])
 router.include_router(settings.router, prefix="/settings", tags=["settings"])
 router.include_router(auth.router, prefix="/auth", tags=["auth"])
 router.include_router(admin.router, prefix="/admin", tags=["admin"])
+# 技能目录（2026-12-08）：随代码分发的静态资产，只读
+router.include_router(skills.router, prefix="/skills", tags=["skills"])

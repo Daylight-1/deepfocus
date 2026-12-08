@@ -27,3 +27,8 @@ class AgentContext:
     llm: Any = None
     # 只读模式（评测/演示）：ToolBox 层直接拒绝写操作，不碰用户真实数据
     read_only: bool = False
+    # 本轮技能的已解析对象（2026-12-08）：由 `agent/skills/apply.py::skill_of` 按 state 里的
+    # 名字填进来，同轮后续步骤直接复用。标 Any 而不是 SkillSpec：
+    # `ToolRuntime[AgentContext]` 生成工具 schema 时会解析嵌套类型，这里少一个可解析类型少一处炸点
+    # （和 toolbox 同一个理由，见 AGENT.md §4.2）。
+    skill: Any = None

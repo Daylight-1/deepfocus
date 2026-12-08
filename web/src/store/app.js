@@ -186,6 +186,8 @@ export async function openConversation(spaceId, convId) {
       quiz: (m.meta && m.meta.quiz) || undefined,
       answers: (m.meta && m.meta.answers) || undefined,
       explain: (m.meta && m.meta.explain) || undefined,
+      // 这一轮用了哪个技能（2026-12-08）：后端把技能名写进 meta.skill
+      skill: (m.meta && m.meta.skill) || undefined,
     }));
 
     // 刷新/切走再回来：中断还在，但消息列表里没有卡片（中断时没产出正文）。

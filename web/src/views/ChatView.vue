@@ -13,11 +13,12 @@ import {
   openSpace,
   spaceName,
 } from '../store/app';
-import { convApi, docsApi, modelsApi, settingsApi, subjectsApi } from '../api';
+import { convApi, docsApi, modelsApi, settingsApi, skillsApi, subjectsApi } from '../api';
 import { renderChatMarkdown, renderMarkdown } from '../lib/markdown';
 import Modal from '../components/Modal.vue';
 import Icon from '../components/Icon.vue';
 import QuizCard from '../components/QuizCard.vue';
+import SkillMenu from '../components/SkillMenu.vue';
 
 const input = ref('');
 const scrollEl = ref(null);
@@ -137,6 +138,68 @@ async function loadSpaceDocs() {
   }
 }
 
+/* —— 技能（2026-12-08）：输入框打 `/` 弹出，选中把 `/技能名 ` 插进正文 ——
+ * 为什么不另做「技能下拉 + 独立字段」：正文里的 `/名字` 就是唯一真相，
+ * 刷新、回看、评测都能复现"这轮用了什么"；后端也是按这个前缀解析的。 */
+const skills = ref([]);
+const skillMenuManual = ref(false);   // 点「技能」按钮打开（不依赖 `/`）
+const skillIdx = ref(0);
+
+async function loadSkills() {
+  try {
+    const data = await skillsApi.list();
+    skills.value = data.items || [];
+  } catch (e) {
+    skills.value = [];
+  }
+}
+
+/* 正在输入 `/xxx`（还没打空格）时算"斜杠筛选中"；null = 没在筛 */
+const slashQuery = computed(() => {
+  const v = input.value || '';
+  if (!v.startsWith('/')) return null;
+  const rest = v.slice(1);
+  return /\s/.test(rest) ? null : rest;
+});
+
+const skillFiltered = computed(() => {
+  const q = (slashQuery.value ?? '').toLowerCase();
+  if (!q) return skills.value;
+  return skills.value.filter(
+    (s) => s.name.includes(q) || (s.description || '').toLowerCase().includes(q),
+  );
+});
+
+const showSkillMenu = computed(() => skillMenuManual.value || slashQuery.value !== null);
+
+/* 只有一个技能时不显示按钮（2026-12-08，用户判断：一个下拉没有"选择"的意义，
+   界面上多个空按钮反而像没做完）。`/` 快捷入口照旧可用，能力一点没少。 */
+const showSkillButton = computed(() => skills.value.length > 1);
+
+function pickSkill(skill) {
+  if (!skill) return;
+  input.value = `/${skill.name} `;
+  skillMenuManual.value = false;
+  skillIdx.value = 0;
+  nextTick(() => {
+    document.querySelector('#input')?.focus();
+    resetInputHeight();
+  });
+}
+
+function toggleSkillMenu() {
+  if (showSkillMenu.value) {
+    skillMenuManual.value = false;
+    if (slashQuery.value !== null) input.value = '';
+    return;
+  }
+  skillMenuManual.value = true;
+  skillIdx.value = 0;
+  nextTick(() => document.querySelector('#input')?.focus());
+}
+
+watch(skillFiltered, () => (skillIdx.value = 0));
+
 function fileLabel(name) {
   const n = name || '';
   return n.split('/').pop();
@@ -184,7 +247,7 @@ async function saveModel(name) {
 
 onMounted(async () => {
   await loadSpaces();
-  await Promise.all([loadLlmCfg(), loadSpaceDocs(), loadSubjectOverview()]);
+  await Promise.all([loadLlmCfg(), loadSpaceDocs(), loadSubjectOverview(), loadSkills()]);
   document.addEventListener('click', onDocClick);
   watchChatWidth();   // 窄屏时把大纲细条藏起来
   // 从别的页面切回聊天页时组件会重新挂载，滚动位置归零 —— 恢复到最后一条
@@ -587,6 +650,9 @@ function applyEvent(ev, m) {
     scheduleRender();
   } else if (ev.type === 'stage') {
     m.notice = ev.message;
+  } else if (ev.type === 'skill') {
+    // 这一轮加载了技能（2026-12-08）：比正文早到，标在消息上让用户知道工具被收窄了
+    m.skill = ev.name;
   } else if (ev.type === 'pending_approval') {
     // 需要用户点头（存/删计划）：把卡片挂到这条消息上，等用户点
     m.approval = ev;
@@ -670,8 +736,14 @@ async function sendText(text, opts = {}) {
 
   app.sending = true;
 
+  // 技能前缀（2026-12-08）：`/study-plan ...` 里的名字既传给后端，也标在这条用户消息上。
+  // 不剥离前缀：用户回看时能看见"我当时点了技能"，后端也按它解析。
+  const skillName = /^\s*\/([a-z0-9][a-z0-9-]{0,63})(?=\s|$)/.exec(text)?.[1];
+
   // 本地先显示用户消息（服务端也会存一份）；答题反馈这条标成 note，渲染成灰色小字
-  app.messages.push({ role: 'user', content: text, when: nowHHMM(), quizNote: !!opts.fromQuiz });
+  app.messages.push({
+    role: 'user', content: text, when: nowHHMM(), quizNote: !!opts.fromQuiz, skill: skillName,
+  });
   // 占位的助手消息：逐段填充
   app.messages.push({ role: 'assistant', content: '', when: nowHHMM(), streaming: true });
   const aiIndex = app.messages.length - 1;
@@ -680,6 +752,7 @@ async function sendText(text, opts = {}) {
   abortCtl = new AbortController();
   try {
     await convApi.send(conv.id, text, {
+      skill: skillName,
       signal: abortCtl.signal,
       onEvent(ev) {
         applyEvent(ev, app.messages[aiIndex]);
@@ -782,6 +855,35 @@ async function loadPlanHint() {
 
 
 function onKeydown(e) {
+  /* 技能菜单打开时先接管方向键 / Enter / Esc（2026-12-08）：
+     否则按 Enter 会直接把 `/stu` 当消息发出去，看起来像"技能没生效"。 */
+  if (showSkillMenu.value) {
+    const list = skillFiltered.value;
+    if (list.length) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        skillIdx.value = (skillIdx.value + 1) % list.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        skillIdx.value = (skillIdx.value - 1 + list.length) % list.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        pickSkill(list[Math.min(skillIdx.value, list.length - 1)]);
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      skillMenuManual.value = false;
+      if (slashQuery.value !== null) input.value = '';
+      resetInputHeight();
+      return;
+    }
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     send();
@@ -878,6 +980,25 @@ function onKeydown(e) {
                     <div class="composer-foot">
                         <span class="cf-hint">Enter 发送 · Shift+Enter 换行</span>
                         <div class="cf-right">
+                          <!-- 技能：点开选，或在输入框直接打 `/`（两处输入区共用同一份菜单）
+                               ⚠️ 菜单挂在 .cf-right 上，不是挂在按钮里：技能 ≥2 才渲染按钮，
+                               只有 1 个技能时按钮不存在，菜单仍要能从 `/` 弹出来。 -->
+                          <div v-if="showSkillButton" class="cf-pop-wrap">
+                            <button
+                              class="cf-chip"
+                              :class="{ on: slashQuery !== null }"
+                              :title="'技能：' + skills.map((s) => s.name).join('、')"
+                              @click="toggleSkillMenu"
+                            >
+                              <Icon name="spark" :size="12" />技能
+                            </button>
+                          </div>
+                          <SkillMenu
+                            v-if="showSkillMenu"
+                            :items="skillFiltered"
+                            :active-index="skillIdx"
+                            @select="pickSkill"
+                          />
                           <div class="cf-pop-wrap">
                             <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen">
                               {{ modelLabel }}<Icon name="chevronDown" :size="11" />
@@ -924,6 +1045,9 @@ function onKeydown(e) {
                         {{ m.role === 'user' ? '你' : 'DeepFocus' }}
                       </span>
                       <span class="when">{{ m.when || '' }}</span>
+                      <span v-if="m.skill" class="skill-tag" :title="'这一轮加载了技能，只能用它的工具集'">
+                        <Icon name="spark" :size="10" />{{ m.skill }}
+                      </span>
                     </div>
                     <!-- 降级说明：检索不可用时告知"这次没参考你的资料"，放在正文前 -->
                     <!-- 任务合同 / 执行步骤：目标、约束、验收、进度 -->
@@ -1066,6 +1190,23 @@ function onKeydown(e) {
                 <div class="composer-foot">
                         <span class="cf-hint">Enter 发送 · Shift+Enter 换行</span>
                         <div class="cf-right">
+                          <!-- 同上（对话内输入区）：菜单挂 .cf-right，按钮 ≥2 个技能才出现 -->
+                          <div v-if="showSkillButton" class="cf-pop-wrap">
+                            <button
+                              class="cf-chip"
+                              :class="{ on: slashQuery !== null }"
+                              :title="'技能：' + skills.map((s) => s.name).join('、')"
+                              @click="toggleSkillMenu"
+                            >
+                              <Icon name="spark" :size="12" />技能
+                            </button>
+                          </div>
+                          <SkillMenu
+                            v-if="showSkillMenu"
+                            :items="skillFiltered"
+                            :active-index="skillIdx"
+                            @select="pickSkill"
+                          />
                           <div class="cf-pop-wrap">
                             <button class="cf-chip" :title="'模型：' + modelLabel" @click="modelOpen = !modelOpen">
                               {{ modelLabel }}<Icon name="chevronDown" :size="11" />
@@ -1256,7 +1397,7 @@ function onKeydown(e) {
   gap: 10px;
 }
 .cf-hint { font-size: 10.5px; color: var(--ink-3); opacity: 0.75; }
-.cf-right { display: inline-flex; align-items: center; gap: 4px; }
+.cf-right { display: inline-flex; align-items: center; gap: 4px; position: relative; }
 .cf-pop-wrap { position: relative; }
 .cf-chip {
   display: inline-flex; align-items: center; gap: 4px;
@@ -1267,6 +1408,17 @@ function onKeydown(e) {
 }
 .cf-chip:hover { background: rgba(20, 22, 26, 0.05); color: var(--ink); }
 html[data-scene="dark"] .cf-chip:hover { background: rgba(255, 255, 255, 0.07); }
+/* 正在用 `/` 筛技能时高亮，让用户知道"下面那个菜单是给谁的" */
+.cf-chip.on { color: var(--ink); background: rgba(20, 22, 26, 0.06); }
+
+/* 消息头上的技能标记（2026-12-08）：这一轮工具被收窄了，得让用户看得见 */
+.skill-tag {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; color: var(--ink-3);
+  background: rgba(20, 22, 26, 0.05);
+}
+html[data-scene="dark"] .skill-tag { background: rgba(255, 255, 255, 0.07); }
 .composer-foot .mpop { bottom: calc(100% + 8px); top: auto; right: 0; }
 
 /* 顶部工具条：模型 + 思考强度（常驻） */

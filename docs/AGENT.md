@@ -438,6 +438,30 @@ Agent 计划工具（services/agent/toolbox/plan.py）────────�
 > 这**不是漏写**，是"记忆算不算改数据"没定口径——把它当"低风险、可撤销、用户能查能删"就不拦，
 > 当"模型对用户画像的单方面断言"就该拦。
 
+### 3.8 `review_mistakes` — 错题聚类与重练顺序（v0.6.7，2026-12-08）
+
+| 项 | 内容 |
+|---|---|
+| 做什么 | 把 `df_mistake` 按知识点（`df_question.knowledge_tags[0]`）聚成簇，给出**重练顺序**与每簇依据 |
+| 对应表 | `df_mistake` + `df_question`（`mistake_repo.list_with_questions` / `list_due_with_questions`） |
+| 读写 | 只读（不写库，不需要确认卡） |
+
+**入参**：`subject`（科目名，留空 = 当前对话科目/整个空间）、`limit`（1~50，默认 20）、`only_due`（只看今天到期的）。
+
+**返回**：`total` / `clusters[]`（tag、count、avg_mastery、wrong_total、due、priority、items ≤8 条）/ `order[]`（tag + why）/ `hint`。
+每题只归入**第一个标签**，无标签进「未标注」—— 这样各簇 `count` 相加 = 总题数，用户看到的分组才可信；多标签放 `items[].more_tags`。
+
+**为什么会是"确定性算法"而不是让模型聚类**：
+聚类的判据必须可复算，否则同一份错题每次给出不同分组，用户没法判断"是不是在忽悠我"。
+`priority = 2.0×(3−avg_mastery)/3 + 1.0×min(wrong_total,5)/5 + 1.5×due_ratio`（`services/agent/toolbox/quiz.py::_priority`），
+三项系数是产品判断：会不会 > 错得多 > 到没到期。**这个分数只用于排序，不进给用户看的文案**。
+
+**配套技能**：`skills/mistake-review/SKILL.md`（白名单：`review_mistakes` / `search_notes` / `create_questions` / `get_study_stats` / `list_plans` / `save_plan`）。
+
+> 真机实测（2026-12-08，真库 5 条错题）：模型按技能先 `review_mistakes` → 再 `search_notes`（B+树 / 索引）
+> → 输出"先练 B+树（错 6 次、平均掌握度 0.5/3）→ 事务、索引往后 → 今天 2 题到期"，
+> 并在笔记检索为空时**如实声明**"练法是按错题分布给的、没有原文可对照"。
+
 ---
 
 ## 4. 工具怎么拿到身份和数据库 ⭐ 本节是硬约束
@@ -1337,6 +1361,8 @@ ODR 的 `Configuration.from_runnable_config` 同时读环境变量和 `config["c
 | v0.6.3 | 2026-11-28 | **笔记 CRUD 工具**：新增 `list_notes` / `read_note` / `write_note` / `delete_note`（工具 10→**14**）。写/删走 interrupt 确认卡，只读不打扰；写入复用 `document_service.create_note`（切分+向量化），写完立刻可被检索。同修一个真 bug：`react/schema.py` 的 `ToolName` 是**手写的 10 个名字**，新工具不在 Literal 里，模型只能从旧 10 个里选（表现成“我没有写笔记的工具”）——改为从 `ALL_TOOLS` 动态生成 |
 | v0.6.4 | 2026-11-28 | **题库提示词归位 + 科目/题库模块落地**：① `QUIZ_SYSTEM` / `QUIZ_USER` 从 `question_service.py` 移到 `agent/prompts/quiz.py`，并写死约定「所有提示词都放 `agent/prompts/`」；② 题库：`df_question` / `df_mistake` + AI 出题（抽科目 12 段笔记 → 结构化输出）+ 判分 + 间隔复习 `1/3/7/14/30/60` 天；③ 科目升为主组织维度（4 张表加 `subject_id`，三页侧栏按科目分组）。验证：pytest 96 passed + 1 xfailed、vite build 通过、真机出题/判分/结算/删题/改笔记全通 |
 | v0.6.5 | 2026-11-28 | **聊天里出题 + 答后讲解**：① 工具 14→15（`create_questions(count, topic)`），`after_tools` 推 SSE `quiz`（不含答案）；② 答题讲解走 `POST /conversations/{id}/quiz-followup`，`state.quiz_feedback` 注入、**跳过决策层直接 write_answer**、讲解轮不带历史；③ `dispatch` 不再清 `quiz_feedback`（否则讲解退化成又出题），普通聊天轮由 service 显式传空；④ 讲解轮**一次回复**内先出 1 道同知识点新题（`quiz` 事件）再写讲解正文；⑤ 流式开头 `thinking` 清洗；`after_tools` 只看最近一批工具结果（否则会把上一轮的卡片再推一次）。reviewer 复审后修：讲评只存 `meta.explain`（防刷新重复展示）、按题目 id 定位卡片消息、讲评路由 `try/finally` 落库、讲评前 `_settle_pending`（防孤立 `tool_calls`）。验证：真机出题→作答→「讲解 + 新卡」**同一条消息**（讲解追加到上一条 assistant、刷新后仍是同一条）；讲解轮出过题就直奔 `write_answer`，不会连续出题 |
+| v0.6.6 | 2026-12-08 | **技能层（Skill）**：新增 `agent/skills/`（`spec` / `loader` / `registry` / `apply`）+ 仓库根 `skills/study-plan/SKILL.md`，格式对齐 agentskills.io。生效链：`chat_stream(skill=…)` 或正文 `/技能名` → `state["skill"]` → `react_system` 注入技能指令 + 按 `allowed-tools` 收窄工具目录 → `chat_model` 只在白名单内选工具（越界记 `accept_failures` 走 `fallback`）。**技能名存 state 不存 ctx**：`resume` 不经过 `dispatch`，存 ctx 会让白名单在确认卡之后失效。工具集仍是 15 个（技能只做收窄，不新增工具）；图仍是 6 节点 / 2 条静态边，未改形状。另有 `GET /skills`、`scripts/precheck/check_skills.py`（14 条）、`tests/unit/test_skill_loader.py` + `test_skill_runtime.py`（38 条）。详见 [`docs/SKILL.md`](SKILL.md) |
+| v0.6.7 | 2026-12-08 | **工具 15→16：`review_mistakes`（错题聚类 + 重练顺序）+ 第二个技能 `mistake-review`**。聚类用确定性算法（按 `knowledge_tags[0]` 分桶，priority 三项加权），不交给模型——同一份错题必须每次给同一分组。配套：`agent/tools/quiz.py` 加 schema、`toolbox/quiz.py::cluster_mistakes` 纯函数（8 条单测）、技能白名单把 `review_mistakes` 与出题/检索/计划串成"诊断→练→落计划"闭环。真机实测通过（见 §3.8 末尾）。同时前端技能按钮改为 **≥2 个技能才显示**（`/` 等入口不变） |
 > 📌 **本表的读法**：v0.6.0 之前的行是**当时的事实记录**，里面的工具数（4 / 5 / 7 个）**故意不改**——
 > 改历史会让"什么时候变的、为什么变"断线。**现行数量以 v0.6.0 行和 §3 标题为准：10 个**；
 > **图结构以 v0.6.1 行为准：5 节点**。

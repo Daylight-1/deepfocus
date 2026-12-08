@@ -10,6 +10,38 @@ from deepfocus.agent.context import AgentContext
 
 
 @tool
+async def review_mistakes(
+    subject: Annotated[
+        str,
+        Field(
+            default="",
+            max_length=30,
+            description="科目名，例如「物理」。留空 = 当前对话的科目（对话没设科目时看整个空间）",
+        ),
+    ] = "",
+    limit: Annotated[
+        int,
+        Field(ge=1, le=50, description="最多分析多少条错题，默认 20。错题很多时不用一次全看"),
+    ] = 20,
+    only_due: Annotated[
+        bool,
+        Field(description="true = 只看今天该复习的（间隔复习已到期）；用户问「今天该复习哪些」时用"),
+    ] = False,
+    *,
+    runtime: ToolRuntime[AgentContext],
+) -> dict:
+    """把错题按**知识点**聚类，并给出重练顺序（哪一簇先练、为什么）。
+
+    什么时候用：用户说"我老是错""错题怎么复习""哪些知识点最弱""帮我订个重练计划"，
+    或者你要判断"他这块到底学没学会"。
+    返回里 `order` 就是建议的重练顺序；`clusters` 每簇带题目 id 与掌握度。
+    什么时候别用：用户还没做过题（会返回 empty，那时先出题）；问的是笔记内容（走 search_notes）。
+    ⚠️ 不要逐题复述题干；用户要落成计划时，把重练项写进 `save_plan` 的 day.items。
+    """
+    return await runtime.context.toolbox.review_mistakes(subject, limit, only_due)
+
+
+@tool
 async def create_questions(
     count: Annotated[
         int,

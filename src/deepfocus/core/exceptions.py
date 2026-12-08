@@ -193,6 +193,20 @@ class ToolDisabled(ToolError):
     http_status = 403
 
 
+class SkillNotFound(ToolError):
+    """技能不存在（名字拼错 / 没装）。**不许静默回落到全量工具**：用户以为技能生效了才最坑。"""
+
+    code = "SKILL_NOT_FOUND"
+    http_status = 404
+
+
+class SkillInvalid(ToolError):
+    """技能文件存在但加载失败（frontmatter 缺字段、name 与目录不一致、正文为空）。"""
+
+    code = "SKILL_INVALID"
+    http_status = 422
+
+
 class UserCancelled(ToolError):
     """用户在中断确认里选择了"不"（如取消删除计划）。
 

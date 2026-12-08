@@ -32,9 +32,13 @@ export const convApi = {
     }),
   messages: (convId) => request(`/conversations/${convId}/messages`),
   remove: (convId) => request(`/conversations/${convId}`, { method: 'DELETE' }),
-  /* 发消息走 SSE：onEvent 收到 title / sources / delta / stage / pending_approval / ping / error / end */
-  send: (convId, content, { onEvent, signal } = {}) =>
-    streamSSE(`/conversations/${convId}/messages`, { content }, { onEvent, signal }),
+  /* 发消息走 SSE：onEvent 收到 skill / title / sources / thought / stage / pending_approval / error / end */
+  send: (convId, content, { skill, onEvent, signal } = {}) =>
+    streamSSE(
+      `/conversations/${convId}/messages`,
+      skill ? { content, skill } : { content },
+      { onEvent, signal },
+    ),
   /* 这个会话有没有等着人点头的中断（刷新后靠它把确认卡捞回来） */
   pending: (convId) => request(`/conversations/${convId}/pending`),
   /* 答完卡片后的讲解：不产生用户消息，模型拿到的是系统级作答上下文 */
@@ -185,6 +189,12 @@ export const subjectsApi = {
     request(`/spaces/${spaceId}/subjects`, { method: 'POST', body: { name } }),
   remove: (spaceId, subjectId) =>
     request(`/spaces/${spaceId}/subjects/${subjectId}`, { method: 'DELETE' }),
+};
+
+/* 技能（2026-12-08）：名字/描述/版本 + 加载失败的技能及原因。
+ * 输入框打 `/` 弹出的就是它；技能本身是随代码分发的静态资产，只读。 */
+export const skillsApi = {
+  list: () => request('/skills'),
 };
 
 /* 用户设置：账号 / 自带模型 Key（BYOK） */

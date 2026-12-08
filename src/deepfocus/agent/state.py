@@ -30,6 +30,10 @@ class ChatState(MessagesState):
     supervisor_failures: list[str]
     # —— 跨轮历史压缩（2026-11-30）：旧轮被摘掉后留下的滚动摘要，由系统提示注入 ——
     history_summary: str
+    # —— 本轮技能（2026-12-08）：名字而不是对象，checkpoint 要能序列化 ——
+    # 存 state 而不是放 ctx：resume（确认卡之后）不经过 dispatch，只有它会留下来。
+    # 空串 = 没用技能（全量工具）。
+    skill: str
     # —— 框架托管（只读）：防撞 recursion_limit ——
     remaining_steps: RemainingSteps
 

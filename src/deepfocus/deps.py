@@ -54,5 +54,5 @@ async def prepare_chat(
     user_id: int = Depends(get_current_user_id),
 ) -> str|None:
     return await conversation_service.begin_chat_turn(
-        db, user_id, conversation_id, payload.content
+        db, user_id, conversation_id, payload.content, payload.skill
     )

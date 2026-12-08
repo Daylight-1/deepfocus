@@ -14,6 +14,7 @@ from deepfocus.agent.prompts import (
     REACT_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
 )
+from deepfocus.agent.skills import effective_tools, skill_of
 from deepfocus.agent.state import ChatState
 from deepfocus.agent.task import TaskSpec, render_task_spec
 from deepfocus.agent.taskplan import render_task_steps
@@ -76,13 +77,19 @@ def react_system(state: ChatState, ctx: AgentContext) -> str:
 
     ⚠️ 2026-11-27 补漏：之前只拼了 REACT_SYSTEM_PROMPT，把 SYSTEM_PROMPT / AGENT_PROMPT
     丢了 —— 那两段里有"通识可以用但必须标明不是笔记内容""空间与科目的用法"等硬规矩。
+
+    2026-12-08 加技能：技能指令插在基础规矩之后、ReAct 规则之前（"这一轮怎么干"优先于
+    "通用怎么想"）；工具清单按技能白名单收窄，否则模型看见一堆不能用的工具会反复试。
     """
+    spec = skill_of(state, ctx)
+    skill_block = f"{spec.render()}\n\n" if spec is not None else ""
     return (
         f"{_prefix(ctx, state)}"
         f"{SYSTEM_PROMPT}\n\n"
         f"{AGENT_PROMPT}\n\n"
+        f"{skill_block}"
         f"{REACT_SYSTEM_PROMPT}\n\n"
-        + f"可用工具：\n{tool_catalog(getattr(ctx, 'tools', None))}"
+        + f"可用工具：\n{tool_catalog(effective_tools(ctx, state))}"
     )
 
 

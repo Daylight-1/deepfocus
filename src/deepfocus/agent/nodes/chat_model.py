@@ -14,8 +14,8 @@ from deepfocus.agent.nodes.common import emit_thought
 from deepfocus.agent.nodes.system import chat_system, react_system
 from deepfocus.agent.react.schema import ActionStep, FinalStep
 from deepfocus.agent.react.step import next_step
+from deepfocus.agent.skills import effective_tools
 from deepfocus.agent.state import ChatState
-from deepfocus.agent.tools import ALL_TOOLS
 
 
 async def _decide(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
@@ -31,10 +31,19 @@ async def _decide(state: ChatState, runtime: Runtime[AgentContext]) -> Command:
     emit_thought(runtime, step.thought, state.get("tool_rounds", 0) + 1)
 
     if isinstance(step, ActionStep):
-        allowed = {t.name for t in (getattr(runtime.context, "tools", None) or ALL_TOOLS)}
+        # 白名单 = 本轮生效工具集：MCP 动态目录 / 本地全量，再按技能收窄（2026-12-08）。
+        # 技能外的工具在这里就拦住，不让它流到 ToolNode —— 提示词里已经写明边界，
+        # 真越界说明模型没读懂，记进 accept_failures 走 fallback，别让它执行。
+        allowed = {t.name for t in effective_tools(runtime.context, state)}
         if step.tool not in allowed:
+            spec = getattr(runtime.context, "skill", None)
+            hint = (
+                f"（本轮技能「{spec.name}」不允许用 {step.tool}）"
+                if spec is not None
+                else ""
+            )
             return Command(
-                update={"accept_failures": [f"模型选择了不存在的工具：{step.tool}"]},
+                update={"accept_failures": [f"模型选择了不存在的工具：{step.tool}{hint}"]},
                 goto="fallback",
             )
 

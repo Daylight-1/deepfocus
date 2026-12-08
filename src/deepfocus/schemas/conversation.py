@@ -35,6 +35,9 @@ class MessageOut(BaseModel):
 
 class MessageCreate(BaseModel):
     content:str = Field(min_length=1, max_length=2000)
+    # 本轮用哪个技能（2026-12-08）：不传 = 不加载；也可以在正文开头写 `/技能名`。
+    # 技能会收窄工具白名单并把技能指令插进系统提示，见 docs/SKILL.md。
+    skill: str | None = Field(default=None, max_length=64)
 
 class ResumeIn(BaseModel):
     """确认卡上的操作（2026-11-26；2026-11-28 加 `edit`）。
