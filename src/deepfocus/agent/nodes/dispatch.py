@@ -54,6 +54,8 @@ async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
         "review_issues": [],
         "review_hint": "",
         "review_rounds": 0,
+        "last_saved_plan_id": 0,
+        "answer_draft": "",
     }
     # 任务合同：简单问答默认轻量合同；多步/写操作抽 TaskSpec。
     # 抽失败在 build_task_spec 内部回退，不阻塞本轮。

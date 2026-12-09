@@ -37,7 +37,9 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"          # async 测试不用每条加 @pytest.mark.asyncio
-addopts = "-q"
+# 临时目录塞进 .pytest_cache：否则会在仓库根反复生成 `pytest-of-<user>/`
+# （已 gitignore，但视觉上很乱；pytest 会自己清空并重建子目录）
+addopts = "-q --basetemp=.pytest_cache/tmp"
 
 [tool.ruff]
 line-length = 120

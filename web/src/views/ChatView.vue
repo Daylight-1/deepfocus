@@ -106,6 +106,10 @@ const quickQuestions = [
 const mode = ref('ask');
 
 function currentSubjectName() {
+  // ⚠️ 2026-12-09：没选科目时**不要**用"未分类"那个虚拟桶的名字。
+  // `subjectOverview` 里 id=null 的组显示名就是「未分类」，直接 find 会把
+  // "帮我出 3 道未分类的练习题" 预填进输入框（真机点出来的）。
+  if (activeSubjectId.value === null || activeSubjectId.value === undefined) return '';
   const hit = (subjectOverview.value || []).find((s) => s.id === activeSubjectId.value);
   return hit ? hit.name : '';
 }
@@ -725,6 +729,10 @@ async function onQuizCompleted(mi, ev) {
           m.explain = (m.explain || '') + (evt.text || '');
         } else if (evt.type === 'sources') {
           m.sources = evt.items;
+        } else if (evt.type === 'error') {
+          // 讲评的 error 事件（2026-12-09 补）：服务端整轮兜底会推它，
+          // 不接的话界面只会停在"正在讲解…"，用户以为是自己网卡了
+          m.explain = `${m.explain || ''}\n\n⚠️ ${evt.message || '讲评失败，请重试。'}`;
         }
       },
     });
@@ -776,19 +784,26 @@ async function sendText(text, opts = {}) {
   await scrollToBottom();
 
   abortCtl = new AbortController();
+  // ⭐ 2026-12-09：把"这条回答属于哪个会话 + 哪个消息对象"绑死。
+  // 之前 onEvent 用 `app.messages[aiIndex]` 现取：用户回答到一半点开另一个会话，
+  // `app.messages` 已被整组替换，下标会指到**别的会话**的消息上（A 的内容写进 B）。
+  const targetConvId = conv.id;
+  const targetMsg = app.messages[aiIndex];
+  const sameConv = () => app.activeConvId === targetConvId;
   try {
     await convApi.send(conv.id, text, {
       skill: skillName,
       signal: abortCtl.signal,
       onEvent(ev) {
-        applyEvent(ev, app.messages[aiIndex]);
+        if (!sameConv()) return;   // 切走了就不写（后台继续跑，回来看落库结果）
+        applyEvent(ev, targetMsg);
       },
     });
   } catch (e) {
-    app.messages[aiIndex].content = `请求失败：${e.message}`;
+    if (sameConv()) targetMsg.content = `请求失败：${e.message}`;
   } finally {
-    app.messages[aiIndex].streaming = false;
-    app.sending = false;
+    targetMsg.streaming = false;
+    if (app.sending) app.sending = false;
     abortCtl = null;
     loadConversations(app.openSpaceId, { silent: true }); // 静默刷新标题，不闪骨架屏
   }
@@ -814,20 +829,25 @@ async function approveCard(mi, decision, message, days = null) {
   const aiIndex = app.messages.length - 1;
   app.sending = true;
   abortCtl = new AbortController();
+  // 同 sendText：绑定会话与消息对象，切走会话后不再往新列表的旧下标上写
+  const targetConvId = conv.id;
+  const targetMsg = app.messages[aiIndex];
+  const sameConv = () => app.activeConvId === targetConvId;
 
   try {
     await convApi.resume(conv.id, decision, message || '', {
       days,
       signal: abortCtl.signal,
       onEvent(ev) {
-        applyEvent(ev, app.messages[aiIndex]);
+        if (!sameConv()) return;
+        applyEvent(ev, targetMsg);
       },
     });
   } catch (e) {
-    app.messages[aiIndex].content = `恢复失败：${e.message}`;
+    if (sameConv()) targetMsg.content = `恢复失败：${e.message}`;
   } finally {
-    app.messages[aiIndex].streaming = false;
-    app.sending = false;
+    targetMsg.streaming = false;
+    if (app.sending) app.sending = false;
     abortCtl = null;
     loadConversations(app.openSpaceId, { silent: true });
     loadPlanHint();

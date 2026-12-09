@@ -9,7 +9,7 @@
 
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 import deepfocus.agent.llm as llm_module
@@ -78,7 +78,9 @@ class StubModel:
         yield AIMessageChunk(content=LONG_ANSWER)
 
     async def ainvoke(self, messages):
-        return StepEnvelope(step=QUEUE.pop(0))
+        # 2026-12-09：多智能体开着时 `write_answer` 走非流式（ainvoke），
+        # 期待一条 AIMessage 正文，而不是下一步决策。
+        return AIMessage(content=LONG_ANSWER)
 
 
 def _ctx() -> AgentContext:
@@ -205,8 +207,12 @@ async def test_reviewer_pass_goes_to_accept(monkeypatch):
     assert out.get("review_issues") == []
 
 
-async def test_reviewer_revise_triggers_one_rewrite(monkeypatch):
-    """打回 → 回 chat_model 重写 → 第二次仍打回 → 达上限，交给 accept（不再循环）。"""
+async def test_reviewer_revise_rewrites_without_leaking_draft(monkeypatch):
+    """打回 → 回 chat_model 重写 → 第二次仍打回 → 达上限，交给 accept（不再循环）。
+
+    ⭐ 2026-12-09 起还要保证：**用户只看到最终版**。草稿不进 messages、不推 delta，
+    所以 messages 里只会有一条 assistant 回答（之前会拼成"废稿 + 重写"两段）。
+    """
     _set_flag(monkeypatch, True, rounds=1)
     REVIEWS.extend([ReviewVerdict(verdict="revise", issues=["没给依据"], fix_hint="补来源"),
                     ReviewVerdict(verdict="revise", issues=["还是没依据"])])
@@ -219,9 +225,9 @@ async def test_reviewer_revise_triggers_one_rewrite(monkeypatch):
 
     assert out.get("review_rounds") == 1, "只允许修 1 轮"
     assert "没依据" in " ".join(out.get("review_issues") or [])
-    # 收工的正文写了两遍（两版），最终留下的是第二版
-    answers = [m.content for m in out["messages"] if type(m).__name__ == "AIMessage"]
-    assert len(answers) >= 2
+    answers = [m for m in out["messages"] if type(m).__name__ == "AIMessage" and m.content]
+    assert len(answers) == 1, f"用户不该看到两版回答：{[a.content[:20] for a in answers]}"
+    assert out.get("answer_draft") == "", "发布后草稿要清空"
 
 
 async def test_reviewer_failure_treated_as_pass(monkeypatch):

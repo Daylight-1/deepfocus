@@ -32,4 +32,12 @@ def fallback(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Litera
         )
     else:
         text = FALLBACK_TEXT
+
+    # ⚠️ 2026-12-09：必须**主动推给前端**。
+    # 之前只往 messages 里追加一条 AIMessage，而 `_stream_graph` 的 updates 分支只在
+    # "这一轮还没推过正文"时才把 AI 消息当正文推；一旦已经流式写过回答（accept 连续失败、
+    # 工具回环后超预算），这句兜底话就既不显示也不落库 —— 用户只看到任务卡红了。
+    writer = getattr(runtime, "stream_writer", None)
+    if callable(writer):
+        writer({"type": "fallback_text", "text": text})
     return Command(update={"messages": [AIMessage(content=text)]}, goto=END)

@@ -217,6 +217,18 @@ async def quiz_followup(
             if kind == "approval":
                 yield {"type": "pending_approval", **data}
                 continue
+            if kind == "error":
+                # 讲评整轮兜底（2026-12-09）：之前这里没有分支，服务层抛错 → SSE 静默断流，
+                # 前端只会看到"正在讲解…"然后消失。
+                msg = (data or {}).get("message") or "讲评失败，请重试。"
+                code = (data or {}).get("code")
+                if not full:
+                    full = f"⚠️ {msg}"
+                yield {
+                    "type": "error", "conversation_id": conversation_id,
+                    "message": msg, "code": code,
+                }
+                continue
             if not isinstance(data, str):
                 continue
             full += data

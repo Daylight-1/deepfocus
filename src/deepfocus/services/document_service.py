@@ -54,6 +54,8 @@ def _document_out(doc: Document) -> dict:
         "status": doc.status,
         "error_message": doc.error_message,
         "progress": ingest_queue.progress_of(doc.id),
+        # 上传回执：例如"同名文件正在入库，本次未生效"（不落库，只在这次响应里带）
+        "notice": getattr(doc, "upload_notice", None),
     }
 
 
@@ -97,6 +99,12 @@ async def accept_upload(
 
     existing = await document_repo.get_by_source(db, user_id, space_id, filename)
     if existing is not None and is_open(existing.status):
+        # ⚠️ 2026-12-09：这里**不覆盖磁盘文件**（正在跑的 worker 可能已经读了一半），
+        # 所以这次上传的内容不会生效。必须明确回执 —— 之前静默 return，
+        # 用户以为"重传替换成功了"，实际入库的还是第一次那份。
+        existing.__dict__["upload_notice"] = (
+            "同名文件正在入库，本次上传的内容未生效；等它处理完再传会覆盖这一份。"
+        )
         return existing
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -146,6 +154,7 @@ async def process_document(document_id: int) -> None:
 
     doc_id = int(job["id"])
     path = _upload_path(int(job["space_id"]), job["source_name"])
+    succeeded = False
     try:
         ingest_queue.set_progress(doc_id, stage="parsing", chunks=0, done=0)
         if not path.is_file():
@@ -155,6 +164,22 @@ async def process_document(document_id: int) -> None:
         text_content = await asyncio.to_thread(parse_file, path)
         if not text_content.strip():
             raise ParseFailed("解析不出文字，可能是扫描版 PDF")
+
+        # ⭐ 2026-12-09：解析/向量化要几十秒，这期间用户可能已经删掉这篇（或在处理中重传了同名文件）。
+        # 不复查就会：`ingest_text` 按 source_name 把**已删的行复活**（新 id、旧内容），
+        # 或者把旧内容写进用户刚重传的新行，最后还把新文件 unlink 掉。
+        # 复查放在**写库之前**、用独立事务读，不占住后面的写入事务。
+        async with SessionLocal() as db:
+            status_now = (
+                await db.execute(
+                    text("SELECT status FROM df_document WHERE id = :id"), {"id": doc_id}
+                )
+            ).scalar()
+        if status_now != PROCESSING:
+            logger.info(
+                "文档已被删除或状态已变（%s），放弃写入 doc=%s", status_now, doc_id
+            )
+            return          # 不写 chunk、不删文件（文件可能属于用户刚传的新版本）
 
         ingest_queue.set_progress(doc_id, stage="embedding")
         async with SessionLocal() as db:
@@ -204,6 +229,11 @@ async def retry_document(db: AsyncSession, user_id: int, document_id: int) -> Do
     doc = await get_document(db, user_id, document_id)
     if doc.status != FAILED:
         raise InvalidInput(f"只有处理失败的资料可以重试（当前：{doc.status}）")
+    # ⚠️ 2026-12-09（真机点出来的）：原文件可能在"入库成功后被删"或"被手工清理"，
+    # 这种情况下重试**必然**失败（worker 只会再报一次"原文件已被清理"），
+    # 直接把话说明白，让用户重新上传，而不是让他点一次、等几秒、再看到同一条错误。
+    if not _upload_path(int(doc.space_id), doc.source_name).is_file():
+        raise InvalidInput("这份资料的原文件已不在（入库成功后会删除），请重新上传，而不是重试")
     result = await db.execute(
         text(
             "UPDATE df_document SET status = :pending, error_message = NULL, updated_at = now() "
@@ -283,6 +313,11 @@ async def get_document(db: AsyncSession, user_id: int, id: int):
 
 async def delete_document(db: AsyncSession,user_id: int,id:int):
     doc=await get_document(db,user_id,id)
+    # 2026-12-09：正在入库的行不允许删 —— worker 已经拿到它的 source_name 和文件路径，
+    # 删了它还会继续写，结果就是"删掉的资料又出现在列表里"（upsert 按 source_name 复活）。
+    # 想删就等它处理完（几秒），或者先看失败原因再重试。
+    if is_open(doc.status):
+        raise InvalidInput("这篇资料正在入库，等它处理完再删（或等失败后重试）")
     await document_chunk_repo.delete_by_source(db,user_id,doc.space_id,doc.source_name)
     await document_repo.delete_by_source(db,user_id,doc.space_id,doc.source_name)
     await db.commit()

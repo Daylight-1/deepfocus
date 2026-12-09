@@ -69,9 +69,14 @@ async def reviewer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
         # 讲评轮是"照判分结果解释"，审稿在这里只会添乱
         return Command(goto="accept")
 
-    answer = _last_answer(state)
+    # 多智能体开时，正文还停在草稿里（write_answer 没推、也没进 messages）。
+    # 审过之后这里才把它变成"最终回答"并推给前端 —— 打回时用户一版废稿都看不到。
+    draft = (state.get("answer_draft") or "").strip()
+    answer = draft or _last_answer(state)
     if len(answer) < 40:
         # 一两句话的回答没有可审的余地（而且多半是"我查不到"这类急事）
+        if draft:
+            return _publish(runtime, draft)
         return Command(goto="accept")
 
     ctx = runtime.context
@@ -89,6 +94,8 @@ async def reviewer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
         logger.info(
             "reviewer: pass（%s）", "审阅器不可用，按通过处理" if verdict is None else "无问题"
         )
+        if draft:
+            return _publish(runtime, draft)     # 通过：草稿转正 + 推给前端
         return Command(goto="accept")
 
     rounds = int(state.get("review_rounds") or 0)
@@ -96,10 +103,11 @@ async def reviewer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
     if rounds >= max_review_rounds():
         # 已修过一轮还不满意：交给 accept 收场（它要么放行，要么带着失败原因走 fallback）
         emit_thought(runtime, "reviewer：仍是同一批问题，不再打回，交给验收", rounds + 1)
-        return Command(
-            update={"review_issues": list(verdict.issues)},
-            goto="accept",
-        )
+        if draft:
+            # 到上限就放行这一版（用户总得看到点东西），但把问题记进 state 供验收参考
+            published = _publish(runtime, draft)
+            return Command(update={**published.update, "review_issues": list(verdict.issues)}, goto="accept")
+        return Command(update={"review_issues": list(verdict.issues)}, goto="accept")
 
     emit_thought(
         runtime,
@@ -111,8 +119,24 @@ async def reviewer(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
             "review_issues": list(verdict.issues),
             "review_hint": verdict.fix_hint,
             "review_rounds": rounds + 1,
-            # 清掉旧要点：重写时必须重新决策，不能拿着上一版的要点再写一遍
+            # 清掉旧要点与废稿：重写必须重新决策，也不能把上一版漏给用户
             "final_outline": "",
+            "answer_draft": "",
         },
         goto="chat_model",
+    )
+
+
+def _publish(runtime: Runtime[AgentContext], text: str) -> Command:
+    """把审过的草稿转成最终回答：落进 messages + 一次性推给前端。
+
+    为什么用 custom 事件而不是直接依赖 `messages` 流：这次不是 token 流（是一次性文本），
+    `_stream_graph` 的 updates 分支只在"本轮没推过正文"时才补推，作者已推过就容易漏。
+    """
+    writer = getattr(runtime, "stream_writer", None)
+    if callable(writer):
+        writer({"type": "answer_text", "text": text})
+    return Command(
+        update={"messages": [AIMessage(content=text)], "answer_draft": ""},
+        goto="accept",
     )

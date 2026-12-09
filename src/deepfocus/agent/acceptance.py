@@ -67,27 +67,46 @@ async def _check_one(
 
     if kind == "note_exists":
         title = str((check.params or {}).get("title") or "").strip()
+        # ⚠️ 2026-12-09：改成按标题**精确查**。
+        # 原来用 `list_notes(limit=50)` 判存在，而那个接口按标题排序并截断 ——
+        # 空间文档超过 50 篇时，新写的笔记只要排序靠后就"不存在"，验收会假失败。
+        checker = getattr(toolbox, "note_exists", None)
+        if not callable(checker):
+            return "验收失败：工具箱不支持按标题查笔记"
         try:
-            payload = await toolbox.list_notes(limit=50)
+            payload = await checker(title)
         except Exception as exc:  # noqa: BLE001
             return f"查笔记失败：{type(exc).__name__}"
         if payload.get("status") != "ok":
             return f"查笔记失败：{payload.get('status')}"
-        titles = {
-            str(n.get("title") or "").removesuffix(".md")
-            for n in payload.get("notes") or []
-        }
-        return None if title.removesuffix(".md") in titles else f"笔记《{title}》不存在"
+        return None if payload.get("exists") else f"笔记《{title}》不存在"
 
     if kind in ("plan_days", "plan_total_minutes", "plan_day_minutes"):
-        try:
-            payload = await toolbox.list_plans(limit=20)
-        except Exception as exc:  # noqa: BLE001
-            return f"查计划失败：{type(exc).__name__}"
-        plans = payload.get("plans") or []
-        if payload.get("status") != "ok" or not plans:
-            return "没有查到计划"
-        plan = plans[0]  # 最近一份
+        # ⚠️ 2026-12-09：优先按 `save_plan` 返回的 plan_id 精确查。
+        # 原来直接取 `list_plans()[0]`（最近一份）—— 多科目/多周时会验错对象：
+        # 保存的是 A 科目第 12 周，验收却拿 B 科目第 13 周去算天数/分钟。
+        plan = None
+        saved_id = int(state.get("last_saved_plan_id") or 0)
+        if saved_id:
+            getter = getattr(toolbox, "get_plan", None)
+            if callable(getter):
+                try:
+                    one = await getter(saved_id)
+                except Exception as exc:  # noqa: BLE001
+                    return f"查计划失败：{type(exc).__name__}"
+                if one.get("status") == "ok" and one.get("plan"):
+                    plan = one["plan"]
+                elif one.get("status") == "empty":
+                    return "刚保存的计划查不到（可能已被删除或替换）"
+        if plan is None:
+            try:
+                payload = await toolbox.list_plans(limit=20)
+            except Exception as exc:  # noqa: BLE001
+                return f"查计划失败：{type(exc).__name__}"
+            plans = payload.get("plans") or []
+            if payload.get("status") != "ok" or not plans:
+                return "没有查到计划"
+            plan = plans[0]  # 兜底：本轮没保存过计划（例如只改笔记）
         total, per_day = _plan_minutes(plan)
         if kind == "plan_days":
             expected = int((check.params or {}).get("expected") or 0)

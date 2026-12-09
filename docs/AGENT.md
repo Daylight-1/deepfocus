@@ -1044,6 +1044,26 @@ dispatch → planner → chat_model ─┬→ tools → after_tools ─┬→ ch
 **reviewer 只查四件事**（写进 `prompts/multi_agent.py`）：答非所问、说了"查到"却没调工具、任务合同没兑现、
 硬伤（自相矛盾/编数字）。**不查**语气、长度、排版。
 
+**审稿前置：草稿不流给用户（2026-12-09 补充）**
+
+| 状态 | 正文怎么出去 |
+|---|---|
+| flag 关（默认） | `write_answer` 真流式，逐 token 推 `delta`（基线不变） |
+| flag 开 + 普通轮 | `write_answer` 只写进 `state.answer_draft`（**不推、不进 messages**）；reviewer 通过后由 `_publish` 一次性推 `answer_text` → `delta`；打回时草稿直接丢掉 |
+| flag 开 + 讲评轮 | 仍真流式（reviewer 对讲评轮直接放行到 accept，走非流式就没人推正文了） |
+
+⚠️ **实测踩到的一处**：即使 `write_answer` 改用 `model.ainvoke`（非流式），LangGraph 的 `messages` 流
+**仍会冒出这个节点内的 token chunk** —— 于是用户照样先看到草稿，而且 `_publish` 又推了一遍整段
+（实测：一次回答 44 条 delta、前 216 字与后 216 字完全相同）。
+**所以屏蔽必须发生在输出侧**：`conversation_service._stream_graph` 在"flag 开 + 非讲评轮"时把
+`want` 置空，不再把 `write_answer` 的 chunk 当 `delta`。
+业界同样这么做：Claude 的 thinking 只传签名不传正文；LangGraph 的 Executor+Critic 把草稿存
+`final_report` 字段而不是 `messages[-1]`，审过才当最终输出。
+
+**测试注意**：`AGENT_MULTI_AGENT_ENABLED` 读 `.env`，会改变"是不是真流式"。`tests/conftest.py`
+有 autouse fixture 把 flag 固定为 **false**，要测打开的路径就在测试里自己覆盖
+（`test_multi_agent.py::_set_flag`）。
+
 **边界（面试问"为什么不做 swarm"就答这三条）**
 
 1. 角色固定两个，默认关；

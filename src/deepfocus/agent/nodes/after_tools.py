@@ -76,6 +76,31 @@ def merge_cited(existing: list[dict], messages: list) -> list[dict]:
     return out
 
 
+def saved_plan_id(messages: list) -> int:
+    """从本批工具结果里取 `save_plan` 刚写进去的 plan_id（没有就 0）。
+
+    为什么需要它（2026-12-09）：验收原来用 `list_plans()[0]`（"最近一份"）近似判断
+    "用户要的计划存好了没"，但保存的可能不是最新一周、也可能另一个科目有更新的计划 ——
+    验收会拿错对象，给出假通过/假失败。工具已经返回了真实 plan_id，验收就该按 id 查。
+    """
+    for msg in messages:
+        if not isinstance(msg, ToolMessage) or msg.name != "save_plan":
+            continue
+        if not isinstance(msg.content, str):
+            continue
+        try:
+            body = json.loads(msg.content)
+        except json.JSONDecodeError:
+            continue
+        pid = body.get("plan_id")
+        if body.get("status") == "ok" and pid:
+            try:
+                return int(pid)
+            except (TypeError, ValueError):
+                continue
+    return 0
+
+
 def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Literal["chat_model", "fallback"]]:
     """收本轮引用 → 推 sources；判两道预算闸。
 
@@ -95,6 +120,10 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     update = {"tool_rounds": rounds, "cited_chunks": cited}
     signatures = append_signatures(state.get("tool_signatures") or [], turn)
     update["tool_signatures"] = signatures
+    # 记下这一轮真正写进库的 plan_id：验收按 id 查，而不是拿"最近一份"猜（2026-12-09）
+    plan_id = saved_plan_id(latest_tool_batch(state["messages"]))
+    if plan_id:
+        update["last_saved_plan_id"] = plan_id
     steps = state.get("task_steps") or []
     if steps:
         update["task_steps"] = advance_steps(steps, successful_tool_names(turn))
@@ -108,17 +137,9 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
     if len(cited) > len(before):
         runtime.stream_writer({"type": "sources", "items": cited})   # 引用先于正文到达
 
-    # 出题工具 → 推 quiz 事件，让前端在聊天里直接渲染作答卡片。
-    # ⚠️ 只推 id/stem/options：**答案不能跟着事件走**（否则 DevTools 一开就看到了）
-    if state["remaining_steps"] <= 2:
-        return Command(update=update, goto="fallback")
-    if rounds >= MAX_TOOL_ROUNDS:
-        return Command(update=update, goto="fallback")
-    reasons = supervisor_reasons({**state, "tool_signatures": signatures})
-    if reasons:
-        update["supervisor_failures"] = reasons
-        return Command(update=update, goto="fallback")
-
+    # ⭐ 出题卡片也必须在**预算闸之前**推（2026-12-09 修）：
+    # 题目已经落库、ToolMessage 也已经成功返回，只因为这一轮恰好撞上预算/管控闸就不推卡片，
+    # 用户会"题在库里、界面上啥也没有"。之前只把 sources 挪到了闸前，quiz 漏在闸后（注释写了、代码没做）。
     for msg in latest_tool_batch(state["messages"]):
         if not isinstance(msg, ToolMessage) or msg.name != "create_questions":
             continue
@@ -132,4 +153,14 @@ def after_tools(state: ChatState, runtime: Runtime[AgentContext]) -> Command[Lit
         if body.get("status") == "ok" and items and not state.get("quiz_pushed"):
             runtime.stream_writer({"type": "quiz", "items": items})
             update["quiz_pushed"] = True
+
+    if state["remaining_steps"] <= 2:
+        return Command(update=update, goto="fallback")
+    if rounds >= MAX_TOOL_ROUNDS:
+        return Command(update=update, goto="fallback")
+    reasons = supervisor_reasons({**state, "tool_signatures": signatures})
+    if reasons:
+        update["supervisor_failures"] = reasons
+        return Command(update=update, goto="fallback")
+
     return Command(update=update, goto="chat_model")

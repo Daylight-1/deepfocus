@@ -38,6 +38,13 @@ class ChatState(MessagesState):
     review_issues: list[str]
     review_hint: str
     review_rounds: int
+    # 本轮 `save_plan` 真正写进库的计划 id（0 = 没保存过）。验收按它精确查，
+    # 不用"最近一份计划"近似 —— 那可能是另一个科目/更晚的一周（2026-12-09）。
+    last_saved_plan_id: int
+    # 待审草稿（2026-12-09）：多智能体开着时，`write_answer` 先生成到这里**不流给用户**，
+    # reviewer 通过后才变成最终回答并推出去。这样"打回重写"不会让用户先看到废稿。
+    # 关着时永远是空串（走原来的真流式路径）。
+    answer_draft: str
     # —— 本轮技能（2026-12-08）：名字而不是对象，checkpoint 要能序列化 ——
     # 存 state 而不是放 ctx：resume（确认卡之后）不经过 dispatch，只有它会留下来。
     # 空串 = 没用技能（全量工具）。

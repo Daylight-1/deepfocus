@@ -296,7 +296,14 @@ async function upload(file) {
   actionError.value = '';
   try {
     // 接口现在立刻返回 pending（后台处理），所以这里只是"收下"
-    await docsApi.upload(file, app.openSpaceId, currentSubjectId.value);
+    const res = await docsApi.upload(file, app.openSpaceId, currentSubjectId.value);
+    // 上传回执（2026-12-09）：同名文件正在处理时，本次内容其实没生效 —— 必须让用户看到，
+    // 否则他会以为"重传替换成功了"，入库的还是第一次那份。
+    if (res && res.notice) {
+      actionError.value = res.notice;
+    } else {
+      actionError.value = '';
+    }
     keyword.value = '';
     await load();
   } catch (e) {

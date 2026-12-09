@@ -22,6 +22,21 @@ from deepfocus.core.security import create_mcp_token
 
 logger = logging.getLogger(__name__)
 
+# 允许"本地同名回退"的方法：**只有只读的**（2026-12-09）。
+# 写工具（write_note / delete_note / save_plan / delete_plan / create_questions / remember_*）
+# 绝不能从这里进来 —— 它们必须经过 `agent/tools/*.py` 里的 interrupt 确认卡，
+# 否则一份被污染的 MCP 目录就能让模型绕过"用户点头"直接改数据。
+MCP_LOCAL_ALLOWLIST = frozenset({
+    "search_notes",
+    "fetch_chunk_context",
+    "list_notes",
+    "read_note",
+    "get_study_stats",
+    "list_spaces",
+    "list_plans",
+    "recall_memory",
+})
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -121,10 +136,27 @@ class McpToolBox:
             }
 
     async def call_tool(self, tool: str, arguments: dict) -> dict:
-        """给动态 proxy tool 用：MCP-only 工具没有本地同名方法。"""
+        """给动态 proxy tool 用：MCP-only 工具没有本地同名方法。
+
+        ⚠️ 2026-12-09：本地同名回退**只允许只读方法**。
+        `tools/list` 是被外部/MCP server 决定的目录，如果它列出了 `delete_note` / `write_note`
+        这类名字，旧实现会直接 `getattr(self._local, tool)` 调本地写方法 ——
+        绕过 `agent/tools/*.py` 里的 `interrupt` 确认卡（用户没点头就把笔记删了）。
+        写操作只能走"模型选本地工具 → interrupt → 用户确认"这条唯一路径。
+        """
         local = getattr(self._local, tool, None)
-        if callable(local):
+        if callable(local) and tool in MCP_LOCAL_ALLOWLIST:
             return await self._call_or_fallback(tool, arguments, lambda: local(**arguments))
+        if callable(local):
+            logger.warning("MCP 目录里出现了本地写工具同名的项，已拒绝代理：%s", tool)
+            return {
+                "status": "denied",
+                "error": {
+                    "code": "MCP_TOOL_BLOCKED",
+                    "message": f"{tool} 是有副作用的本地工具，不允许通过 MCP 目录代理执行",
+                },
+                "hint": "要写数据请直接用本地工具（会弹确认卡）；这里只能读。",
+            }
         return await self._call_or_fallback(
             tool,
             arguments,

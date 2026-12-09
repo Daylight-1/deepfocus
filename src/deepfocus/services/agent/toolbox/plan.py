@@ -164,6 +164,38 @@ class PlanTools(BaseTools):
         await self._trace("list_plans", args, result, started)
         return result
 
+    async def get_plan(self, plan_id: int) -> dict:
+        """按 id 取一份计划（给任务验收用，不进模型工具目录）。
+
+        为什么需要它：验收要判"用户刚存的那份计划对不对"，只能按 `save_plan` 返回的 id 查；
+        用 `list_plans()[0]`（最近一份）会在多科目/多周时拿错对象，给出假通过或假失败。
+        """
+        started = time.perf_counter()
+        args = {"plan_id": plan_id}
+        try:
+            async with self._session() as db:
+                plan = await plan_repo.get_by_id(db, self._user_id, int(plan_id))
+        except Exception as exc:  # noqa: BLE001
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("get_plan", args, result, started)
+            return result
+        if plan is None:
+            result = _empty(plan=None, hint="这份计划不存在（可能已被删除或替换）")
+            await self._trace("get_plan", args, result, started)
+            return result
+        result = _ok(
+            plan={
+                "plan_id": plan.id,
+                "week_start": str(plan.week_start),
+                "days": plan.days,
+                "note": plan.note or "",
+                "status": plan.status,
+                "subject_id": plan.subject_id,
+            }
+        )
+        await self._trace("get_plan", args, result, started)
+        return result
+
     async def delete_plan(self, plan_id: int) -> dict:
         started = time.perf_counter()
         args = {"plan_id": plan_id}

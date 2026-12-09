@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepfocus.agent.context import AgentContext
 from deepfocus.agent.llm import build_chat_model
 from deepfocus.agent.runtime import runtime
+from deepfocus.agent.multi_agent import enabled as multi_agent_enabled
 from deepfocus.agent.skills import get_skill, skill_from_content
 from deepfocus.core.config import get_rag_settings
 from deepfocus.core.db import SessionLocal
@@ -151,21 +152,30 @@ async def _user_llm(user_id: int):
     return None
 
 
-async def _settle_pending(config: dict, ctx: AgentContext) -> None:
+async def _settle_pending(config: dict, ctx: AgentContext) -> str | None:
     """把上一轮没被回应的中断收尾（按 reject），再开始新的一轮。
 
     不这么做的话：用户在确认卡上没点、直接发下一条消息，新的一轮会让挂起的 task 被丢弃，
     历史里留下"有 tool_calls、没有 ToolMessage"的 AIMessage，下一次真实模型调用直接 400（PITFALLS #34）。
+
+    ⭐ 2026-12-09：返回收尾时生成的回答文本（没有就 None）。
+    以前这个返回值被丢掉，于是产生一条"**幽灵消息**"：图跑完了 write_answer/accept，
+    这段回答进了 checkpoint（模型下一轮能看见），却没推给用户、也没落库（用户看不见）——
+    模型可能接着说"我刚才说过…"，而用户一脸茫然。调用方现在会把它落库并标注 `auto_settled`。
     """
     snap = await runtime.graph.aget_state(config)
     if not snap.next:
-        return
+        return None
     logger.info("上一轮还有未处理的中断，先按 reject 收尾")
-    await runtime.graph.ainvoke(
+    result = await runtime.graph.ainvoke(
         Command(resume={"decision": "reject", "message": "用户没有确认，直接开始了新的话题"}),
         config,
         context=ctx,
     )
+    for message in reversed((result or {}).get("messages") or []):
+        if isinstance(message, AIMessage) and isinstance(message.content, str) and message.content.strip():
+            return message.content.strip()
+    return None
 
 
 _THINK_RE = re.compile(r"^\s*<(think|thinking)>.*?</\1>\s*", re.S | re.I)
@@ -191,6 +201,13 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
     graph = runtime.graph_for(getattr(ctx, "tools", None))
     # 流式开头缓冲：攒够 200 字（或流结束）后清洗一次 think 前缀，再逐块推
     pending, flushed = "", False
+    # ⭐ 2026-12-09：多智能体开着 + 非讲评轮时，**不在这一层把 `write_answer` 的 token 推出去**。
+    # 为什么：审稿在写作之后，只要草稿的 token 到了前端，用户就先读了废稿；打回重写后会变成
+    # "废稿 + 重写"两段（外部审查 #7）。实测 `write_answer` 内部的模型调用仍会有 chunk 冒出来
+    # （即使我们用的是 `ainvoke`），所以必须在输出侧拦。
+    # 通过审稿后的正文由 reviewer 的 `answer_text` 事件一次性推（`_publish`）。
+    quiz_turn = bool(inputs.get("quiz_feedback")) if isinstance(inputs, dict) else False
+    block_write_stream = multi_agent_enabled() and not quiz_turn
     async for mode, payload in graph.astream(
         inputs, config, context=ctx, stream_mode=["messages", "custom", "updates"]
     ):
@@ -198,6 +215,8 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
             chunk, _meta = payload  # ← 多模式下是元组，别按单模式解包
             node = (_meta or {}).get("langgraph_node")
             want = "write_answer" if ctx.tool_mode else "chat_model"
+            if block_write_stream and want == "write_answer":
+                want = None      # 屏蔽草稿的 token 流（审过之后才由 answer_text 推）
             if (
                 isinstance(chunk, AIMessageChunk)
                 and chunk.content
@@ -239,6 +258,18 @@ async def _stream_graph(inputs, config: dict, ctx: AgentContext, conversation_id
             elif kind_ == "task":
                 # 任务合同 / 步骤：前端渲染任务卡，不算正文
                 yield "task", payload
+            elif kind_ == "fallback_text":
+                # 兜底话术主动推（2026-12-09）：已经流式写过正文时，updates 分支不会再推
+                # fallback 的 AIMessage；不在这里推，用户就看不到"没通过验收/被中止"。
+                # ⚠️ 必须把 streamed 置真，否则 updates 分支会把同一条消息再推一遍。
+                streamed = True
+                yield "delta", payload.get("text") or ""
+            elif kind_ == "answer_text":
+                # 审稿通过的正文（2026-12-09）：多智能体开着时 write_answer 不流式，
+                # 由 reviewer 审过之后一次性推这里。用户因此只看到"最终版"，
+                # 不会先读到被打回的草稿。
+                streamed = True
+                yield "delta", payload.get("text") or ""
         elif mode == "updates":
             if "__interrupt__" in payload:
                 interrupted = payload["__interrupt__"][0].value
@@ -437,7 +468,14 @@ async def _chat_stream_impl(
 
     if tool_mode:
         # 上一轮如果还挂着中断（用户没点确认就直接发消息），先收尾，别留下孤立 tool_calls
-        await _settle_pending(config, ctx)
+        settled = await _settle_pending(config, ctx)
+        if settled:
+            # 收尾会跑完 write_answer/accept，生成本轮之外的一段回答。
+            # 它已经在 checkpoint 里（模型看得见），必须让用户也看得见，否则就是"幽灵消息"。
+            # interrupted=True + meta.auto_settled：前端可以把它渲染成"上一轮已自动收尾"。
+            await save_assistant_message(
+                conversation_id, settled, True, meta={"auto_settled": True}
+            )
 
     async for kind, data in _stream_graph(state, config, ctx, conversation_id):
         yield kind, data
@@ -646,6 +684,28 @@ async def delete_conversation(db, conversation) -> None:
 async def quiz_followup_stream(
     conversation_id: int, user_id: int, answers: list[dict], answered: list[dict] | None = None
 ):
+    """讲评的**整轮兜底**（2026-12-09 补）。
+
+    为什么必须有：`chat_stream` / `resume_stream` 都有这层，唯独讲评漏了。
+    讲评里任何一步抛错（模型 429、DB 抖动、题目被删）都会让 SSE **静默断流** ——
+    前端显示"正在讲解…"然后什么都不出现，用户以为是自己网的问题。
+    """
+    try:
+        async for kind, data in _quiz_followup_impl(conversation_id, user_id, answers, answered):
+            yield kind, data
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("quiz_followup_stream 失败 conv=%s", conversation_id)
+        yield "error", {
+            "message": getattr(exc, "message", None) or "讲评失败，请重试。",
+            "code": getattr(exc, "code", type(exc).__name__),
+        }
+
+
+async def _quiz_followup_impl(
+    conversation_id: int, user_id: int, answers: list[dict], answered: list[dict] | None = None
+):
     """用户把一轮卡片**全部答完** → 一次性讲评。
 
     ⭐ 不写用户消息、不拼 HumanMessage：作答上下文作为 `state["quiz_feedback"]` 注入。
@@ -696,7 +756,12 @@ async def quiz_followup_stream(
     # #4：会话里可能挂着待确认的中断（比如排计划），直接跑讲评会丢弃挂起 task，
     # 留下 "有 tool_calls、没有 ToolMessage" 的历史，下一次模型调用直接 400。
     if tool_mode:
-        await _settle_pending(config, ctx)
+        settled = await _settle_pending(config, ctx)
+        if settled:
+            # 同上：讲评前把上一个未确认的中断收尾，产生的回答也要落库，别留幽灵消息
+            await save_assistant_message(
+                conversation_id, settled, True, meta={"auto_settled": True}
+            )
 
     inputs = {"messages": [], "quiz_feedback": {"items": items}}
     async for kind, data in _stream_graph(inputs, config, ctx, conversation_id):

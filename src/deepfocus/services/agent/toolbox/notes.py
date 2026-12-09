@@ -263,7 +263,30 @@ class NotesTools(BaseTools):
         await self._trace("list_notes", args, result, started)
         return result
 
-    async def read_note(self, title: str, max_chars: int = 6000) -> dict:
+    async def note_exists(self, title: str) -> dict:
+        """按标题**精确**查一篇笔记是否已存在（给任务验收用，不进模型工具目录）。
+
+        为什么不能用 `list_notes` 判存在（2026-12-09 修）：
+        它按 `source_name` 排序后截断（最多 50 条），空间文档一多，新写的笔记如果标题
+        排序靠后就会"查不到" —— 于是验收报"笔记不存在"、触发一次无意义的修复，甚至走 fallback。
+        """
+        started = time.perf_counter()
+        name = f"{(title or '').strip().removesuffix('.md')[:200]}.md"
+        args = {"title": name}
+        if not self._space_id:
+            result = _denied(ToolArgsInvalid("没有空间上下文，查不了笔记"))
+            await self._trace("note_exists", args, result, started)
+            return result
+        try:
+            async with self._session() as db:
+                row = await document_repo.get_by_source(db, self._user_id, self._space_id, name)
+        except Exception as exc:  # noqa: BLE001
+            result = _degraded(DbUnavailable(f"{type(exc).__name__}: {exc}"))
+            await self._trace("note_exists", args, result, started)
+            return result
+        result = _ok(exists=row is not None, title=name.removesuffix(".md"))
+        await self._trace("note_exists", args, result, started)
+        return result
         """按标题读一篇笔记的全文（截断到 max_chars）。"""
         started = time.perf_counter()
         max_chars = max(500, min(int(max_chars), 12000))

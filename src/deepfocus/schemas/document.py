@@ -16,6 +16,8 @@ class DocumentOut(BaseModel):
     error_message: str | None = None
     # 处理进度：{"stage": "embedding", "done": 2, "chunks": 8}；不落库，进程内计数
     progress: dict | None = None
+    # 上传回执（2026-12-09）：例如"同名文件正在入库，本次上传未生效"。只在响应里出现，不落库。
+    notice: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
 class DocumentUpdate(BaseModel):

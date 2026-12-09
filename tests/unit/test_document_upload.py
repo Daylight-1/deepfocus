@@ -64,6 +64,10 @@ class FakeSession:
 
                 return _M()
 
+            def scalar(self):
+                # 写库前的状态复查（2026-12-09）：默认当作"仍是 processing"
+                return "processing"
+
         return _Result(self.job if "RETURNING" in sql else None)
 
 
@@ -132,6 +136,9 @@ async def test_accept_upload_reuses_row_when_already_running(env):
     assert result is existing
     assert env.upserts == [], "不该再次 upsert（会把正在处理的行重置）"
     assert env.submitted == [], "不该再入队（否则同一篇被两次 embedding）"
+    # 2026-12-09：必须明确告诉调用方"这次上传没生效"，否则用户以为替换成功了
+    assert getattr(result, "upload_notice", None), "复用行时缺少上传回执"
+    assert "未生效" in result.upload_notice
 
 
 async def test_accept_upload_requeues_after_done(env):
@@ -229,6 +236,97 @@ async def test_process_missing_file_marks_failed(env):
     assert any("重新上传" in str(p.get("message", "")) for p in session.params)
 
 
+async def test_process_aborts_when_doc_deleted_while_processing(env):
+    """回归（2026-12-09）：处理期间用户删了这篇 → 不能把已删的行复活。
+
+    旧实现：`ingest_text` 按 source_name upsert，删掉的行会被 INSERT 回来（新 id、旧内容），
+    而且成功后还会把用户可能刚重传的新文件 unlink 掉。
+    """
+    path = ds._upload_path(7, "a.md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"# hello")
+
+    env.monkeypatch.setattr(ds, "parse_file", lambda p: "# hello")
+    called = []
+
+    async def fake_ingest(*a, **kw):
+        called.append(1)
+        return SimpleNamespace(id=42), 0
+
+    env.monkeypatch.setattr(ds, "ingest_text", fake_ingest)
+
+    class DeletedSession(FakeSession):
+        """抢锁成功（job 有值），但复查状态时行已不存在（scalar 返回 None）。"""
+
+        async def execute(self, statement, params=None):
+            sql = str(statement)
+            self.statements.append(sql)
+            self.params.append(params or {})
+
+            class _Result:
+                rowcount = 1
+
+                def __init__(self, job):
+                    self._job = job
+
+                def mappings(self):
+                    outer = self
+
+                    class _M:
+                        def first(self_inner):
+                            return outer._job
+
+                    return _M()
+
+                def scalar(self):
+                    return None      # ← 行没了
+
+            return _Result(self.job if "RETURNING" in sql else None)
+
+    session = DeletedSession(job={"id": 42, "user_id": 1, "space_id": 7, "source_name": "a.md",
+                                  "origin_filename": "a.md", "subject_id": None})
+    env.monkeypatch.setattr(ds, "SessionLocal", lambda: session)
+
+    await ds.process_document(42)
+
+    assert called == [], "文档已被删除，不能再写库（否则会复活旧内容）"
+    assert any("SELECT status" in s for s in session.statements), "缺少写库前的状态复查"
+    assert path.is_file(), "放弃写入时不能删文件（可能是用户刚重传的新版本）"
+
+
+async def test_delete_rejects_processing_document(env):
+    """删 processing 的文档要明确拒绝，而不是删完让 worker 复活它。"""
+    from deepfocus.core.exceptions import InvalidInput
+
+    async def fake_get_document(db, user_id, doc_id):
+        return SimpleNamespace(id=doc_id, status="processing", space_id=7, source_name="a.md")
+
+    env.monkeypatch.setattr(ds, "get_document", fake_get_document)
+
+    with pytest.raises(InvalidInput, match="正在入库"):
+        await ds.delete_document(FakeSession(), 1, 42)
+
+
+async def test_retry_rejects_when_original_file_gone(env, tmp_path):
+    """回归（2026-12-09 真机点出来的）：原文件没了就别让人点"重试"。
+
+    入库成功后原文件会被删除；这种行如果因为别的原因变成 failed，
+    点重试只会再失败一次（"原文件已被清理"）。现在直接提示"重新上传"。
+    """
+    from deepfocus.core.exceptions import InvalidInput
+
+    gone = tmp_path / "gone-forever.md"      # 故意不创建
+
+    async def fake_get_document(db, user_id, doc_id):
+        return SimpleNamespace(id=doc_id, status="failed", space_id=7, source_name="gone-forever.md")
+
+    env.monkeypatch.setattr(ds, "get_document", fake_get_document)
+    env.monkeypatch.setattr(ds, "_upload_path", lambda sid, name: gone)
+
+    with pytest.raises(InvalidInput, match="重新上传"):
+        await ds.retry_document(FakeSession(), 1, 42)
+
+
 # ---------------------------------------------------------------- 重试
 
 
@@ -243,11 +341,15 @@ async def test_retry_only_for_failed(env):
         await ds.retry_document(FakeSession(), 1, 42)
 
 
-async def test_retry_requeues_failed(env):
+async def test_retry_requeues_failed(env, tmp_path):
+    src = tmp_path / "a.md"
+    src.write_bytes(b"# x")           # 原文件还在，重试才有意义
+
     async def fake_get_document(db, user_id, doc_id):
-        return SimpleNamespace(id=doc_id, status="failed")
+        return SimpleNamespace(id=doc_id, status="failed", space_id=7, source_name="a.md")
 
     env.monkeypatch.setattr(ds, "get_document", fake_get_document)
+    env.monkeypatch.setattr(ds, "_upload_path", lambda sid, name: src)
     session = FakeSession()
 
     doc = await ds.retry_document(session, 1, 42)
