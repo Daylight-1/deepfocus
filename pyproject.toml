@@ -37,9 +37,11 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"          # async 测试不用每条加 @pytest.mark.asyncio
-# 临时目录塞进 .pytest_cache：否则会在仓库根反复生成 `pytest-of-<user>/`
-# （已 gitignore，但视觉上很乱；pytest 会自己清空并重建子目录）
-addopts = "-q --basetemp=.pytest_cache/tmp"
+# ⚠️ 不要加 `--basetemp=.pytest_cache/tmp`（2026-12-09 CI 就是这么红的）：
+# 干净 checkout 下 `.pytest_cache/tmp` 的父目录还不存在，pytest 建 basetemp 时
+# 直接 FileNotFoundError，所有用 tmp_path 的测试全挂。本地因为目录早已存在，看不出来。
+# 临时目录就用 pytest 默认（系统 temp），仓库根可能出现的 `pytest-of-<user>/` 已 gitignore。
+addopts = "-q"
 
 [tool.ruff]
 line-length = 120
