@@ -732,7 +732,7 @@ calc:        {"reference": "...", "rubric": [...], "max_score": 7, "final_answer
 **`GET /settings/account` → `200`**
 
 ```json
-{"user_id": 1, "username": "xiaoxin", "created_at": "2026-11-24T10:00:00+08:00"}
+{"user_id": 1, "username": "demo_user", "created_at": "2026-11-24T10:00:00+08:00"}
 ```
 
 | 字段 | 说明 |
@@ -1698,7 +1698,7 @@ data: {"type":"end"}
 POST /api/v1/auth/login
 Content-Type: application/json
 
-{"username": "xiaoxin", "password": "deepfocus123"}
+{"username": "demo_user", "password": "<your-password>"}
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1713,7 +1713,7 @@ Content-Type: application/json
   "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIi...",
   "token_type": "bearer",
   "expires_in": 7200,
-  "user": {"id": 1, "username": "xiaoxin"}
+  "user": {"id": 1, "username": "demo_user"}
 }
 ```
 

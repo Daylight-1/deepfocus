@@ -20,7 +20,7 @@ function makeToken() {
   const now = Math.floor(Date.now() / 1000);
   const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const head = enc({ alg: 'HS256', typ: 'JWT' });
-  const body = enc({ sub: '1', name: 'xiaoxin', iat: now, exp: now + 3600 });
+  const body = enc({ sub: '1', name: 'demo_user', iat: now, exp: now + 3600 });
   const sig = crypto.createHmac('sha256', secret).update(`${head}.${body}`).digest('base64url');
   return `${head}.${body}.${sig}`;
 }

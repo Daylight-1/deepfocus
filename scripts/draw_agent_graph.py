@@ -12,7 +12,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = Path(r"E:\DeepFocus\docs\agent-graph.png")
+# 仓库根相对定位（不写死绝对路径，换机器也能跑）
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "docs" / "agent-graph.png"
 FONT = r"C:\Windows\Fonts\msyh.ttc"
 FONT_BD = r"C:\Windows\Fonts\msyhbd.ttc"
 

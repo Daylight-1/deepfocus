@@ -75,6 +75,10 @@ jobs:
       - name: Check Agent graph nodes
         run: uv run python scripts/precheck/check_graph_nodes.py
 
+      # 钉住"会被追问的数字"：节点 9 / 工具 16 / 技能 2
+      - name: Check counts
+        run: uv run python scripts/precheck/check_counts.py
+
   frontend:
     name: frontend / build
     runs-on: ubuntu-latest

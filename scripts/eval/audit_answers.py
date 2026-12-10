@@ -14,7 +14,7 @@
 
 鉴权（2026-11-24 起接口要 JWT，API.md §7.3）：
     方式一：$env:DF_TOKEN="eyJ..."          直接复用现成 token
-    方式二：$env:DF_USERNAME="xiaoxin"; $env:DF_PASSWORD="..."
+    方式二：$env:DF_USERNAME="demo_user"; $env:DF_PASSWORD="..."
             脚本自己调 /auth/login 换 token —— 密码走环境变量，不进 shell 历史
             （也可以只给 --username，省掉 DF_USERNAME）
     run_all.py --online 调本脚本时，用的就是上面两个环境变量。
@@ -46,7 +46,7 @@ PER_CASE = (
 OUT_DIR = BASE_DIR / "eval" / "rag" / "results" / "audit"
 
 SPACE_ID = 5
-DEFAULT_USERNAME = "xiaoxin"
+DEFAULT_USERNAME = os.getenv("DF_USERNAME")   # 不写死账号（公开前清理）
 
 
 def resolve_token(

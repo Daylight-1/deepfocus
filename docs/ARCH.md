@@ -21,7 +21,7 @@
 ## 2. 目录结构
 
 ```
-E:\DeepFocus\
+<repo>/
 ├── pyproject.toml / uv.lock          uv 项目（依赖声明 + 锁）
 ├── .env / .env.example               密钥，.env 不进 git
 ├── Dockerfile / docker-compose.yml   容器化
@@ -150,7 +150,7 @@ E:\DeepFocus\
 │   │   ├── graph.py                  ⭐ 编译：9 节点、只有 2 条静态边，其余全走 Command
 │   │   ├── middleware.py             评测用工具故障注入（生产默认 no-op）
 │   │   ├── runtime.py                checkpointer 生命周期 + graph_for(tools) 缓存
-│   │   └── tools\                    ⭐ 15 个本地工具 schema（本包不许 import sqlalchemy）
+│   │   └── tools\                    ⭐ 16 个本地工具 schema（本包不许 import sqlalchemy）
 │   │       ├── notes.py              search_notes / fetch_chunk_context
 │   │       ├── study.py              get_study_stats / list_spaces
 │   │       ├── plan.py               save_plan / list_plans / delete_plan（改删都 interrupt）
@@ -492,7 +492,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 ### ADR-006 RAG 向量存储用 pgvector，不引 Milvus
 
-- **背景**：RAG 需要向量存储；学习期用过 Milvus（`E://milvus`）
+- **背景**：RAG 需要向量存储；学习期用过 Milvus（本机安装目录）
 - **选择**：pgvector 扩展（PG 容器本身就是 pgvector 版），新表 `df_document_chunk`
 - **理由**：一个库搞定业务数据+向量，不加运维组件；embedding 与 LLM 同供应商（DashScope）
 - **代价**：超大规模检索有性能上限；向量列维度与模型绑定（换 embedding 模型 = 全量重算）
@@ -696,7 +696,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 ## 11. 当前状态与路线图（2026-11-26 更新）
 
 > ⭐ **RAG 阶段已于 2026-11-23 收口**。阶段复盘（含三处真实浪费与可执行规则）放在 Obsidian 笔记库：
-> `E:\mjxstudy\DeepFocus项目\05_RAG评测阶段\RAG阶段复盘.md`（面试材料在同目录 `面试准备.md`）。
+> 本地笔记库里的 RAG 阶段复盘（不进仓库）。
 >
 > ⭐ **Agent 阶段进行中（2026-11-27）**：工具 10 个 + 图 5 节点（死节点已删）+ 聊天内人工确认已落地，
 > **但计划闭环只完成一半、P5 评测未开始** —— 缺口清单见 **§11.4**，那份清单比下面这些数字更该先看。
@@ -778,7 +778,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
   ⚠️ 门禁口径**跟随 `RAG_SECTION_EXPAND`**：开着就用盲扩跑，否则线上开回填、门禁跑纯 top-6，会永远报退化。
 - 完整的演进和"试过但否掉"的方案见 `eval/rag/results/reports/2026-11-21-ablation.md`（§九是本轮结论）。
 - **本阶段复盘**（哪些投入是浪费、为什么停）在 Obsidian：
-  `E:\mjxstudy\DeepFocus项目\05_RAG评测阶段\RAG阶段复盘.md`
+  本地笔记库里的 RAG 阶段复盘（不进仓库）
 
 ### 11.3 生成层指标（2026-11-25 最新，精排上线后；RAGAS + LLM judge）
 
@@ -875,7 +875,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 > | `after_tools` | 其他 | `chat_model`（继续查） |
 > | `write_answer` / `fallback` | 总是 | `END` |
 >
-> ⚠️ `tools` 里挂着 **15 个工具**（含 2026-11-28 新增的 `create_questions`）。
+> ⚠️ `tools` 里挂着 **16 个工具**（含 `create_questions` 出题、`review_mistakes` 错题聚类）。
 > **2026-11-27 删掉了 `plan_model` 与 `approval` 两个死节点**（前者因 `mode` 恒为 `"chat"` 从未执行，后者无任何入边）——
 > 图从此等于"真实可能走到的路径"，不再是设计稿。
 
@@ -888,7 +888,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 | 图：**9 节点** / 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
 | **决策层 = 结构化一步**（`thought` + 动作/收工），动作合成 `tool_calls` 交给原 `ToolNode` | `agent/react/{schema,step}.py`、`nodes.py::_model_step` |
 | **过程可见**：每步推 SSE `thought`；收工由 `write_answer` 节点流式写正文 | `nodes/common.py::emit_thought`、`nodes/write_answer.py`；`API.md` §4.8 |
-| 工具 15 个（检索 2 + 笔记 CRUD 4 + 统计 2 + 计划 3 + 记忆 3 + 出题 1） | `agent/tools/__init__.py::ALL_TOOLS` |
+| 工具 16 个（检索 2 + 笔记 CRUD 4 + 统计 2 + 计划 3 + 记忆 3 + 出题 1 + 错题 1） | `agent/tools/__init__.py::ALL_TOOLS`（`check_counts.py` 钉着） |
 | **题库**：AI 从科目笔记出题 → 作答判分 → 错题本（掌握度 0~3 + 间隔复习 1/3/7/14/30/60 天） | `services/question_service.py`、`api/v1/questions.py`、`models/question.py`；`API.md` §2.6 |
 | 工具留痕 `df_trace(kind='tool')` + 三态降级 | `services/agent/tool_trace.py`、`toolbox/base.py` |
 | 人工确认（工具层 `interrupt`，approve / reject 两态） | `agent/tools/plan.py`；`GET /pending` + `POST /resume` |
@@ -991,7 +991,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 - ⭐ **Agent 阶段设计与缺口**：`docs/AGENT.md`（§1 目标与七条硬指标 / §5 图形状与施工顺序 / §6 留痕与降级 / §13 变更记录）
 - 切分策略：`docs/RAG_CHUNKING.md`
 - 评测方法论（为什么"找到"≠"够用"）：`docs/RAG_EVAL.md`
-- Docker 学习笔记：`E://mjxstudy//06_Linux与部署//04_Docker实战.md`
+- Docker 学习笔记（本地笔记库，不进仓库）
 
 ## 12. 鉴权：密码哈希 + JWT（2026-11-24 起）
 
@@ -1146,7 +1146,7 @@ service / repo / 中间件里，那些地方拿不到 `Request` 对象。`Contex
 ```powershell
 $env:PORT="8000"; uv run python run.py
 # 另一个窗口打一个会失败但会被记日志的请求（缺字段 → 422）
-uv run --with httpx python -c "import httpx; r=httpx.post('http://127.0.0.1:8000/api/v1/auth/login', json={'username':'xiaoxin'}); print(r.json()['error']['request_id'])"
+uv run --with httpx python -c "import httpx; r=httpx.post('http://127.0.0.1:8000/api/v1/auth/login', json={'username':'demo_user'}); print(r.json()['error']['request_id'])"
 # 到服务端窗口 grep 这个 id，应能命中一行 WARNING
 ```
 

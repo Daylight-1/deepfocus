@@ -1,11 +1,11 @@
 """给指定账号重设密码（scrypt 哈希后写回 df_user）。
 
 用法：
-    .\\.venv\\Scripts\\python.exe scripts\\set_password.py xiaoxin
+    .\\.venv\\Scripts\\python.exe scripts\\set_password.py demo_user
     # 交互式输入两遍，不回显、不进 shell 历史
 
     # 自动化场景（例如初始化环境）：
-    $env:DF_PASSWORD="..."; .\\.venv\\Scripts\\python.exe scripts\\set_password.py xiaoxin
+    $env:DF_PASSWORD="..."; .\\.venv\\Scripts\\python.exe scripts\\set_password.py demo_user
 
 为什么用脚本而不是接口：
     本版本不提供改密码接口（docs/API.md §7.5）。账号是运维动作，
@@ -79,7 +79,7 @@ def main() -> int:
         pass
 
     ap = argparse.ArgumentParser(description="给指定账号重设密码")
-    ap.add_argument("username", help="登录名，例如 xiaoxin")
+    ap.add_argument("username", help="登录名，例如 demo_user")
     ap.add_argument(
         "--password-stdin-from-env",
         action="store_true",

@@ -57,13 +57,14 @@ eval/agent/datasets/
 1. 后端已启动（默认 `http://127.0.0.1:8000`，`run.py`）。
 2. Postgres 容器 `deepfocus-pg` 在跑。
 3. 仓库根目录 `.env` 里有 `DATABASE_URL`（读工具留痕）和模型 Key（裁判）。
-4. 账号能登录（默认 `xiaoxin` / `deepfocus123`，可用 `DF_USERNAME` / `DF_PASSWORD` 覆盖）。
+4. 账号能登录：**必须**通过 `DF_USERNAME` / `DF_PASSWORD` 环境变量（或 `--username/--password`）提供；
+   仓库里不写默认账号密码，缺了会直接报错退出。
 5. 迁移已到 `b8c9d0e1f2a3`（`df_trace.conversation_id`）。
 
 ## 怎么跑
 
 ```powershell
-cd E:\DeepFocus
+cd <repo>
 
 # 5 条 smoke：先确认管道通（不调裁判）
 .\.venv\Scripts\python.exe eval\agent\run_eval.py --suite smoke --no-judge

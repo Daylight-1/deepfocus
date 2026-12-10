@@ -48,3 +48,10 @@ uploads/
 # personal-v1 results contain real note excerpts; local only
 eval/agent/results/personal-*.json
 eval/agent/results/personal2-*.json
+
+# 评测产物一律不入库（2026-12-10 公开前清理）：
+#   · audit/ragas 的 jsonl/csv 里有笔记路径、片段和模型答案；
+#   · agent 结果的 answer 字段同样引用了真实笔记正文。
+# 可公开的只有指标摘要：eval/BASELINE.md、docs/RAG_EVAL.md、docs/RAG_CHUNKING.md。
+eval/agent/results/
+eval/rag/results/

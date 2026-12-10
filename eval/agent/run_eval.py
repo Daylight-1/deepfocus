@@ -377,6 +377,13 @@ async def main(args: argparse.Namespace) -> int:
         print("缺少 DATABASE_URL，无法读取 df_trace", file=sys.stderr)
         return 2
 
+    if not args.username or not args.password:
+        print(
+            "缺少评测账号：请设置环境变量 DF_USERNAME / DF_PASSWORD，或显式传 --username / --password",
+            file=sys.stderr,
+        )
+        return 2
+
     api = Api(args.base_url)
     conn = None
     try:
@@ -620,8 +627,10 @@ async def main(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="DeepFocus Agent 评测")
     parser.add_argument("--base-url", default=DEFAULT_BASE)
-    parser.add_argument("--username", default=os.getenv("DF_USERNAME", "xiaoxin"))
-    parser.add_argument("--password", default=os.getenv("DF_PASSWORD", "deepfocus123"))
+    # 不写死任何默认账号/密码（2026-12-10 公开前清理）：
+    # 本地用环境变量，缺了就报错退出，避免"仓库里躺着一个人人都知道的密码"。
+    parser.add_argument("--username", default=os.getenv("DF_USERNAME"))
+    parser.add_argument("--password", default=os.getenv("DF_PASSWORD"))
     parser.add_argument("--suite", choices=sorted(SUITE_FILES), default="smoke")
     parser.add_argument(
         "--cases", nargs="+", default=None, help="覆盖 suite：JSONL 文件或目录（可多个）"
