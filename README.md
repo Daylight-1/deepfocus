@@ -1,8 +1,6 @@
 # DeepFocus
 
-> 把学习笔记变成**可检索、可执行、可验收**的个人学习 Agent。
-
-DeepFocus 是一个 AI 辅助学习工作台：它不只回答问题，还能在你的笔记里找依据、排学习计划、出题、记录错题、维护记忆，并在写操作前停下来让你确认。
+> 把学习笔记变成可检索、可执行、可验收的个人学习 Agent。
 
 [![CI](https://github.com/Daylight-1/deepfocus/actions/workflows/ci.yml/badge.svg)](https://github.com/Daylight-1/deepfocus/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -11,48 +9,126 @@ DeepFocus 是一个 AI 辅助学习工作台：它不只回答问题，还能在
 ![Vue](https://img.shields.io/badge/Vue-3.5-42B883?logo=vue.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
 
----
+<img src="docs/agent-graph.png" width="720" alt="Agent 图：9 个节点、2 条静态边">
 
-## 这个项目解决什么问题
+我的笔记散在 81 个 markdown 文件里。想查一个概念，得先回忆它写在哪篇；想让 AI 帮我排复习计划，
+它会编出我根本没写过的章节。DeepFocus 是把这件事做完整的尝试：在笔记里找依据、排计划、出题、
+记错题、维护记忆，写操作前停下来等我确认。
 
-大多数“AI 学习助手”停在“把文件丢给模型问答”。真实使用时会遇到三个问题：
+## 简介
 
-1. **回答没有依据**：模型说得像真的，但你的笔记里没有这句话；
-2. **学习没有状态**：计划、打卡、错题、复习各自为政，聊完就断；
-3. **Agent 会乱来**：写错笔记、删错东西、跑偏、烧 token，用户不敢放手。
+它和"把文件丢给模型问答"的差别主要在三个地方。
 
-DeepFocus 的做法不是“写一个更长的 prompt”，而是把 **检索、状态、确认、预算、评测** 都做成系统的一部分：
+先说检索。以前每轮都先检索一遍，连"你好"也要花 330ms 查资料。现在检索是 16 个工具里的一个，
+模型自己决定查不查、查几次。代价是它偶尔犯懒 —— 评测里有一条 `p09` 就是"该查却没查"，
+我留着没改，因为改成"必查"会退回旧体验。
 
-> 不是让 Agent 会聊天，而是让它围绕你的学习数据把事做完，并且不失控。
+写操作也是同理：存计划、写笔记、删东西，都在工具里 `interrupt` 停住，等我在卡片上点确认。
+不是"提示词请求模型别乱写"—— 图停在那儿，**Agent 工具**这条路没有第二个写入口
+（REST 接口的直接写入是另一个入口，本来就不经过模型）。
 
-## 它和普通 RAG 问答的区别
+长任务还有一层合同。复杂请求先落一份 TaskSpec（目标/约束/交付物/预算），执行时按 Todo 推进，
+收工前 `accept` 按合同逐条验收。不通过修一次，再不过就走兜底话术，而不是硬编一个看起来完整的答案。
 
-| | 普通 RAG 问答 | DeepFocus |
+|  | 普通 RAG 问答 | DeepFocus |
 |---|---|---|
-| 数据 | 上传文档 → 检索 → 回答 | 笔记 + 计划 + 打卡 + 错题 + 记忆 |
-| 动作 | 只读 | 可写笔记、排计划、出题、删除，写操作要确认 |
+| 数据 | 文档 → 检索 → 回答 | 笔记 + 计划 + 打卡 + 错题 + 记忆 |
+| 动作 | 只读 | 可写，但必须过确认卡 |
 | 状态 | 一次会话 | `thread_id` + Postgres checkpointer，断了能接 |
-| 长任务 | 无预算 | 8 轮工具预算 + `recursion_limit` + fallback |
-| 质量 | 看回答像不像 | 程序检查 + LLM 裁判 + 真实笔记基线 |
-| 安全 | 基本没有 | 空间隔离、工具四态、只读闸、注入防护 |
+| 质量 | 看回答像不像 | 程序断言 + LLM 裁判 + 真实笔记基线 |
+
+图和每个节点的取舍在 [`docs/AGENT.md`](docs/AGENT.md)，质量证据和失败清单在 [`eval/BASELINE.md`](eval/BASELINE.md)。
 
 ---
 
-## 核心能力
+## 功能特性
 
-| 能力 | 说明 |
-|---|---|
-| 学习空间 / 科目 | 多空间隔离；笔记、计划、打卡、记忆都带 `space_id` |
-| 笔记与 RAG | Markdown/PDF 等上传、切分、pgvector 检索、混合检索 + rerank、引用来源 |
-| 聊天 Agent | LangGraph **9 节点**（2 个由 flag 控制）；16 个工具；结构化决策 + 独立写作 + 验收 |
-| 人工确认（HITL） | 写笔记、删笔记、存计划前弹确认卡；拒绝不落库 |
-| 计划 | 按天排、约束校验、确认卡、编辑、拒绝、历史版本 |
-| 题库 / 错题 | 六题型、AI 出题、判分、错题本、间隔复习 |
-| 记忆 | 全局 / 空间 / 会话三层；可主动记，但写入后告知用户 |
-| 长任务控制 | **TaskSpec 合同 + Todo 步骤 + accept 验收 + supervisor 管控**；失败最多修 1 次 |
-| 技能（Skill） | `SKILL.md` 定义的按需指令 + 工具白名单；内置 `study-plan` / `mistake-review`；`/技能名` 触发，未知技能直接报错 |
-| 可观测 | 检索与工具调用 P50/P95；`df_trace` 记录每次工具调用 |
-| 评测 | 回归 40 + 能力 18 + 故障 2 + 真实笔记 30；程序检查 + LLM 裁判 |
+- 导入笔记（Markdown / PDF / DOCX / PPTX）建索引，问到具体概念时给回引用角标
+- 说一句"这周帮我排物理的复习计划"，它先查打卡和笔记章节，再把 7 天计划拿给我确认
+- 出题（单选 / 多选 / 判断 / 填空 / 简答 / 计算），答错进错题本，按知识点聚类告诉你先练哪个
+- `/study-plan`、`/mistake-review` 两个技能：一段指令 + 一份工具白名单，输入框打 `/` 触发
+- 跨会话记忆分全局 / 空间 / 会话三层，写完告诉我记了什么、在哪、可以删
+
+## 技术栈
+
+后端 FastAPI + Pydantic v2；图用 LangGraph，checkpoint 落 Postgres；检索是 pgvector + 混合检索 + rerank + 按节回填。
+数据层 PostgreSQL 16 + SQLAlchemy async + Alembic；前端 Vue 3 + Vite，SSE 走 fetch 流。
+测试 `pytest` **343 条**（2026-12-10 本机 `--collect-only` 计数），CI 跑后端测试、迁移、两个图检查、前端构建和镜像构建。
+
+---
+
+## 快速开始
+
+### 前置
+
+- Python **3.12+**
+- [uv](https://docs.astral.sh/uv/)
+- Node.js **20+**
+- Docker（起 Postgres，或用完整 compose）
+
+### 1. 起数据库
+
+```bash
+git clone https://github.com/Daylight-1/deepfocus.git
+cd deepfocus
+docker compose up -d postgres
+```
+
+> `docker-compose.yml` 里的账号密码是**本地开发默认值**，不要直接用于生产。
+
+### 2. 配置
+
+```bash
+cp .env.example .env
+```
+
+最少要改这六项：
+
+```dotenv
+DATABASE_URL=postgresql+asyncpg://lguser:lgpass123@localhost:5432/deepfocus
+LLM_API_KEY=你的模型 Key
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1   # 任意 OpenAI 兼容端点都行
+LLM_MODEL=qwen3.7-max
+JWT_SECRET=随机 64 位 hex，别用示例值
+RAG_EMBEDDING_MODEL=text-embedding-v4
+```
+
+首次本地使用可以临时打开注册（单租户自用阶段默认关）：
+
+```dotenv
+ALLOW_SIGNUP=true
+```
+
+注册完建议改回 `false`。
+
+### 3. 后端
+
+```bash
+uv sync --group dev
+uv run alembic upgrade head
+uv run python run.py
+```
+
+- API 文档：`http://127.0.0.1:8000/docs`
+- 健康检查：`http://127.0.0.1:8000/api/v1/health`
+
+### 4. 前端
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+打开 `http://127.0.0.1:5173`。
+
+## 部署
+
+容器方式是先构建前端（Dockerfile 会 `COPY web/dist`），再 `docker compose up -d --build`；
+推 `v*` tag 会自动构建并推送 `ghcr.io/daylight-1/deepfocus`。
+
+运维命令（清理孤儿 checkpoint、重设密码、备份、已知边界）都收在 [`docs/OPS.md`](docs/OPS.md)，
+首页不铺开。
 
 ---
 
@@ -66,7 +142,7 @@ flowchart LR
     API --> Agent["LangGraph Agent"]
 
     RAG --> PG[("PostgreSQL + pgvector")]
-    Agent --> Tools["15 tools"]
+    Agent --> Tools["16 tools"]
     Agent --> Memory["3-layer memory"]
     Agent --> CP[("checkpoints")]
     Agent --> LLM["LLM API"]
@@ -133,22 +209,9 @@ sequenceDiagram
 
 ---
 
-## 技术栈
-
-| 层 | 技术 |
-|---|---|
-| 前端 | Vue 3、Vite、marked、DOMPurify |
-| API | FastAPI、Pydantic v2、SSE |
-| Agent | LangGraph、LangChain、PostgreSQL checkpointer |
-| 检索 | pgvector、混合检索、rerank、按节回填 |
-| 数据 | PostgreSQL 16 + pgvector、SQLAlchemy async、Alembic |
-| LLM | OpenAI-compatible API（BYOK） |
-| 测试 | pytest（228 passed + 1 xfailed） |
-| CI | GitHub Actions（后端测试 + 迁移 + 图检查 + 前端构建 + 镜像构建） |
-
 ---
 
-## MCP 只读工具层
+### MCP 只读工具层
 
 DeepFocus 有一个独立 MCP Server，先只暴露 5 个只读工具：
 
@@ -209,135 +272,41 @@ MCP_ENABLED=true docker compose up -d app
 
 ---
 
-## 快速开始
-
-### 前置
-
-- Python **3.12+**
-- [uv](https://docs.astral.sh/uv/)
-- Node.js **20+**
-- Docker（起 Postgres，或用完整 compose）
-
-### 1. 起数据库
-
-```bash
-git clone https://github.com/Daylight-1/deepfocus.git
-cd deepfocus
-docker compose up -d postgres
-```
-
-> `docker-compose.yml` 里的账号密码是**本地开发默认值**，不要直接用于生产。
-
-### 2. 配置
-
-```bash
-cp .env.example .env
-```
-
-最少要改：
-
-| 变量 | 说明 |
-|---|---|
-| `DATABASE_URL` | 本地 Python 连库：`postgresql+asyncpg://lguser:lgpass123@localhost:5432/deepfocus` |
-| `LLM_API_KEY` | 你的模型 Key |
-| `LLM_BASE_URL` | OpenAI-compatible endpoint |
-| `LLM_MODEL` | 对话/Agent 模型 |
-| `JWT_SECRET` | 随机 64 位 hex，别用示例值 |
-| `RAG_EMBEDDING_MODEL` | 例如 `text-embedding-v4` |
-
-首次本地使用可以临时打开注册：
-
-```dotenv
-ALLOW_SIGNUP=true
-```
-
-注册完建议改回 `false`。
-
-### 3. 后端
-
-```bash
-uv sync --group dev
-uv run alembic upgrade head
-uv run python run.py
-```
-
-- API 文档：`http://127.0.0.1:8000/docs`
-- 健康检查：`http://127.0.0.1:8000/api/v1/health`
-
-### 4. 前端
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-打开 `http://127.0.0.1:5173`。
-
-### 5. 容器方式（可选）
-
-```bash
-# Dockerfile 会 COPY web/dist，所以先构建前端
-cd web && npm install && npm run build && cd ..
-
-docker compose up -d --build
-```
-
-说明：
-
-- `app` 容器监听 `8000`；本地 `run.py` 也占 8000 时要先停一个；
-- 容器内 `DATABASE_URL` 由 compose 指向 `postgres` 服务；
-- `.env` 以只读方式挂进容器，**不要打进镜像**；
-- 镜像构建也在 CI 的 `docker` job 里验证。
-
-### 自动推镜像到 GHCR
-
-不需要 Docker Hub；打 `v*` tag 时由 GitHub Actions 自动推送：
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-产物：
-
-```text
-ghcr.io/daylight-1/deepfocus:v0.1.0
-ghcr.io/daylight-1/deepfocus:latest
-```
-
-镜像默认 private；在 GitHub 的 Packages 页面可以改成 public。首次推送需要仓库的
-`GITHUB_TOKEN` 有 `packages: write`（workflow 已声明）。
-
----
-
 ## 常用命令
 
 | 命令 | 作用 |
 |---|---|
-| `uv run pytest -q` | 228 条单测 |
-| `uv run python scripts/precheck/check_graph_shape.py` | Agent 图结构检查 |
+| `uv run pytest -q` | 343 条单测（2026-12-10） |
+| `uv run python scripts/precheck/check_graph_nodes.py` | 图节点集合（9 节点 / 2 条静态边） |
+| `uv run python scripts/precheck/check_counts.py` | 工具 / 技能 / 节点计数（16 / 2 / 9） |
+| `uv run python scripts/precheck/check_graph_shape.py` | 框架语义 16 条（Command 路由、interrupt、预算闸） |
 | `uv run alembic upgrade head` | 数据库迁移 |
 | `cd web && npm run build` | 前端构建 |
 | `cd web; $env:PLAYWRIGHT_CHANNEL='chrome'; npm run test:e2e` | Playwright 冒烟（PowerShell，需后端 + `.env`） |
-| `uv run python scripts/gc_checkpoints.py` | 清理孤儿 checkpoint |
-| `uv run python scripts/set_password.py <user>` | 给已有账号重设密码 |
+
+---
+
+## 项目结构
+
+```text
+src/deepfocus/agent/     # 图、节点、工具 schema、prompts（不碰数据库）
+src/deepfocus/services/  # 业务服务 + Agent 工具箱（唯一碰库的一层）
+src/deepfocus/{api,repositories,models,schemas,core}/
+web/  eval/  skills/  migrations/  scripts/
+```
+
+分层规则只有一条：`agent/` 不许 import sqlalchemy，工具要用数据库就拿别人传进来的 session 工厂。
+完整的目录说明和每层职责见 [`docs/ARCH.md`](docs/ARCH.md)。
 
 ---
 
 ## 测试与 CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 push / PR 时跑：
+`pytest` 343 条（2026-12-10），分纯函数 / 节点级 / 图级三层；另有四个架构门禁脚本
+（节点 9、工具 16、框架语义 16 条、技能 14 条）全部进 CI。CI 三个 job：后端测试 + 迁移、前端构建、镜像构建。
 
-1. **backend**：起 `pgvector/pgvector:pg16` → 装依赖 → 迁移 → pytest → 图检查；
-2. **frontend**：Node 20 → `npm install` → `npm run build`；
-3. **docker**：下载前端产物 → `docker build` 验证镜像。
-
-镜像发布是独立 workflow：[`.github/workflows/publish.yml`](.github/workflows/publish.yml)，只在 `v*` tag 时构建前端并推 GHCR。这样 main 的 CI 不会因为一个 `if` 跳过的 publish job 变成 pending。
-
-**CI 不跑真实 LLM 评测**：需要 Key、会产生费用，也会随模型波动；评测单独在本地跑，见 [`eval/agent/README.md`](eval/agent/README.md)。
-
-**Playwright E2E 目前本地跑**：`cd web; $env:PLAYWRIGHT_CHANNEL='chrome'; npm run test:e2e`（bash 用 `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e`），会新建临时空间、发一个写笔记任务、确认、验收到 done，然后删空间。CI 暂未接，因为它依赖真实 LLM Key。
+**CI 刻意不跑**真实 LLM 评测和 Playwright（都要真 Key、会波动），它们在本地跑。
+细节、E2E 跑法、以及一次真实的 `--basetemp` 踩坑记录见 [`docs/TESTING.md`](docs/TESTING.md)。
 
 ---
 
@@ -352,7 +321,7 @@ Agent 评测分四套，避免“只报一个总数”：
 | `fault` | 2 | 工具故障注入，看会不会硬编 |
 | `personal` | 30 | 真实笔记：单点 / 改写 / 多跳 / 超范围 / 状态 |
 
-当前基线（2026-12-05，单次基线；历史对比与失败清单见 [`eval/BASELINE.md`](eval/BASELINE.md)）：
+当前基线是 **2026-12-05 的单次结果**，不是多次取平均。**注意**：之后裁判提示词调整过，完整重跑还没做，所以这组数字应读作「那一版代码 + 那一版裁判」的快照，不是稳定表现。历史对比与失败清单见 [`eval/BASELINE.md`](eval/BASELINE.md)：
 
 | 套件 | 基线结果 | 平均延迟 | LLM 裁判均分 |
 |---|---:|---:|---:|
@@ -373,51 +342,29 @@ Agent 评测分四套，避免“只报一个总数”：
 
 ---
 
-## 目录结构
+## 设计说明
 
-```text
-deepfocus/
-├── src/deepfocus/
-│   ├── api/              # FastAPI 路由：auth / conversations / documents / plans / quiz ...
-│   ├── agent/            # LangGraph 图、节点、工具 schema、prompts、middleware
-│   ├── services/         # 业务服务 + Agent 工具箱实现
-│   ├── repositories/     # 数据访问
-│   ├── models/           # SQLAlchemy 模型
-│   ├── schemas/          # Pydantic 合同
-│   └── core/             # 配置 / DB / 日志 / 异常 / 安全
-├── migrations/           # Alembic
-├── tests/                # pytest
-├── eval/agent/           # Agent 评测 harness / 数据集 / 结果
-├── skills/               # 技能资产（<名字>/SKILL.md）
-├── web/                  # Vue 3 + Vite
-├── docs/                 # API / ARCH / AGENT / SKILL / RAG 设计文档
-├── scripts/              # 运维 / 检查 / 图导出
-├── Dockerfile
-└── docker-compose.yml
-```
-
----
-
-## 设计取舍
-
-- **一个数据库先够用**：业务数据、向量、checkpoint 都放 Postgres，减少本地/早期环境的组件数。
-- **确认卡优先于“全自动”**：写操作不可逆，先让人点头；Agent 的自主性不等于无约束。
-- **评测与产品代码分离**：`eval/agent/` 是实验室，不混进业务服务。
-- **程序优先于裁判**：工具是否调用、计划是否落库、引用是否存在，先程序判；LLM 只判“答得好不好”。
-- **失败要能解释**：`ok/empty/degraded/denied` 四态，前端和模型都能区分“没有”“查不了”“越权”。
-- **记忆可主动，但不能静默**：可以记长期偏好/决定，但写入后要告诉用户“记了什么、在哪、可删”。
+- 所有数据（业务、向量、图 checkpoint）都放 Postgres：早期少一个组件比多一个组件省事。
+- 验收先用程序判 —— 工具调没调、计划落没落库、引用存不存在，这些不需要模型来评；
+  LLM 只判"答得好不好"，判不了的（比如"这段原文能不能支撑这句话"）就标成人工抽查。
+- 工具返回分成 `ok / empty / degraded / denied` 四态：让模型和前端都能区分"没有""查不了""越权"，
+  不然它只会笼统说一句"无法回答"。
+- 记忆可以主动写，但写完要告诉用户记了什么、在哪、能删。
 
 ---
 
 ## 已知限制
 
-- 单实例、单 worker 为主；没有任务队列/水平扩展；
-- 上传解析仍在请求内完成，大文件会占住请求（异步状态机是下一步）；
-- CI 覆盖单测/迁移/图检查/前端构建/镜像构建，但没有浏览器 E2E；
-- Agent 评测需要真实 LLM，未放进 CI；裁判只做了小样本人工校准；
+- **单实例、单 worker 假设**：上传后的解析/向量化跑在进程内队列里，多 worker 部署会对同一篇重复处理
+  （代码里有注释说明；生产化需要 `FOR UPDATE SKIP LOCKED` 或外部队列）；
+- **没有限流/配额**：单人自用够，多用户场景下单个账号就能把模型额度打满；
+- **没有软删除**：删资料是硬删（处理中的会被明确拒绝），误删只能重新上传；
+- **技能不能带脚本**：`SKILL.md` 只能注入指令 + 收窄工具白名单，复杂技能（导出/批处理）还不支持；
+- CI 跑单测/迁移/图检查/前端构建/镜像构建；**浏览器 E2E 只在本地跑**（要先起前后端），未进 CI；
+- Agent 评测需要真实 LLM，**不进 CI**；裁判只做了小样本人工校准；
 - `eval/agent/datasets/personal-*.jsonl` 依赖本地笔记 doc id，换库要重新映射；
 - RAG 旧评测口径（`eval/rag/`）与当前生成模型不可直接比较；
-- 镜像推送到 registry 需要单独配置凭据；CI 在 `v*` tag 时自动推 GHCR，main/PR 只构建不推送。
+- 评测的三个"可靠性"指标还没成型：片段完整性、回答支撑度、连贯性（`docs/RAG_EVAL.md` 有说明）。
 
 ---
 
@@ -427,27 +374,37 @@ deepfocus/
 - [x] Acceptance Gate：收工前自检，不通过不硬交
 - [x] 上传异步化 + 状态机（`pending → processing → done/failed` + 失败重试 + 启动恢复）
 - [x] Playwright 浏览器冒烟
-- [ ] 部署与可观测性补全
+- [ ] 生产化：多 worker 队列（`FOR UPDATE SKIP LOCKED`）、per-user 限流、失败告警
 - [x] MCP tool server（notes / search / plan）+ MCP client
 - [x] MCP-only 工具动态执行（`get_note_metadata`）
 - [x] Skill 包：`study-plan`（`SKILL.md` + 工具白名单 + 加载/生效链）
 - [x] Skill 包：`mistake-review`（错题聚类 → 重练顺序；配套新工具 `review_mistakes`）
 - [x] 错题按知识点聚类 + 重练顺序（`review_mistakes`，确定性算法，非 LLM 聚类）
 - [x] 多智能体最小版：planner → executor → reviewer（`AGENT_MULTI_AGENT_ENABLED` 默认关；打回最多 1 轮）
-- [ ] 子图：research / quiz 独立编译
+- [x] 子图：quiz 独立编译（`agent/subgraphs/quiz/`，由 `question_service` 调用，不注册进主图）
+- [ ] 子图：research（多轮检索 + 归纳）独立编译
 
 ---
 
 ## 文档
 
-- [架构](docs/ARCH.md)
+- [Agent 设计](docs/AGENT.md)：9 节点图、每个节点为什么这么切、运行控制在做什么
+- [架构总览](docs/ARCH.md)：分层、数据模型、关键流程、目录职责
+- [测试与 CI](docs/TESTING.md)：测试三层、四个门禁、CI 三个 job、E2E 跑法
+- [评测基线](eval/BASELINE.md)：当前四份结果、与上一版对比、7 条失败分类
+- [评测方法](eval/agent/README.md) / [真实笔记评测](eval/agent/PERSONAL.md)
+- [RAG 评测](docs/RAG_EVAL.md) / [切分参数](docs/RAG_CHUNKING.md)
 - [MCP 工具层](docs/MCP.md)
 - [API](docs/API.md)
-- [Agent 设计](docs/AGENT.md)
-- [技能（Skill）](docs/SKILL.md)
-- [Agent 评测](eval/agent/README.md)
-- [真实笔记评测](eval/agent/PERSONAL.md)
+- [技能（SKILL.md 格式）](docs/SKILL.md)
+- [部署与运维](docs/OPS.md)
 
 ---
 
 > 这个项目仍在迭代中；README 里的数字都带口径，不把“单次最好结果”当结论。
+## License
+
+个人项目，未指定开源协议；要复用代码请先开 issue 说一声。
+
+---
+
