@@ -597,8 +597,10 @@ await runtime.graph.ainvoke(state, config, context=ctx)
 > 📌 **想直接看图**：`docs/agent-graph.mmd`（主图 + 底部题库子图；子图是独立编译的，
 > 不是聊天图节点，图里单独画出来避免误解）。
 >
-> **2026-12-05 更新**：当前主图 **7 节点 / 12 条边**，`write_answer → accept → END/chat_model/fallback`；
-> 下方旧 ASCII/段落是 11-25 的历史设计，保留用于理解取舍。
+> **2026-12-10 更新（当前口径）**：主图 **9 节点 / 2 条静态边** ——
+> `dispatch` / `planner` / `chat_model` / `tools` / `after_tools` / `write_answer` / `reviewer` / `accept` / `fallback`；
+> 由 `scripts/precheck/check_graph_nodes.py` 钉着（5/5）。旧文里的"7 节点 / 12 条边""5 节点""6 节点"
+> 都是各阶段的历史形状，保留用于理解取舍；**面试只用 9 节点这个数**。
 >
 > ⚠️ **2026-11-27 变更**：`plan_model` 与 `approval` 两个死节点已删除 —— 前者因 `state.mode` 恒为 `"chat"`
 > 从未执行，后者因确认落在工具层而没有任何入边。现在图 = **5 节点 / 8 条边 / 2 条静态边**，
@@ -983,7 +985,7 @@ state = {"messages": [HumanMessage(content=content)], "mode": "chat",
 - **延迟**：1M prefill 再快也比 200K 慢，长历史会拖首字；
 - **质量**：上下文太长会稀释注意力，学习助手要的是答准，不是塞满。
 
-**实现位置**：`dispatch` 入口建合同（不新增节点）；`accept` 是独立验收节点（图 7 节点 / 2 条静态边）。
+**实现位置**：`dispatch` 入口建合同（不新增节点）；`accept` 是独立验收节点（图 9 节点 / 2 条静态边）。
 `state["messages"]` 超预算时：
 1. 只按 `HumanMessage` 边界切整轮，绝不动当前轮；
 2. 被切掉的旧轮 + 上一版摘要 → 调一次模型滚成新摘要（`history_summary`）；
@@ -1011,7 +1013,7 @@ state = {"messages": [HumanMessage(content=content)], "mode": "chat",
 > 再加三个自由对话的角色只会把同一条链讲两遍。缺的是两个具体位置：
 > **开干之前有人排顺序**（planner）、**写完之后有人换个视角看一遍**（reviewer）。
 
-**图（8 节点 / 2 条静态边，形状恒定）**
+**图（9 节点 / 2 条静态边，形状恒定）**
 
 ```
 dispatch → planner → chat_model ─┬→ tools → after_tools ─┬→ chat_model
@@ -1022,13 +1024,21 @@ dispatch → planner → chat_model ─┬→ tools → after_tools ─┬→ ch
                                                              └→ chat_model（打回重写，最多 1 次）
 ```
 
+> **数一遍**：`dispatch` / `planner` / `chat_model` / `tools` / `after_tools` / `write_answer` /
+> `reviewer` / `accept` / `fallback` = **9 个**（`add_node` 调用 9 次，precheck
+> `check_graph_nodes.py` 钉着）。其中 `planner` / `reviewer` 由 flag 控制，
+> 剩下 7 个固定参与可能路径；一轮最短路径是 `dispatch → chat_model → write_answer → accept`。
+>
+> ⚠️ 2026-12-10 更正：v0.6.8 的变更记录里写"6 → 8 节点"是**漏数了 `fallback`**（把兜底出口当成"结束符"不算节点）。
+> 代码一直是 9 个，图（`agent-graph.mmd`）里也一直画了 `fallback` —— 只有文字说明少算了一个。
+
 **为什么两个节点"始终注册、flag 只决定是否空转"**
 
 | 方案 | 形状 | 死节点 | 单 Agent 路径 |
 |---|---|---|---|
 | 按 flag 建两张图 | 变 | 无 | 行为不同（分叉） |
 | 按 flag 决定接不接线 | 不定 | 有（不可达） | 取决于接线，容易漏 |
-| **节点常驻 + flag 早退**（采用） | **恒定 8 节点** | **无** | **完全相同（只多一次判断）** |
+| **节点常驻 + flag 早退**（采用） | **恒定 9 节点** | **无** | **完全相同（只多一次判断）** |
 
 `AGENT_MULTI_AGENT_ENABLED=false`（默认）时：
 - `planner` 立刻 `goto="chat_model"`；`reviewer` 立刻 `goto="accept"`；

@@ -71,6 +71,10 @@ jobs:
       - name: Check Agent graph shape
         run: uv run python scripts/precheck/check_graph_shape.py
 
+      # 2026-12-10：钉住节点集合/静态边（面试材料里"9 节点"的口径就靠它守着）
+      - name: Check Agent graph nodes
+        run: uv run python scripts/precheck/check_graph_nodes.py
+
   frontend:
     name: frontend / build
     runs-on: ubuntu-latest

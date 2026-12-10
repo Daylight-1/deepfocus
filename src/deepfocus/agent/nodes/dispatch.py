@@ -26,7 +26,7 @@ async def dispatch(state: ChatState, runtime: Runtime[AgentContext]) -> Command[
     （"计划"是模型调 save_plan 工具 + 确认卡，不是一种模式）。
 
     2026-11-30 加历史压缩：阈值和切法见 `agent/history.py`。放在这里而不是新增节点，
-    是为了保持图的形状（6 节点 / 2 条静态边，`AGENT.md` §5.1）。
+    是为了保持图的形状（9 节点 / 2 条静态边，`AGENT.md` §5.1）。
     """
     ctx = runtime.context
     if ctx is None or ctx.toolbox is None:

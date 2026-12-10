@@ -147,7 +147,7 @@ E:\DeepFocus\
 │   │   ├── llm.py                    build_chat_model 工厂（BYOK：用户 Key 优先）
 │   │   ├── node_policies.py          节点级重试/缓存策略（LLM 重试；纯节点缓存）
 │   │   ├── context.py                AgentContext（toolbox / llm / memory_block / tool_mode）
-│   │   ├── graph.py                  ⭐ 编译：7 节点、只有 2 条静态边，其余全走 Command
+│   │   ├── graph.py                  ⭐ 编译：9 节点、只有 2 条静态边，其余全走 Command
 │   │   ├── middleware.py             评测用工具故障注入（生产默认 no-op）
 │   │   ├── runtime.py                checkpointer 生命周期 + graph_for(tools) 缓存
 │   │   └── tools\                    ⭐ 15 个本地工具 schema（本包不许 import sqlalchemy）
@@ -885,7 +885,7 @@ pydantic 的 `env_file` **只把 `.env` 读进 `Settings` / `RagSettings` 自己
 
 | 项 | 证据 |
 |---|---|
-| 图：**7 节点** / 12 条边 / 只有 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
+| 图：**9 节点** / 2 条静态边 / 其余全走 `Command` | `build_graph().get_graph()` 导出；`scripts/precheck/check_graph_shape.py` **16/16 passed** |
 | **决策层 = 结构化一步**（`thought` + 动作/收工），动作合成 `tool_calls` 交给原 `ToolNode` | `agent/react/{schema,step}.py`、`nodes.py::_model_step` |
 | **过程可见**：每步推 SSE `thought`；收工由 `write_answer` 节点流式写正文 | `nodes/common.py::emit_thought`、`nodes/write_answer.py`；`API.md` §4.8 |
 | 工具 15 个（检索 2 + 笔记 CRUD 4 + 统计 2 + 计划 3 + 记忆 3 + 出题 1） | `agent/tools/__init__.py::ALL_TOOLS` |

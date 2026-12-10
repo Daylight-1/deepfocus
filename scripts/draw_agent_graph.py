@@ -2,8 +2,10 @@
 
 ⚠️ 这张图是**手绘布局**，不是从 `build_graph()` 自动导出的（机器没装 graphviz）。
     所以加节点/改边时**必须同步改这里**，否则会像 2026-12-08 之前那样：
-    代码已经 8 节点，图还停在 6 节点、连 `accept` 都没画。
+    代码已经 9 节点，图还停在 6 节点、连 `accept` 都没画。
     Mermaid 版本（`docs/agent-graph.mmd`）与这张图保持同一份结构，改一处要改两处。
+    真实节点集合由 `scripts/precheck/check_graph_nodes.py` 钉着（9 个 + 2 条静态边），
+    数量对不上时它会红 —— 改图前先跑一遍它。
 """
 
 from pathlib import Path
@@ -84,7 +86,7 @@ def main() -> None:
     d.text((60, 34), "DeepFocus · Agent 图", font=f_title, fill=TEXT)
     d.text(
         (60, 74),
-        "8 个节点 · 只有 2 条静态边（START→dispatch、tools→after_tools），其余全走 Command",
+        "9 个节点 · 只有 2 条静态边（START→dispatch、tools→after_tools），其余全走 Command",
         font=f_sub,
         fill=MUTED,
     )

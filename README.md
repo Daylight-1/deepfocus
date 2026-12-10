@@ -44,7 +44,7 @@ DeepFocus 的做法不是“写一个更长的 prompt”，而是把 **检索、
 |---|---|
 | 学习空间 / 科目 | 多空间隔离；笔记、计划、打卡、记忆都带 `space_id` |
 | 笔记与 RAG | Markdown/PDF 等上传、切分、pgvector 检索、混合检索 + rerank、引用来源 |
-| 聊天 Agent | LangGraph 7 节点；16 个工具；结构化决策 + 独立写作 + 验收 |
+| 聊天 Agent | LangGraph **9 节点**（2 个由 flag 控制）；16 个工具；结构化决策 + 独立写作 + 验收 |
 | 人工确认（HITL） | 写笔记、删笔记、存计划前弹确认卡；拒绝不落库 |
 | 计划 | 按天排、约束校验、确认卡、编辑、拒绝、历史版本 |
 | 题库 / 错题 | 六题型、AI 出题、判分、错题本、间隔复习 |
@@ -77,7 +77,7 @@ flowchart LR
 
 ### Agent 图
 
-主图 **8 个节点**，只有 2 条静态边，其余全走 `Command`：
+主图 **9 个节点**，只有 **2 条静态边**（`START→dispatch`、`tools→after_tools`），其余跳转全由节点自己 `Command(goto=…)` 决定：
 
 | 节点 | 做什么 |
 |---|---|
@@ -91,8 +91,16 @@ flowchart LR
 | `accept` | 按 TaskSpec 验收；失败最多修 1 次，再失败 fallback |
 | `fallback` | 超预算/验收失败时给可解释的收尾，不硬交 |
 
+**怎么数才不会说错**（面试口径，跟代码一致）：
+
+- **9 个节点** = 7 个固定参与 + 2 个 flag 控制（`planner` / `reviewer`，默认关时**零模型调用**、只做一次判断就放行）；
+- **一轮最短路径**只有 4 个节点：`dispatch → chat_model → write_answer → accept`（闲聊不检索、不写库）；
+- **概念上 5 个阶段**：进门（dispatch）→ 决策（chat_model）→ 执行（tools + after_tools）→ 交付（write_answer）→ 收口（reviewer → accept → fallback）。
+  "阶段"是讲给人听的，"9 个节点"才是代码里 `add_node` 的真实数量 —— 两者别混着说。
+
 > `planner` / `reviewer` **始终注册在图里**，`AGENT_MULTI_AGENT_ENABLED=false`（默认）时只做一次判断就放行 ——
 > 所以形状恒定、没有不可达节点，flag 关时行为等同单 Agent。见 [`docs/AGENT.md` §5.13](docs/AGENT.md)。
+> 这个数量有 precheck 守着：`python scripts/precheck/check_graph_nodes.py`（节点集合 + 静态边 + 最短路径）。
 
 ### 一条消息的生命周期
 

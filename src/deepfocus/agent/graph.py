@@ -32,7 +32,7 @@ def build_graph(checkpoint, tools=None):
 
     2026-12-08 多智能体最小版：加 `planner`（开干前排顺序）与 `reviewer`（写完审一遍）。
       这两个节点**始终注册**，`AGENT_MULTI_AGENT_ENABLED=false` 时它们只做一次 flag 判断就放行 ——
-      所以「形状恒定（8 节点 / 2 条静态边）+ flag 关时行为等同单 Agent + 没有不可达节点」同时成立。
+      所以「形状恒定（9 节点 / 2 条静态边）+ flag 关时行为等同单 Agent + 没有不可达节点」同时成立。
       不按 flag 条件建图：那会造出两张形状不同的图，加模式必继续分叉（§5.1 明令禁止）。
 
     工具层不需要"同请求串行"的锁：`ToolBox` 每次调用自开 session，
